@@ -6,26 +6,25 @@ Las fuentes de referencia viven en `src/` del repositorio upstream.
 ## Pines auditados
 
 ```text
-SYNC_FROM=968ae1be84c69a607dbcd43ee514ab04753d60c5
-SYNC_FORK_BASE=8bd8ca99548f4e2cc9b2a6ee8cd0ce20e17f90d5
+SYNC_FROM=c0b2d098469a64a88c0a7e240b1a1dc252988cdb
+SYNC_FORK_BASE=e9b65b83
 UPSTREAM_TIP=c0b2d098469a64a88c0a7e240b1a1dc252988cdb
 ```
 
-`SYNC_FROM` identifica la última base formal registrada (`v5.1.107.99`). El
-rango hasta `UPSTREAM_TIP` contiene 76 commits. El port manual actual incorpora
-las correcciones de runtime compatibles de ese rango, incluidas las que
-requieren adaptar el ciclo de vida local, el aislamiento y las extensiones del
-fork. Los cambios de pruebas, CI o documentación que dependen del repositorio
-completo no se copian automáticamente.
-
-La auditoría del rango se conserva como historial. Al cerrar el port se
-registrará `SYNC_FROM` en la punta validada de upstream y `SYNC_FORK_BASE` en el
-commit que contiene la integración, y se volverá a comprobar `--verify`.
+`SYNC_FROM` y `UPSTREAM_TIP` quedan fijados en la última punta validada de
+upstream. `SYNC_FORK_BASE` señala el commit que registra el port integrado.
+La auditoría histórica cubrió los 76 commits entre `968ae1be84c69a607dbcd43ee514ab04753d60c5`
+(`v5.1.107.99`) y `UPSTREAM_TIP`; el fork adaptó las correcciones de runtime a
+su ciclo de vida, aislamiento y extensiones locales. Los cambios de pruebas,
+CI o documentación que dependen del repositorio completo no se copian
+automáticamente.
 
 ## Resultado de auditoría (2026-11-30)
 
-- Build nativo: binario ELF Linux x86_64 con GCC, `-O3 -flto`.
-- Rango auditado: 76 commits desde `SYNC_FROM` hasta `UPSTREAM_TIP`.
+- Build nativo: paquete `5.1.107.99-117`, binario ELF Linux x86_64 con GCC,
+  `-O3 -flto`.
+- Rango auditado: 76 commits desde `968ae1be84c69a607dbcd43ee514ab04753d60c5`
+  hasta `UPSTREAM_TIP`.
 - `sync_upstream.sh --verify`: `OWN_LINES_MISSING=0`, `OWN_LOST_FILES=0`,
   `GATE=ok`.
 - Cobertura textual: 6127 de 6734 líneas añadidas aparecen literalmente en el
@@ -72,12 +71,12 @@ solo con datos sintéticos seguros.
 ## Validación y límites del entorno
 
 El build nativo limpio se ejecutó en Linux x86_64 como paquete
-`5.1.107.99-117`, y la suite completa terminó sin fallos usando una rootfs
+`5.1.107.99-117`, y la suite completa terminó con código 0 usando una rootfs
 Alpine 3.24.4 x86_64 descargada y verificada. Incluyó **19/19 pruebas
-upstream**, las regresiones de hardening/syscalls y **39 pruebas Python** (8
+upstream**, **39/39 regresiones principales** y **39 pruebas Python** (8
 integraciones opcionales omitidas por dependencias/entorno). La batería
-pareada de rendimiento cubre ocho cargas y no muestra regresión de CPU; los
-resultados están en [benchmarks.md](performance/benchmarks.md).
+pareada de rendimiento cubre ocho cargas y no muestra regresión sistemática;
+los resultados están en [benchmarks.md](performance/benchmarks.md).
 
 También se verificó un smoke test de Alpine 3.24.4 aarch64 ejecutando QEMU
 user-mode dentro de PRoot x86_64. Los bootstrap Termux 2026-11-29 para x86_64 y
