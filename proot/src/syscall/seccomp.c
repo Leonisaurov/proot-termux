@@ -441,7 +441,7 @@ static FilteredSysnum proot_sysnums[] = {
 	{ PR_fspick,		0 },
 	{ PR_fstatat64,		0 },
 	{ PR_futimesat,		0 },
-	{ PR_getcwd,		FILTER_SYSEXIT },
+	{ PR_getcwd,		0 }, /* Emulated at entry; no exit stop is needed. */
 	{ PR_getpeername,	FILTER_SYSEXIT },
 	{ PR_getsockname,	FILTER_SYSEXIT },
 	{ PR_getxattr,		0 },

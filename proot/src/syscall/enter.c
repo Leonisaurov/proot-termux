@@ -128,6 +128,49 @@ static void force_fork_sysexit(Tracee *tracee)
 }
 
 /**
+ * Emulate getcwd before the kernel executes it.  The virtual cwd is already
+ * maintained by PRoot, so waiting for the real getcwd result only adds a
+ * syscall-exit ptrace stop.  Returning the result at entry lets the seccomp
+ * fast path resume with PTRACE_CONT and skip that second stop.
+ */
+static int emulate_getcwd_enter(Tracee *tracee)
+{
+	char path[PATH_MAX];
+	size_t size;
+	size_t path_size;
+	word_t output;
+	int status;
+
+	size = (size_t) peek_reg(tracee, CURRENT, SYSARG_2);
+	if (size == 0)
+		return -EINVAL;
+
+	/* Keep the existing check for a cwd removed or covered by a mount. */
+	status = translate_path(tracee, path, AT_FDCWD, ".", false);
+	if (status < 0 && tracee->fs->covered_cwd != NULL) {
+		struct stat statl;
+
+		if (lstat(tracee->fs->covered_cwd, &statl) == 0 && S_ISDIR(statl.st_mode))
+			status = 0;
+	}
+	if (status < 0)
+		return status;
+
+	path_size = strlen(tracee->fs->cwd) + 1;
+	if (size < path_size)
+		return -ERANGE;
+
+	output = peek_reg(tracee, CURRENT, SYSARG_1);
+	status = write_data(tracee, output, tracee->fs->cwd, path_size);
+	if (status < 0)
+		return status;
+
+	poke_reg(tracee, SYSARG_RESULT, (word_t) path_size);
+	set_sysnum(tracee, PR_void);
+	return 0;
+}
+
+/**
  * Force PRoot to intercept the exit stage of the syscall the @tracee
  * is entering, whose arguments now point to data PRoot pushed below
  * its stack pointer.  On the seccomp PTRACE_CONT fast path, the stack
@@ -2394,9 +2437,7 @@ int translate_syscall_enter(Tracee *tracee)
 		break;
 
 	case PR_getcwd:
-		poke_reg(tracee, SYSARG_RESULT, 0);
-		set_sysnum(tracee, PR_void);
-		status = 0;
+		status = emulate_getcwd_enter(tracee);
 		break;
 
 	case PR_fchdir:

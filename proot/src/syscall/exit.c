@@ -118,6 +118,9 @@ void translate_syscall_exit(Tracee *tracee)
 		translate_brk_exit(tracee);
 		goto end;
 
+	/* Keep the exit-stage implementation for PROOT_NO_SECCOMP and kernels
+	 * without PTRACE_EVENT_SECCOMP.  The normal seccomp path synthesizes the
+	 * result at entry and no longer asks for this stop.  */
 	case PR_getcwd: {
 		char path[PATH_MAX];
 		size_t new_size;

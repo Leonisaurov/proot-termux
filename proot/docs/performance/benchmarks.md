@@ -331,6 +331,43 @@ parada; Linux no ofrece una operación para recoger en lote estados de tracees.
 El recorte útil es evitar paradas innecesarias, que ya hace seccomp: en este
 `find` redujo `wait4` de 4.612 a 382 llamadas.
 
+### `getcwd` completado en la parada de entrada, REV120
+
+Se compararon tres ideas de otros proyectos sin asumir que las capacidades de
+Linux de escritorio existen en Termux:
+
+- [proot-next](https://github.com/selkies-project/proot-next) atiende ciertas
+  llamadas de rutas mediante seccomp user notification y un pool de workers,
+  dejando ptrace para las operaciones que modifican el estado del tracee. Esa
+  arquitectura puede aumentar el paralelismo, pero requiere que el kernel y la
+  política seccomp permitan `SECCOMP_RET_USER_NOTIF`, además de cambios grandes
+  en el supervisor. No se activa como ruta de Termux sin verificar esas
+  capacidades en los Android soportados.
+- [fake-chroot-ng](https://github.com/sylirre/fake-chroot-ng) explora seccomp
+  `TRAP` y un cargador ELF en proceso, pero es experimental y específico de
+  AArch64; no es una sustitución directa para el supervisor multi-arquitectura
+  de este proyecto.
+- Las alternativas basadas en user namespaces, como bubblewrap, necesitan
+  namespaces habilitados y permisos que Termux normalmente no tiene. No
+  resuelven el caso principal de este fork.
+
+La mejora portable tomada es completar `getcwd` en la parada de entrada.
+PRoot ya mantiene el cwd virtual, así que valida que siga siendo utilizable,
+copia la ruta al buffer guest y sintetiza el resultado sin esperar la parada de
+salida. El filtro seccomp deja de pedir esa segunda parada; el camino de salida
+se conserva para `PROOT_NO_SECCOMP` y kernels sin `PTRACE_EVENT_SECCOMP`.
+La regresión comprueba también `EINVAL`, `ERANGE` y `EFAULT` en ambos modos:
+[`test_getcwd_fast_path.sh`](../../tests/proot/performance/test_getcwd_fast_path.sh).
+
+En Linux x86_64, kernel 6.18.57, GCC 14.2, `-O3 -flto`, con CPU fijada,
+10 pares alternados de 20.000 syscalls directas `getcwd` dieron medianas de
+194,441 ms a 121,656 ms de pared y de 192,804 ms a 120,723 ms de CPU
+(aproximadamente 0,626×). `strace` contó 6.035 frente a 3.031 llamadas
+`wait4` para 3.000 llamadas de guest: se elimina aproximadamente una parada
+de salida por `getcwd`. Es una mejora de cargas intensivas en `getcwd`, no una
+aceleración general de aplicaciones. Esta medida debe repetirse en Termux
+Android antes de extrapolarla al rendimiento de un dispositivo móvil.
+
 ## Reglas de ejecución
 
 Todos estos scripts resuelven temporales mediante `$TMPDIR`; en Termux debe
