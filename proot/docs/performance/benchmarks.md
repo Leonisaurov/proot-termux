@@ -118,6 +118,8 @@ La medición específica de `net_policy`, con `off`, `allow` y `deny`, está en
 Script: [`test_audit_comparison.sh`](../../tests/proot/performance/test_audit_comparison.sh) — opt-in,
 con `AUDIT_BASELINE=<ruta a un proot>` construye el par contra `$PREFIX/bin/proot`, alterna los lados
 en cada par y mide **CPU-segundos** con `getrusage`, no reloj de pared.
+El caso opcional `find` se activa con `AUDIT_CASES=find`; acepta
+`AUDIT_FIND_BIN` y `AUDIT_FIND_ROOT` para elegir el ejecutable y árbol del host.
 
 ```bash
 AUDIT_BASELINE=/ruta/pre-port/proot/src/proot AUDIT_PAIRS=8 \
@@ -203,6 +205,54 @@ No se observa una regresión sistemática: los ratios de CPU van de 0,939× a
 de pared y 0,5% de CPU), dentro de la variación observada. Estas cargas cortas
 no sustituyen un perfil de aplicaciones Android/Termux, que requiere ejecutar
 la misma comparación en ese dispositivo y arquitectura.
+
+### Revalidación de REV117 en x86_64 (2026-11-30)
+
+Se recompilaron `79a708e7` y REV117 con GCC 14.2, `-O3 -flto`, el mismo
+`libtalloc` y seccomp activo. En Debian 13 x86_64, fijando ambos procesos al
+CPU 0, se alternaron 30 pares por caso y se descartó un par de calentamiento.
+El baseline antiguo necesitó un shim temporal para `SYS_SECCOMP` al compilar
+contra los headers actuales; ese shim no forma parte del árbol REV117. Las
+cifras son medianas de CPU y los ratios usan REV117 / baseline.
+
+| Carga | Antes CPU | REV117 CPU | Ratio CPU | Ratio pared |
+|---|---:|---:|---:|---:|
+| `plain` (`/bin/true`) | 3,022 ms | 3,107 ms | 1,028× | 1,023× |
+| `proc` (`--proc-isolated`) | 3,159 ms | 3,179 ms | 1,006× | 1,003× |
+| `prct` (control fd) | 3,753 ms | 3,788 ms | 1,009× | 0,999× |
+| `net_off` (50 UDP locales) | 21,885 ms | 22,284 ms | 1,018× | 1,019× |
+| `net_allow` (50 UDP locales) | 23,439 ms | 23,530 ms | 1,004× | 1,003× |
+| `net_deny` (50 UDP locales) | 23,473 ms | 23,266 ms | 0,991× | 0,991× |
+| `nested_2` | 11,688 ms | 11,850 ms | 1,014× | 1,014× |
+| `nested_3` | 134,383 ms | 129,427 ms | 0,963× | 0,963× |
+
+Las cargas cortas quedan entre −0,9% y +2,8% de CPU; no hay una regresión
+grande en las rutas generales. `nested_3` es 3,7% más rápido en las 30 parejas.
+Para medir recorrido y traducción de rutas se añadió el caso opt-in `find`:
+
+```bash
+AUDIT_BASELINE=/ruta/79a708e7/proot AUDIT_PAIRS=30 AUDIT_CASES=find \
+	AUDIT_FIND_BIN=/usr/bin/find AUDIT_FIND_ROOT=/usr/include \
+	PREFIX="$PREFIX" bash proot/tests/proot/performance/test_audit_comparison.sh
+```
+
+En `find /usr/include -maxdepth 3 -type f`, REV117 redujo la CPU de 9,547 ms
+a 8,101 ms (0,849×) y el tiempo de pared de 9,696 ms a 8,279 ms (0,854×).
+La mediana de las razones por pareja fue 0,842× en CPU; REV117 ganó las 30
+parejas de CPU y 29 de 30 de pared.
+
+`strace -c` sobre el propio proceso PRoot, sin seguir ni medir el proceso guest,
+contó 5.436 → 3.321 llamadas `ptrace` (−38,9%) y 961 → 371 `wait4` (−61,4%);
+`newfstatat` se mantuvo en 1.254. Los tiempos de `strace` no se usan para
+comparar rendimiento. Esto concuerda con la reducción de mediación seccomp y
+paradas ptrace ya portada desde upstream.
+
+También se comparó `-O2 -flto` con `-O3 -flto`: en el `find` de 30 pares,
+`-O2` quedó esencialmente empatado (ratio CPU 1,001×; ganó 14/30 pares), y en
+las cargas cortas sus diferencias fueron de hasta 2,8% con signos mezclados.
+No hay una mejora estable que justifique cambiar el `-O3 -flto` genérico ni
+añadir flags dependientes del CPU. Esta auditoría no encontró otra modificación
+de código que mejorara rendimiento de forma medible sin arriesgar portabilidad.
 
 ### Evaluación de cachés D6/D7, x86_64
 

@@ -29,8 +29,9 @@ binaries = [os.path.abspath(os.environ['AUDIT_BASELINE']), prefix + '/bin/proot'
 pairs = int(os.environ.get('AUDIT_PAIRS', '10'))
 assert pairs > 0
 all_cases = ('plain', 'proc', 'prct', 'net_off', 'net_allow', 'net_deny', 'nested_2', 'nested_3')
+optional_cases = ('find',)
 cases = tuple(filter(None, os.environ.get('AUDIT_CASES', ','.join(all_cases)).split(',')))
-unknown = sorted(set(cases) - set(all_cases))
+unknown = sorted(set(cases) - set(all_cases) - set(optional_cases))
 if unknown:
     raise SystemExit('unknown AUDIT_CASES: ' + ', '.join(unknown))
 
@@ -54,6 +55,15 @@ with tempfile.TemporaryDirectory(prefix='proot-comparison.', dir=os.environ['TMP
                     ' except PermissionError:denied+=1\n'
                     f'assert denied=={50 if mode == "deny" else 0}\n')
             guest = [prefix + '/bin/python3', '-c', code]
+        elif case == 'find':
+            find_binary = os.path.abspath(os.environ.get('AUDIT_FIND_BIN', '/usr/bin/find'))
+            find_root = os.path.abspath(os.environ.get('AUDIT_FIND_ROOT', '/usr/include'))
+            if not os.path.isfile(find_binary) or not os.access(find_binary, os.X_OK):
+                raise SystemExit(f'AUDIT_FIND_BIN is not executable: {find_binary}')
+            if not os.path.isdir(find_root):
+                raise SystemExit(f'AUDIT_FIND_ROOT is not a directory: {find_root}')
+            maxdepth = os.environ.get('AUDIT_FIND_MAXDEPTH', '3')
+            guest = [find_binary, find_root, '-maxdepth', maxdepth, '-type', 'f']
         command = [binary, '-r', '/', '-w', prefix, '--kill-on-exit', *flags, *guest]
         if case.startswith('nested_'):
             for _ in range(int(case[-1]) - 1):
