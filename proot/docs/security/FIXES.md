@@ -11,7 +11,7 @@
 | A — Aislamiento P0 | **Completada** ✅ (en producción) | `573f4cb8d9` (REV 19), `3b98197d8a` (REV 20) | A2 + C1 + V4 (573f4cb8d9); cierre de los 4 MINORs + kill(0)/kill(-pgid) confinados (3b98197d8a). Pentest ampliado con baselines `*_2` y verificaciones `*_3`. |
 | B — Leaks y fds | **Completada** ✅ | `ec308f5425` (REV 21) | 8 fixes B1-B8. Pentest: 14/14 tests PASS (B1-B2-B7 concurrent, B3 fd_map sweep, B5 SP integrity, B6 bridge children, B7 signalfd, B8 talloc). Scripts en `tests/proot/hardening/`, reporte en `reports/pentest/REPORT-FASE-B-PENTEST.md`. |
 | C — Aislamiento P1 | **Completada** ✅ | `6d3a556007` (REV 22), `e141f86c56` | C2 MS_RDONLY emulation (insort_binding3_with_mode), C3 /etc :ro default (--recommended-etc-rw), C4 proc blocklist expandido (12 paths), C6 SO_PEERCRED auth, C7 --fake-permissions. Pentest: 7/7 PASS. C3 fix: defer -R bindings + guest path check. |
-| D — Rendimiento P0/P1 | **Completada** ✅ | `e30bdb5b43` (REV 23), `89e2598828` (REV 24), D5 hash (REV 25) | D1 BPF sorted copy, D2 ioctl dinámico FICLONE, D3 faccessat2 sin sysexit, D4 socket no-sysexit. D5 hash table O(1) get_tracee: implementada con `tracee_hash_update()` para PID change en cli.c. D6 (binding cache) y D7 (canonicalize cache) SKIP — riesgo supera ganancia. |
+| D — Rendimiento P0/P1 | **Cerrada** ✅ | `e30bdb5b43` (REV 23), `89e2598828` (REV 24), D5 hash (REV 25), D1 (REV 116) | D1-D6 están implementados. D7 se midió y se descartó: el prototipo añadió 2,8% de CPU a `find`; no se mantiene una caché de canonicalización entre syscalls. La MRU D6 quedó con una mejora de 3,3% de CPU en el benchmark pareado x86_64. |
 | E — Resto P2/P3 | **Completada** ✅ | `89e2598828` (REV 24), REV 27 | E1 renameat2 no-sysexit, E3 uname conditional, E6 mknod phantom fix. E5 pidfd_open → ISOLATE_PROC. E7 detección perezosa de maps (superada en REV 101 por la clasificación por fd, ver §I). E4 doc -q host-rootfs. E2 registry fd cache. E8 fake_netlink fast-path. |
 
 ## G — Limpieza de warnings y temporales seguros (REV 57)
@@ -31,9 +31,13 @@ desvinculan antes de `bind`; los errores de reserva, cierre, `unlink`, `bind` y
 Verificación local: todos los scripts bajo `tests/` existentes, 11/11 scripts
 con código 0; D4/E1/E3/E6 reportó 39/39, net policy 9/9 y Phase C 6/6.
 
-## H — Seguimiento de upstream (v5.1.107.99, port completado)
+## H — Primer sync upstream (v5.1.107.99)
 
-El sync quedó cerrado sobre `968ae1be84` = `v5.1.107.99`: los 47 commits
+Este bloque conserva el registro de la primera sincronización. El rango de
+upstream auditado después, sus pins y el estado actual del port están en
+[`../UPSTREAM.md`](../UPSTREAM.md).
+
+El primer sync quedó cerrado sobre `968ae1be84` = `v5.1.107.99`: los 47 commits
 posteriores a `7266fb3e85` (`v5.1.107.92`) están portados al árbol compilado
 `src/` en siete commits de grupo, con `TERMUX_PKG_REVISION` 106→112 y
 `TERMUX_PKG_VERSION` `5.1.107.89`→`5.1.107.99`. El manifiesto commit a commit,
@@ -129,7 +133,9 @@ Búsqueda de leaks y rendimiento:
   fd, saturación de tabla, maps de otro tracee, status sintético, PID host).
 - El profiling con `strace -c` muestra que el costo dominante restante del
   tracer son las paradas `ptrace`/`wait4` (inherentes) y el `canonicalize()` por
-  componente (`newfstatat`), ítem D7 diferido por riesgo de coherencia.
+  componente (`newfstatat`). No se conserva una caché D7: su prototipo fue más
+  lento y una caché entre llamadas no puede invalidarse de forma fiable ante
+  escrituras externas.
 
 Verificación: build nativo limpio (`-c`) con 0 warnings; baterías `proot`,
 `termux-isolated` y `harness` RC=0; `control-api` Python 47/47, Rust 7/7 y Bun
@@ -364,15 +370,15 @@ Documento de referencia INMUTABLE durante la implementación. Resultado de 3 aud
 
 | ID | Sev | Hallazgo | Fix | Riesgo | Verificación |
 |----|-----|----------|-----|--------|--------------|
-| D1 | P0 | `syscall/seccomp.c:97-122` cadena lineal BPF_JEQ ~180 instr; TODO syscall del guest la recorre | BPF búsqueda binaria (log2(90)≈7 niveles) o reordenar `proot_sysnums` por frecuencia. **Hacerlo genérico** (binaria sobre cualquier lista, no hardcodear orden) para no chocar con C4/A2 que añaden syscalls | CRÍTICO multi-ABI (offsets, fallback ALLOW por sección) | CI + stress syscall (apt update); comparar ptrace stops |
-| D2 | P0 | `syscall/seccomp.c:368` `PR_ioctl` FILTER_SYSEXIT estático → quitar; `sysexit_pending` solo si `cmd==FICLONE` (`enter.c:2481`) | 1 parada menos por ioctl | bajo | benchmark ioctl |
-| D3 | P1 | `syscall/seccomp.c:356` `PR_faccessat2` FILTER_SYSEXIT sin case en exit.c → quitar (`fake_id0` lo ORa si activo) | quitar | bajo | benchmark access |
+| D1 | P0 | `syscall/seccomp.c:set_seccomp_filters()` comparaba cada syscall en una cadena lineal de `JEQ` | ✅ RESUELTO (REV 116): árbol de búsqueda BPF equilibrado por arquitectura, con aliases fusionados y sus flags combinados | Saltos BPF, aliases y `ALLOW` por sección; se comprobó el filtro x86_64 con y sin seccomp | Build x86_64 y smoke runtime; benchmark local pareado en §[`benchmarks.md`](../performance/benchmarks.md), sin mejora aislable en cargas sin flags |
+| D2 | P0 | `PR_ioctl` tenía `FILTER_SYSEXIT` estático | ✅ RESUELTO: salida solo para `FICLONE`; Android conserva la parada de entrada de ioctl | una parada menos por ioctl común | build y regresiones de syscall |
+| D3 | P1 | `PR_faccessat2` tenía `FILTER_SYSEXIT` sin caso general de salida | ✅ RESUELTO: el filtro base no pide exit; `fake_id0` lo activa solo si su handler necesita la respuesta | una parada menos en `faccessat2` | build x86_64 y tests `fake_id0` |
 | D4 | P1 | `syscall/seccomp.c:352` `PR_socket` FILTER_SYSEXIT → quitar (enter ya auto-solicita sysexit para netlink, `enter.c:1790-1791`) | ✅ RESUELTO (REV 24) quitar — enter.c:1554 ya pide sysexit dinámicamente para AF_NETLINK; ahorra 1 ptrace stop por cada socket() no-netlink | pentest D4: 8/8 PASS (socket create, close cycle, multi-fd, /proc/self/fd) |
-| D5 | P1 | `tracee.c:339-340` `get_tracee` hace flush de ctx (talloc_free+new) en CADA parada ENTER/EXIT (`event.c:432,532,579`) | hash pid→tracee O(1) + no flushear en EXIT | ALTO: el flush es memory collector deliberado — auditar allocs bajo ctx primero (ASan/valgrind) | ASan + benchmark loop stat/open |
-| D6 | P1 | `binding.c:128-173` `get_binding` O(n_bindings) por path, binding `/` (rootfs) al final → walk completo | fast-path `/` + MRU cache 1-4 binds, INVALIDAR en `insort_binding`/remove/pivot_root (el plan original lo omitía) | alto | benchmark `find / -type f` |
-| D7 | P1 | `canon.c:159,265` lstat por componente en canonicalize | cache de canonicalización keyed `(cwd,path)` con invalidación en rename/rmdir/unlink/mkdir — ÚNICA con riesgo de coherencia real → DETRÁS DE FLAG o descartar si D1-D6 no bastan | alto coherencia | stress rename/mkdir + benchmark |
+| D5 | P1 | `get_tracee` hacía flush de contexto en cada parada ENTER/EXIT | ✅ RESUELTO: tabla hash PID→tracee O(1), actualizada cuando cambia PID | ciclo de vida de entradas y memoria | pruebas de hijos/hilos, suite upstream y auditoría talloc |
+| D6 | P1 | `get_binding` recorría bindings linealmente por ruta | ✅ RESUELTO: MRU de cuatro entradas con clave de ruta/lado/namespace e invalidación por generación | coherencia al mutar bindings | `test_binding_mru.sh`; 12 pares: 3,3% menos CPU en `find` |
+| D7 | P1 | `canonicalize()` ejecuta `lstat` por componente | ✅ CERRADO SIN CACHÉ: el prototipo dio 2,8% más CPU y una caché entre syscalls arriesga rutas obsoletas ante mutaciones externas | coherencia de filesystem | comparación pareada de 16 pares documentada en `benchmarks.md` |
 
-**OJO CONFLICTO**: D1 asume lista estática; A2/C4 la cambian → hacer D1 genérico o acordar el set final de syscalls ANTES de implementar D1.
+El árbol se construye desde la lista final de filtros del proceso, incluidas las extensiones activas, así que D1 no depende de un conjunto estático de syscalls.
 
 ## 7. FASE E — Resto P2/P3
 

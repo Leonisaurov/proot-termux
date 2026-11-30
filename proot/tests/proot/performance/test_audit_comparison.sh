@@ -28,6 +28,11 @@ prefix = os.environ['PREFIX']
 binaries = [os.path.abspath(os.environ['AUDIT_BASELINE']), prefix + '/bin/proot']
 pairs = int(os.environ.get('AUDIT_PAIRS', '10'))
 assert pairs > 0
+all_cases = ('plain', 'proc', 'prct', 'net_off', 'net_allow', 'net_deny', 'nested_2', 'nested_3')
+cases = tuple(filter(None, os.environ.get('AUDIT_CASES', ','.join(all_cases)).split(',')))
+unknown = sorted(set(cases) - set(all_cases))
+if unknown:
+    raise SystemExit('unknown AUDIT_CASES: ' + ', '.join(unknown))
 
 def expired(signum, frame):
     raise TimeoutError('benchmark exceeded 90 seconds')
@@ -92,16 +97,21 @@ with tempfile.TemporaryDirectory(prefix='proot-comparison.', dir=os.environ['TMP
                     worker.join(2)
     report = dict(binaries=[dict(path=b, sha256=hashlib.sha256(open(b, 'rb').read()).hexdigest())
                            for b in binaries], pairs=pairs, cases={})
-    for case in ('plain', 'proc', 'prct', 'net_off', 'net_allow', 'net_deny', 'nested_2', 'nested_3'):
+    for case in cases:
         samples = [[], []]
         for pair in range(pairs + 1):
             for index in ([0, 1] if pair % 2 == 0 else [1, 0]):
                 result = run(binaries[index], case)
                 if pair:
                     samples[index].append(result)
-        before, after = [statistics.median(row['seconds'] for row in sample) for sample in samples]
-        report['cases'][case] = dict(before=samples[0], after=samples[1], ratio=after/before)
-        print(f'{case}: before={before:.6f}s after={after:.6f}s ratio={after/before:.3f}', flush=True)
+        before_cpu, after_cpu = [statistics.median(row['cpu_seconds'] for row in sample) for sample in samples]
+        before_wall, after_wall = [statistics.median(row['seconds'] for row in sample) for sample in samples]
+        report['cases'][case] = dict(before=samples[0], after=samples[1],
+                                     cpu_ratio=after_cpu/before_cpu,
+                                     wall_ratio=after_wall/before_wall)
+        print(f'{case}: cpu={before_cpu:.6f}s->{after_cpu:.6f}s '
+              f'ratio={after_cpu/before_cpu:.3f}; wall={before_wall:.6f}s->{after_wall:.6f}s '
+              f'ratio={after_wall/before_wall:.3f}', flush=True)
     destination = os.environ.get('AUDIT_REPORT')
     if destination:
         with open(destination, 'w') as output:

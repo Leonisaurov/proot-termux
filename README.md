@@ -4,7 +4,7 @@
 [![Build proot](https://github.com/Leonisaurov/proot-termux/actions/workflows/build-proot.yml/badge.svg)](https://github.com/Leonisaurov/proot-termux/actions/workflows/build-proot.yml)
 [![latest proot release](https://img.shields.io/github/v/release/Leonisaurov/proot-termux?label=latest%20proot)](https://github.com/Leonisaurov/proot-termux/releases/latest)
 
-**proot-termux** is a focused fork of [termux-packages](https://github.com/termux/termux-packages) that cross-compiles [proot](https://proot-me.github.io/) for Android **aarch64** using the Android NDK r30 via Docker. The package pipeline targets proot; the checkout also retains the supporting Termux builder, tests, integrations, and documentation.
+**proot-termux** is a focused fork of [termux-packages](https://github.com/termux/termux-packages) that cross-compiles [proot](https://proot-me.github.io/) for Android **aarch64** using the Android NDK r30 via Docker. Linux **x86_64** is also supported for native development builds and runtime testing; it is not a package target. The checkout also retains the supporting Termux builder, tests, integrations, and documentation.
 
 The goal is a lean, automated build pipeline that produces a ready-to-install `.pkg.tar.xz` artifact on every push. Proot remains a standalone, multipurpose tool; its capabilities are selected explicitly by the caller.
 
@@ -58,17 +58,24 @@ To modify proot:
 2. Bump `TERMUX_PKG_REVISION` in [`proot/ci/termux/packages/proot/build.sh`](./proot/ci/termux/packages/proot/build.sh)
 3. Push — the [CI workflow](#cicd) triggers automatically
 
-For local Termux builds use [`proot/scripts/build-native.sh`](./proot/scripts/build-native.sh),
-not `make` directly. Its jobs option takes a separate argument (`-j 2` or
+For native builds on Termux or Linux use
+[`proot/scripts/build-native.sh`](./proot/scripts/build-native.sh), not `make`
+directly. Linux builds produce `proot/src/proot` and do not install or package
+by default. Its jobs option takes a separate argument (`-j 2` or
 `--jobs 2`; `-j2` is invalid). The CI build copies `proot/src/` into the
 build directory via `rsync` during `termux_step_pre_configure()`, then invokes
 the project makefile. No external source extraction is needed
 (`TERMUX_PKG_SKIP_SRC_EXTRACT=true`).
 
+On Linux x86_64, use `bash ./proot/scripts/build-native.sh --skip-package`;
+after installing `libtalloc` development headers, this builds the native
+executable at `proot/src/proot` without changing the system installation.
+
 Para probar, elige primero un modo de rutas y mantenlo: con
 `--termux-paths` usa `$PREFIX/bin/sh` y `$PREFIX/etc`; con un rootfs usa
-`/bin/sh` y `/etc`. `PROOT_TMP_DIR` y `PROOT_RUNTIME_DIR` son rutas host para
-el propio proot, no rutas guest.
+`/bin/sh` y `/etc`. `PROOT_TMP_DIR`, `PROOT_RUNTIME_DIR` y `TMPDIR` son rutas
+host para PRoot y sus launchers; no son rutas guest. El core usa `PROOT_TMP_DIR`
+si está definido, después `TMPDIR` y finalmente el temporal genérico de libc.
 
 Las regresiones nuevas se añaden como scripts revisables bajo `proot/tests/<tema>/`.
 Primero se valida el script (`bash -n`, `git diff --check`) y después se
@@ -153,20 +160,23 @@ events, and decides how to respond.
 The dependency is intentionally one-way: proot does not require `proot/control-api`,
 does not choose its authorization policy, and does not contain its launcher's
 presets or application-specific configuration. `termux-isolated` is a separate
-launcher with its own explicit Termux configuration. A harness may provide
-presets, but it must pass the resulting options to proot and remain
-responsible for their effects.
+launcher with its own explicit Termux configuration; it does not own or answer
+the PRCT control fd. `sample-harness` is the interactive PRCT harness. A
+harness may provide presets, but it must pass the resulting options to proot
+and remain responsible for their effects.
 
 ---
 
 ## Dependencies
 
-Proot depends on two libraries, both built automatically by the `-I` flag in the build command:
+The Proot binary links against `libtalloc`. The repository also provides
+`libandroid-shmem` for consumers that need that separate compatibility
+library; the Proot package itself does not link it.
 
 | Dependency | Package Definition |
 |---|---|
-| `libandroid-shmem` | [`proot/ci/termux/packages/libandroid-shmem/build.sh`](./proot/ci/termux/packages/libandroid-shmem/build.sh) |
 | `libtalloc` | [`proot/ci/termux/packages/libtalloc/build.sh`](./proot/ci/termux/packages/libtalloc/build.sh) |
+| `libandroid-shmem` (optional consumer library) | [`proot/ci/termux/packages/libandroid-shmem/build.sh`](./proot/ci/termux/packages/libandroid-shmem/build.sh) |
 
 ---
 
@@ -271,44 +281,13 @@ correctly on Android.
 
 ---
 
-## Planned Features
+## Upstream integration status
 
-### `--fake-net`
-Fake network namespace: intercept `/proc/net/`, `/sys/class/net/`, and
-netlink sockets (rtnetlink) to show only `lo` interface. Tools like
-`ip addr`, `ifconfig`, `ss` would no longer expose real host interfaces.
-
-Rationale: Currently `--proxy` intercepts TCP/UDP but network discovery
-tools still leak host network information.
-
-### `--hostname NAME`
-Override `/proc/sys/kernel/hostname` and `hostname` syscall to show
-a fake hostname inside the sandbox.
-
-### `--hide-uid`
-Intercept `/proc/self/status` and `getuid`/`geteuid` syscalls to show
-fake UID/GID (complement to existing `--change-id`).
-
-### `--seccomp-filter`
-Install a seccomp-bpf filter inside the sandbox to block dangerous
-syscalls: `ptrace`, `perf_event_open`, `bpf`, `kexec_load`,
-`open_by_handle_at`, etc.
-
-**Note on ptrace:** A `--seccomp-filter` would block `ptrace` syscall
-inside the sandbox. This means debuggers (gdb, strace) would NOT work
-inside the sandbox. If ptrace access is needed, use proot without
-`--seccomp-filter`. Proot itself does NOT use seccomp-filter to restrict
-the inner process — it only uses seccomp internally for interception.
-A `--seccomp-filter` feature would add an ADDITIONAL seccomp filter on
-top of proot's existing one.
-
-### `--bpf-isolated`, `--perf-isolated`, `--handle-isolated`
-Block bpf(), perf_event_open(), and open_by_handle_at() syscalls.
-These are complex to emulate (require BPF bytecode interpreter, perf
-counters, and filesystem handle translation respectively), so they
-return ENOSYS/ENOENT/EOPNOTSUPP without revealing host existence.
-
-Full emulation is possible but requires significant effort. See TODO.
+The remaining source-level integration work from `termux/proot` is tracked in
+[`proot/docs/UPSTREAM.md`](./proot/docs/UPSTREAM.md), including changes that
+interact with this fork's mount emulation, tracee lifecycle, netlink handling,
+and `link2symlink`. The isolation flags already shipped by this fork are
+documented in [`proot/docs/operations/usage.md`](./proot/docs/operations/usage.md).
 
 ---
 

@@ -9,14 +9,20 @@ from control_api import NetRequest, PathRequest
 from control_api.pty_launcher import PtyProotProcess
 from control_api.proot_tui.presets import build_config, default_config
 
+TERMUX_PREFIX = os.environ.get('PREFIX', '/data/data/com.termux/files/usr')
+TERMUX_AVAILABLE = (TERMUX_PREFIX.startswith('/data/data/com.termux/') and
+                    os.path.isdir(TERMUX_PREFIX))
 
-@unittest.skipUnless(shutil.which("proot") and shutil.which("python3"),
-                     "local PRoot and Python are required")
+
+@unittest.skipUnless(shutil.which("proot") and shutil.which("python3") and
+                     TERMUX_AVAILABLE,
+                     "Termux PRoot, Python and prefix are required")
 class TmpdirControlIntegrationTests(unittest.TestCase):
     def test_tmpdir_write_waits_for_control_fd(self):
         tmpdir = os.environ.get("TMPDIR", "/data/data/com.termux/files/usr/tmp")
         code = 'printf control-fd > "$TMPDIR/control-fd-test"'
-        config = default_config(command=("sh", "-c", code))
+        config = default_config(termux_paths=True,
+                                command=("sh", "-c", code))
         tmpdir = os.environ.get("TMPDIR", "/data/data/com.termux/files/usr/tmp")
         # Remove only the helper's narrow RW bind. The prefix remains RO, so
         # this proves the mutation reaches PRCT and remains fail-closed.
@@ -70,11 +76,12 @@ class TmpdirControlIntegrationTests(unittest.TestCase):
                 pass
 
 
-@unittest.skipUnless(shutil.which("proot") and shutil.which("python3"),
-                     "local PRoot and Python are required")
+@unittest.skipUnless(shutil.which("proot") and shutil.which("python3") and
+                     TERMUX_AVAILABLE,
+                     "Termux PRoot, Python and prefix are required")
 class TmpdirBindIntegrationTests(unittest.TestCase):
     def test_default_tmpdir_bind_is_writable(self):
-        config = default_config(command=(
+        config = default_config(termux_paths=True, command=(
             "sh", "-c", 'test -w "$TMPDIR" && printf ok > "$TMPDIR/default-bind-test"'))
         process = PtyProotProcess.spawn(build_config(config))
         requests = []

@@ -39,9 +39,10 @@ const char *get_temp_directory()
 		return temp_directory;
 
 	temp_directory = getenv("PROOT_TMP_DIR");
-	if (temp_directory == NULL) {
+	if (temp_directory == NULL || temp_directory[0] == '\0')
+		temp_directory = getenv("TMPDIR");
+	if (temp_directory == NULL || temp_directory[0] == '\0')
 		temp_directory = P_tmpdir;
-	}
 
 	tmp = realpath(temp_directory, NULL);
 	if (tmp == NULL) {
@@ -176,8 +177,9 @@ static int remove_temp_file(char *path)
 {
 	int status;
 
+	/* The guest may have removed it already (see keep_bound_file()).  */
 	status = unlink(path);
-	if (status < 0)
+	if (status < 0 && errno != ENOENT)
 		note(NULL, ERROR, SYSTEM, "can't remove '%s'", path);
 
 	return 0;
@@ -260,7 +262,7 @@ const char *create_temp_directory(TALLOC_CTX *context, const char *prefix)
 	name = mkdtemp(name);
 	if (name == NULL) {
 		note(NULL, ERROR, SYSTEM, "can't create temporary directory");
-		note(NULL, INFO, USER, "Please set PROOT_TMP_DIR env. variable "
+		note(NULL, INFO, USER, "Please set PROOT_TMP_DIR or TMPDIR env. variable "
 			"to an alternate location (with write permission).");
 		return NULL;
 	}
@@ -288,7 +290,7 @@ const char *create_temp_file(TALLOC_CTX *context, const char *prefix)
 	fd = mkstemp(name);
 	if (fd < 0) {
 		note(NULL, ERROR, SYSTEM, "can't create temporary file");
-		note(NULL, INFO, USER, "Please set PROOT_TMP_DIR env. variable "
+		note(NULL, INFO, USER, "Please set PROOT_TMP_DIR or TMPDIR env. variable "
 			"to an alternate location (with write permission).");
 		return NULL;
 	}
@@ -329,7 +331,7 @@ error:
 	if (fd >= 0)
 		close(fd);
 	note(NULL, ERROR, SYSTEM, "can't create temporary file");
-	note(NULL, INFO, USER, "Please set PROOT_TMP_DIR env. variable "
+	note(NULL, INFO, USER, "Please set PROOT_TMP_DIR or TMPDIR env. variable "
 		"to an alternate location (with write permission).");
 	return NULL;
 }

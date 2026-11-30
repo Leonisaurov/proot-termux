@@ -2,6 +2,11 @@
 # AF_UNIX regression: enumerate names and connect without protocol payloads.
 set -euo pipefail
 
+if [[ -z "${TERMUX_VERSION:-}" && "${PREFIX:-}" != *com.termux/files/usr ]]; then
+	echo "SKIP: termux-isolated AF_UNIX view requires Termux"
+	exit 0
+fi
+
 : "${TMPDIR:=/data/data/com.termux/files/usr/tmp}"
 export TMPDIR
 mkdir -p "$TMPDIR"

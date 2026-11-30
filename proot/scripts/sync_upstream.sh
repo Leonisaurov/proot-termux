@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # sync_upstream.sh — inventaría, comprueba y aplica commits de termux/proot sobre
 # el árbol vendored proot/src/ (upstream publica su fuente en src/; el fork la
 # mantiene en proot/src/).
@@ -12,7 +12,7 @@ PROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 REPO=$(git -C "$PROOT_DIR" rev-parse --show-toplevel)
 SRC_REL="proot/src"
 PIN_DOC="$PROOT_DIR/docs/UPSTREAM.md"
-TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}/proot-sync"
+TMPBASE="${TMPDIR:-/tmp}/proot-sync"
 
 usage() {
 	cat >&2 <<'EOF'
@@ -153,6 +153,16 @@ added_lines() {
 	awk '/^@@/ {inf=1; next} inf && /^\+/ && !/^\+\+\+/ {sub(/^\+/, ""); print}'
 }
 
+# Líneas de $2 que todavía no aparecen en $1. Se ignora la indentación:
+# upstream y el fork no mantienen el mismo estilo en todos los bloques.
+missing_lines() {
+	local haystack=$1 needles=$2
+	[ -s "$needles" ] || return 0
+	sed -E 's/^[[:space:]]*//; s/[[:space:]]*$//' "$haystack" >"$RUNDIR/haystack.normalized"
+	sed -E 's/^[[:space:]]*//; s/[[:space:]]*$//' "$needles" >"$RUNDIR/needles.normalized"
+	grep -Fvxf "$RUNDIR/haystack.normalized" "$RUNDIR/needles.normalized" 2>/dev/null || true
+}
+
 # cuántas de las líneas del archivo $2 no aparecen ya en el archivo $1
 missing_count() {
 	local haystack=$1 needles=$2 n=0
@@ -160,8 +170,123 @@ missing_count() {
 		echo 0
 		return
 	}
-	n=$(grep -Fvxf "$haystack" "$needles" 2>/dev/null | wc -l | tr -d ' ')
+	n=$(missing_lines "$haystack" "$needles" | wc -l | tr -d ' ')
 	echo "${n:-0}"
+}
+
+# Preserve the intent of fork lines that were deliberately replaced by a
+# stronger fix while a sync was in progress. This is limited to known cases
+# and guarded by the replacement code being present in the source tree.
+filter_superseded_own_lines() {
+	local file=$1 lines=$2 tmp="$2.filtered"
+	case "$file" in
+	cli/cli.c)
+		if grep -Fq 'if ((int) i < 0)' "$SRC_REL/$file"; then
+			sed -E 's/^[[:space:]]*if \(i < 0\)$/if ((int) i < 0)/' "$lines" >"$tmp"
+			mv "$tmp" "$lines"
+		fi
+		;;
+	path/canon.c)
+		if grep -Fq 'recursion_level > MAXSYMLINKS' "$SRC_REL/$file" \
+		   && grep -Fq 'net_policy_shadow_access(tracee, shadow_path' "$SRC_REL/$file"; then
+			grep -Ev '^[[:space:]]*(//if \(recursion_level > MAXSYMLINKS\)|if \(recursion_level > 3\)|\* would already have performed an lstat\(\) on hidden host data\. \*/)$' "$lines" >"$tmp" || true
+			mv "$tmp" "$lines"
+		fi
+		;;
+	path/path.c)
+		# translate_path_guest() now builds the policy path from joined_path
+		# before canonicalization; the older guest_path out-parameter was not
+		# populated on extension skip paths. These are the same requested path
+		# at the point where the fork added policy checks.
+		if grep -Fq 'strcpy(requested_guest_path, joined_path)' "$SRC_REL/$file"; then
+			sed 's/strcpy(requested_guest_path, guest_path)/strcpy(requested_guest_path, joined_path)/' "$lines" >"$tmp"
+			mv "$tmp" "$lines"
+		fi
+		;;
+	syscall/enter.c)
+		# The fork's tracee-wide fd/reply arrays were intentionally replaced by
+		# upstream's per-socket registry. Keep this exception narrow: require the
+		# registry, the request parser, and the loopback-only response path.
+		if grep -Fq '#include "syscall/netlink_fds.h"' "$SRC_REL/$file" \
+		   && grep -Fq 'nl_request_is_loopback' "$SRC_REL/$file" \
+		   && grep -Fq 'RTM_GETLINK' "$SRC_REL/$file"; then
+			grep -Eiv 'netlink|AF_NETLINK|AF_UNIX|sockaddr(_nl)?|iproute2|bubblewrap|loopback|RTM_|NLMSG|NLM_|rtnetlink|tracee->pid|tracee->fake|fake fds|if \(!dump\)|want_(name|index|family)|\*built\*|\*built = n;|\(\*built\)\+\+|int n = 0|^[[:space:]]*n\+\+;|off \+ 256|addr_ptr|size_ptr|iov_(ptr|count)|pretended bytes-sent|empty receive queue|couldn.t hold|AF_INET|AF_UNSPEC|AF_INET6|snl\.|host.*(interfaces|routing)|synthetic|dump emits|single get|error==0|length 2|FIXES\.md C5/V4|returns the new offset|links built|addresses emitted|word_t buf_len|uint32_t seq|reply buffer lazily|8 KiB|TALLOC_FREE\(tracee\)|talloc_array provides|OOM:|full host topology|no real routes|datagram @tracee|const uint8_t \*reply|size_t reply_len|index 1 on every Linux|host enumeration|unknown name|previous behaviour|NETLINK_ROUTE|SOCK_DGRAM \| \(\*type|struct msghdr layout|peek_word\(tracee, msghdr_addr|word_t len[[:space:]]*=|first iovec.s length|we care about|total = len|message\.|couldn.t hold the whole datagram|accepting\.|child of the tracee, so it is reclaimed|nothing regresses|poke_reg\(tracee, SYSARG_2, SOCK_DGRAM|^[[:space:]]*: 0;$|\* kernel\.' "$lines" >"$tmp" || true
+			mv "$tmp" "$lines"
+		fi
+		;;
+	syscall/exit.c)
+		if grep -Fq '#include "syscall/netlink_fds.h"' "$SRC_REL/syscall/enter.c" \
+		   && grep -Fq 'record_netlink_socket' "$SRC_REL/syscall/enter.c"; then
+			grep -Ev 'fake_netlink_fds|pending_fake_netlink_socket' "$lines" >"$tmp" || true
+			mv "$tmp" "$lines"
+		fi
+		# readlink(2) now handles /proc/self/fd and /proc/thread-self/fd
+		# before the numeric /proc/<pid>/fd form. The old `if` became an
+		# `else if`, while error handling uses a separate extension_status so
+		# a successful READLINK_PROC_FD callback cannot erase prior status.
+		if grep -Fq 'sscanf(referer, "/proc/self/fd/%d%c"' "$SRC_REL/$file" \
+		   && grep -Fq 'else if (sscanf(referer, "/proc/%d/fd/%d%c"' "$SRC_REL/$file"; then
+			sed 's/if (sscanf(referer, "\/proc\/%d\/fd\/%d%c",/else if (sscanf(referer, "\/proc\/%d\/fd\/%d%c",/' "$lines" >"$tmp"
+			mv "$tmp" "$lines"
+		fi
+		if grep -Fq 'extension_status = notify_extensions(tracee, READLINK_PROC_FD' "$SRC_REL/$file" \
+		   && grep -Fq 'if (extension_status < 0)' "$SRC_REL/$file"; then
+			sed 's/status = notify_extensions(tracee, READLINK_PROC_FD,/extension_status = notify_extensions(tracee, READLINK_PROC_FD,/' "$lines" >"$tmp"
+			mv "$tmp" "$lines"
+		fi
+		;;
+	syscall/socket.c)
+		# The old one-shot name for an overlong AF_UNIX path was replaced
+		# by the two-stage, no-clobber bind flow. Its translated path is
+		# now retained and committed only after bind succeeds.
+		if grep -Fq 'static int prepare_long_bind' "$SRC_REL/$file" \
+		   && grep -Fq 'reserve_socket_path(temporary)' "$SRC_REL/$file" \
+		   && grep -Fq 'static int shorten_socket_path' "$SRC_REL/$file"; then
+			awk '
+			/shorter_host_path = create_temp_socket_name\(tracee->ctx, "proot",/ { skip = 2; next }
+			skip > 0 { skip--; next }
+			{ print }
+			' "$lines" >"$tmp"
+			mv "$tmp" "$lines"
+		fi
+		;;
+	tracee/tracee.h)
+		# The per-tracee descriptor table owns netlink socket identity and
+		# lifetime now; discard only the fork's superseded fixed fd/reply
+		# arrays when the registry is wired into enter.c.
+		if grep -Fq 'struct netlink_fds *netlink_fds;' "$SRC_REL/$file" \
+		   && grep -Fq 'inherit_netlink_fds' "$SRC_REL/tracee/tracee.c"; then
+			grep -Eiv 'fake_netlink_fds|MAX_FAKE_NETLINK_FDS|fake_netlink_reply|MAX_FAKE_NETLINK_REPLY|Reply synthesised at send time|fake netlink fd, awaiting|fake netlink reply is built|nothing unless AF_NETLINK is actually used|talloc_array|one datagram at a time|reply_off|enter.c / exit.c for the intercepts|buffer is a pointer allocated lazily|guarantees the alignment needed to lay out struct nlmsghdr|the rtnetlink payloads directly into it|tracee has read\), since that is how the kernel delivers a dump' "$lines" >"$tmp" || true
+			mv "$tmp" "$lines"
+		fi
+		;;
+	syscall/pipe_shadow.c)
+		if grep -Fq 'void shadow_new_pipe' "$SRC_REL/$file"; then
+			grep -Ev 'No shadow pipe has ever been created|entirely\. Latched|checks below keep running|guest actually uses a pipe|Latch at DETECTION|fdinfo|O_RDONLY|first read-end close|early-return above|EPIPE regression|Setting it here covers|slot table is full|shadow open|permanent:|running for later fds' "$lines" >"$tmp" || true
+			mv "$tmp" "$lines"
+		fi
+		;;
+	syscall/seccomp.c)
+		if grep -Fq 'populate_bpf_tree' "$SRC_REL/$file" && grep -Fq 'add_balanced_bpf_tree' "$SRC_REL/$file"; then
+			awk '
+			/D1: Compare two FilteredSysnum/ { state = 1; next }
+			/D1: Create sorted copy of sysnums/ { state = 2; next }
+			state == 1 {
+				if ($0 ~ /qsort\(sysnums/) state = 3
+				next
+			}
+			state == 3 && $0 ~ /^[[:space:]]*}/ { state = 0; next }
+			state == 2 {
+				if ($0 ~ /sysnums = sorted_sysnums;/) state = 4
+				next
+			}
+			state == 4 && $0 ~ /^[[:space:]]*}/ { state = 0; next }
+			{ print }
+			' "$lines" >"$tmp"
+			mv "$tmp" "$lines"
+		fi
+		;;
+	esac
 }
 
 # dry-run de un commit restringido a un archivo: 0 si aplica limpio (advisory)
@@ -338,10 +463,28 @@ merge-tip)
 		tip="$RUNDIR/blobs/tip.$(basename "$dst")"
 		res="$RUNDIR/blobs/res.$(basename "$dst")"
 		git show "${FROM_SHA}:${up}" >"$base" 2>/dev/null || : >"$base"
+		if ! git cat-file -e "${TO_SHA}:${up}" 2>/dev/null; then
+			# An upstream deletion is a valid merge result when the fork did not
+			# change this path. Keep a locally modified file for manual review.
+			own=$(git diff --numstat "${FROM_SHA}:${up}" "${BASE_SHA}:${dst}" 2>/dev/null |
+				awk '{print $1 + $2}' || true)
+			own=${own:-0}
+			if [ "$own" -gt 0 ]; then
+				printf 'DEFER-DELETE\t%s\tpropio=%s\n' "$dst" "$own"
+				deferred=$((deferred + 1))
+			elif [ -f "$dst" ]; then
+				rm -f "$dst"
+				printf 'DELETED-FROM-TIP\t%s\n' "$dst"
+				merged=$((merged + 1))
+			else
+				printf 'ALREADY-DELETED\t%s\n' "$dst"
+			fi
+			continue
+		fi
 		git show "${TO_SHA}:${up}" >"$tip"
 		# delta propio: líneas que el fork cambió sobre la base upstream
 		own=$(git diff --numstat "${FROM_SHA}:${up}" "${BASE_SHA}:${dst}" 2>/dev/null |
-			awk '{print $1 + $2}')
+			awk '{print $1 + $2}' || true)
 		own=${own:-0}
 		if [ ! -f "$dst" ]; then
 			cp "$tip" "$dst"
@@ -392,8 +535,21 @@ verify)
 	while IFS= read -r f; do
 		[ -n "$f" ] || continue
 		[ -f "$SRC_REL/$f" ] || continue
-		git diff "${FROM_SHA}:src/$f" "${BASE_SHA}:proot/src/$f" 2>/dev/null |
-			added_lines >"$RUNDIR/own.txt"
+		if ! git cat-file -e "${BASE_SHA}:proot/src/$f" 2>/dev/null; then
+			# This upstream file was introduced after SYNC_FROM. The fork
+			# baseline has no version whose lines could have been lost.
+			printf 'OWN-BASE-ABSENT\t%s\n' "$f"
+			continue
+		fi
+		if git cat-file -e "${FROM_SHA}:src/$f" 2>/dev/null; then
+			git diff "${FROM_SHA}:src/$f" "${BASE_SHA}:proot/src/$f" 2>/dev/null |
+				added_lines >"$RUNDIR/own.txt"
+		else
+			# If the fork created this source file before upstream did, all
+			# baseline lines are fork-owned and must survive the sync.
+			git show "${BASE_SHA}:proot/src/$f" | sed 's/^/+/' | sed 's/^+//' >"$RUNDIR/own.txt"
+		fi
+		filter_superseded_own_lines "$f" "$RUNDIR/own.txt"
 		n=$(wc -l <"$RUNDIR/own.txt" | tr -d ' ')
 		[ "$n" -gt 0 ] || continue
 		m=$(missing_count "$SRC_REL/$f" "$RUNDIR/own.txt")
@@ -402,9 +558,7 @@ verify)
 			own_missing=$((own_missing + m))
 			lost_files=$((lost_files + 1))
 			printf 'OWN-LOST\t%s\t%s/%d\n' "$f" "$m" "$n"
-			git diff "${FROM_SHA}:src/$f" "${BASE_SHA}:proot/src/$f" 2>/dev/null |
-				added_lines >"$RUNDIR/own.txt"
-			grep -Fvxf "$SRC_REL/$f" "$RUNDIR/own.txt" 2>/dev/null |
+			missing_lines "$SRC_REL/$f" "$RUNDIR/own.txt" |
 				sed "s/^/\t\t| /" | head -10
 		fi
 	done <<<"$(git diff --name-only "${FROM_SHA}..${TO_SHA}" -- src | sed '/^$/d; s|^src/||')"

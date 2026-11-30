@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # Regresión del conteo de enlaces fingidos (upstream 05a93edfc8, "read link
 # counts of 10000 and more") y del endurecimiento propio del fork sobre esa
 # función.
@@ -11,25 +11,23 @@
 # dos cosas, la funcionalidad de 10000+ y la ausencia de fallo.
 set -uo pipefail
 
-: "${TMPDIR:=/data/data/com.termux/files/usr/tmp}"
+TMPDIR=${TMPDIR:-/tmp}
 export TMPDIR
 mkdir -p "$TMPDIR"
 test -d "$TMPDIR" && test -w "$TMPDIR" || exit 1
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
-PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
-LAUNCHER="${LAUNCHER:-$ROOT/bin/termux-isolated}"
-GUEST_SH="$PREFIX/bin/sh"
+PROOT=${PROOT:-$ROOT/src/proot}
+GUEST_SH=${GUEST_SH:-/bin/sh}
 
 FAILS=0
 fail() { echo "FAIL: $*" >&2; FAILS=$((FAILS + 1)); }
 pass() { echo "  ok - $*"; }
 
-[ -x "$LAUNCHER" ] || { echo "SKIP: falta $LAUNCHER"; exit 0; }
+[ -x "$PROOT" ] || { echo "SKIP: falta $PROOT"; exit 0; }
 
 run_guest() {
-	"$LAUNCHER" --termux-paths --rw-dir "$TMPDIR" --cwd "$PREFIX" \
-		--no-proc-isolated --proot-arg --link2symlink -- \
+	"$PROOT" -r / -w / --kill-on-exit --link2symlink \
 		"$GUEST_SH" -c "$1" 2>&1
 }
 

@@ -26,6 +26,7 @@
 #include <sys/queue.h> /* LIST_, */
 #include <stdint.h>    /* intptr_t, */
 #include <stdbool.h>
+#include <sys/stat.h>  /* struct stat, */
 #include <netinet/in.h> /* uint16_t, */
 
 #include "tracee/tracee.h"
@@ -54,8 +55,9 @@ typedef enum {
 
 	/* A canonicalized host path is being accessed during the
 	 * translation of a guest path: "(char *) data1" is the
-	 * canonicalized host path and "(bool) data2" is true if it is
-	 * the last iteration.  Note that several host paths are accessed
+	 * canonicalized host path and "(const HostPathAccess *) data2"
+	 * tells whether it is the last iteration and what lstat(2)
+	 * reported for it.  Note that several host paths are accessed
 	 * for a given guest path since PRoot has to walk along all
 	 * parent directories and symlinks in order to translate it.
 	 * If the extension returns < 0, then PRoot reports this errno
@@ -64,11 +66,12 @@ typedef enum {
 
 	/* A symbolic link is being dereferenced during the translation
 	 * of a guest path: "(const char *) data1" is the host path of
-	 * this link and "(const char *) data2" is its content, as read
-	 * from the host.  Several links can be dereferenced for a given
-	 * guest path; extensions are notified in the order PRoot follows
-	 * them.  If the extension returns < 0, then PRoot reports this
-	 * errno as-is.  */
+	 * this link and "(char *) data2" is its content, as read from
+	 * the host -- PATH_MAX bytes the extension can substitute.
+	 * Several links can be dereferenced for a given guest path;
+	 * extensions are notified in the order PRoot follows them.  If
+	 * the extension returns < 0, then PRoot reports this errno
+	 * as-is.  */
 	SYMLINK_DEREFERENCED,
 
 	/* The canonicalization succeed: "(char *) data1" is the
@@ -185,6 +188,16 @@ typedef enum {
 } ExtensionEvent;
 
 #define CLONE_RECONF ((word_t) -1)
+
+/* Data of the HOST_PATH event.  */
+typedef struct {
+	/* Whether this host path is the last one of the translation.  */
+	bool is_final;
+
+	/* What lstat(2) reported for this host path, or NULL if it
+	 * failed or wasn't called.  */
+	const struct stat *lstat;
+} HostPathAccess;
 
 struct extension;
 typedef struct extensions Extensions;

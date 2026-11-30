@@ -2,6 +2,11 @@
 # Reproduce loopback accept/accept4 across direct, virtual, and published paths.
 set -euo pipefail
 
+if [[ -z "${TERMUX_VERSION:-}" && "${PREFIX:-}" != *com.termux/files/usr ]]; then
+	echo "SKIP: termux-isolated accept matrix requires Termux"
+	exit 0
+fi
+
 : "${TMPDIR:=/data/data/com.termux/files/usr/tmp}"
 export TMPDIR
 mkdir -p "$TMPDIR"

@@ -1,26 +1,37 @@
-"""Real fish/PRoot coverage for the terminal widget.
+"""Real fish/PRoot coverage for the terminal widget and generic rootfs preset.
 
-The test is intentionally skipped on machines without the local Termux PRoot
-and fish binaries; when present it exercises the same PTY and PRCT path as the
-harness and approves only the fixture's startup accesses.
+The test is skipped when local PRoot or fish is unavailable. It uses an
+explicit temporary read-only bind for completion instead of relying on a
+Termux-specific preset.
 """
 import os
 import select
 import shutil
+import tempfile
 import time
 import unittest
 
 from control_api import NetRequest, PathRequest
 from control_api.pty_launcher import PtyProotProcess
-from control_api.proot_tui.presets import build_config, default_config
-from control_api.proot_tui.terminal import ExternalTerminal
+from control_api.proot_tui.presets import Binding, build_config, default_config
+try:
+    from control_api.proot_tui.terminal import ExternalTerminal
+except ModuleNotFoundError as exc:
+    if exc.name and exc.name.split(".", 1)[0] == "rich":
+        raise unittest.SkipTest("install the optional control-api[tui] dependency") from exc
+    raise
 
 
 @unittest.skipUnless(shutil.which('proot') and shutil.which('fish'),
                      'local PRoot and fish are required')
 class FishTerminalIntegrationTests(unittest.TestCase):
     def test_startup_editing_utf8_and_ansi(self):
-        config = default_config(shell='fish', command=('fish', '--no-config', '-i'))
+        completion_dir = tempfile.mkdtemp(prefix='proot-fish-completion-')
+        with open(os.path.join(completion_dir, 'beta'), 'w', encoding='utf-8'):
+            pass
+        config = default_config(rootfs='/', shell='fish',
+                                command=('fish', '--no-config', '-i'))
+        config.binds.append(Binding(completion_dir, '/completion', 'ro'))
         process = PtyProotProcess.spawn(build_config(config))
 
         class Session:
@@ -48,7 +59,7 @@ class FishTerminalIntegrationTests(unittest.TestCase):
                     phase < len(commands) or not any(
                         'unicode: café ☃' in line.plain for line in terminal._lines)
                     or not completion_sent or not any(
-                        'bin/' in line.plain for line in terminal._lines)):
+                        '/completion/' in line.plain for line in terminal._lines)):
                 ready, _, _ = select.select(
                     [process.master_fd, process.control_channel.sock], [], [], .05)
                 if process.master_fd in ready:
@@ -71,7 +82,7 @@ class FishTerminalIntegrationTests(unittest.TestCase):
                         elif phase == len(commands) and not completion_sent and any(
                                 'unicode: café ☃' in row for row in rows):
                             os.write(process.master_fd,
-                                     b'echo /data/data/com.termux/files/usr/b\t\t')
+                                     b'echo /completion/be\t\t')
                             completion_sent = True
                 if process.control_channel.sock in ready:
                     event = process.control_channel.receive()
@@ -82,7 +93,7 @@ class FishTerminalIntegrationTests(unittest.TestCase):
             text = '\n'.join(line.plain for line in rows)
             self.assertEqual(phase, len(commands), text)
             self.assertTrue(completion_sent)
-            self.assertTrue(any('bin/' in line.plain for line in rows), text)
+            self.assertTrue(any('/completion/' in line.plain for line in rows), text)
             self.assertTrue(terminal.kitty_keyboard)
             self.assertIn('FISH-ANSI', text)
             self.assertIn('unicode: café ☃', text)
@@ -94,3 +105,4 @@ class FishTerminalIntegrationTests(unittest.TestCase):
             self.assertIn(b'\x1bP+q', raw)
         finally:
             process.close()
+            shutil.rmtree(completion_dir, ignore_errors=True)

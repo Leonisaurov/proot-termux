@@ -104,8 +104,9 @@ tracee, `status` sintético, PID host).
 Reproducción: compilar un bucle de `pread`/`preadv` sobre un fd normal y
 medirlo bajo proot con y sin `--proc-isolated`. El coste restante son las
 paradas `ptrace`/`wait4` inherentes y, en la ruta por defecto sin flags, el
-`lstat` por componente de `canonicalize()` (ítem D7, diferido por riesgo de
-coherencia).
+`lstat` por componente de `canonicalize()`. El prototipo D7 se midió y se
+descartó: aumentó 2,8% la CPU de `find`; una caché entre syscalls arriesga
+devolver rutas obsoletas después de mutaciones externas del filesystem.
 
 ## Política de red
 
@@ -146,6 +147,81 @@ mediciones de **reloj de pared sin alternar lados** produjeron cifras absurdas y
 (+0,6 %, +74 %, +1098 %, −31 % según el intento). La dispersión intra-lado superaba a la diferencia
 entre lados. Los números de esta tabla son comparables porque vienen del arnés pareado y porque la
 unidad es CPU-segundos.
+
+## Auditoría y mejoras de rendimiento (2026-11-29)
+
+El rango upstream posterior a `v5.1.107.99` contiene varias mejoras de arranque y
+de mediación que se portaron al fork:
+
+- `execve/auxv.c` lee el stack inicial en bloques de hasta 1 KiB y escribe los
+  vectores auxiliares con una sola llamada. Upstream reportó 30k lecturas y
+  10k escrituras entre procesos para un bucle de 100 `fork+exec`; tras el
+  cambio fueron 2.1k y 1.2k. La mejora del 19% reportada corresponde al
+  workload x86_64 de upstream; ese workload no se reprodujo en este fork ni en
+  Termux. La comparación local posterior cubre ocho cargas distintas en Linux
+  x86_64.
+- `execve/elf.c` lee hasta 16 encabezados ELF por `pread`, reduciendo las
+  llamadas durante la inspección del ejecutable y su intérprete.
+- En `-0`, el evento `HOST_PATH` reutiliza el resultado de `lstat` para
+  componentes que no son symlinks; solo los symlinks necesitan además `stat`.
+- La ruta de salida de `statx` reutiliza la ruta host ya traducida cuando el
+  kernel completó la llamada con éxito.
+- `setrlimit` y `prlimit64` solo solicitan una parada ptrace de salida cuando
+  fijan un nuevo `RLIMIT_STACK`.
+- `close()` sale del filtro base. Los pipes se sombrean al crearse, y auxv y
+  netlink validan la identidad del fd antes de volver a usarlo. `proc_isolated`
+  y el proxy conservan el filtro de `close()` mientras esas extensiones están
+  activas porque actualizan sus propias tablas de descriptores.
+- `fake_id0` ya no espera la parada de salida para cada consulta de UID/GID,
+  y solo la solicita para `PR_SET_KEEPCAPS`, `SO_PEERCRED` y sockets audit
+  netlink.
+- El filtro seccomp usa un árbol equilibrado en lugar de probar syscalls en
+  una lista lineal. Los alias por ABI se agrupan y combinan sus flags al
+  construirlo.
+
+### Comparación local x86_64
+
+Se comparó `79a708e7` (HEAD inicial) con el árbol portado (REV 116) en Linux
+x86_64, con GCC, `-O3 -flto` y seccomp activado. El 2026-11-30 se hicieron 12
+pares alternados por carga, además de un par de calentamiento. Se reportan las
+medianas de CPU (`getrusage`) y reloj de pared (`wait4`); ambos binarios
+ejecutaron los mismos comandos y el mismo usuario.
+
+| Carga | Antes CPU | Ahora CPU | Ratio CPU | Antes pared | Ahora pared | Ratio pared |
+|---|---:|---:|---:|---:|---:|---:|
+| `plain` (`/bin/true`) | 4,091 ms | 4,096 ms | 1,001× | 4,381 ms | 4,380 ms | 1,000× |
+| `proc` (`--proc-isolated`) | 4,190 ms | 4,211 ms | 1,005× | 4,531 ms | 4,599 ms | 1,015× |
+| `prct` (control fd) | 4,948 ms | 4,783 ms | 0,967× | 5,272 ms | 5,176 ms | 0,982× |
+| `net_off` (50 UDP locales) | 28,917 ms | 27,140 ms | 0,939× | 32,473 ms | 29,783 ms | 0,917× |
+| `net_allow` (50 UDP locales) | 33,277 ms | 32,458 ms | 0,975× | 38,423 ms | 37,142 ms | 0,967× |
+| `net_deny` (50 UDP locales) | 31,742 ms | 30,946 ms | 0,975× | 36,087 ms | 34,675 ms | 0,961× |
+| `nested_2` | 29,242 ms | 28,081 ms | 0,960× | 36,960 ms | 34,754 ms | 0,940× |
+| `nested_3` | 452,162 ms | 434,744 ms | 0,961× | 597,537 ms | 579,647 ms | 0,970× |
+
+No se observa una regresión sistemática: los ratios de CPU van de 0,939× a
+1,005× y los de pared de 0,917× a 1,015×. `proc` fue el caso más lento (1,5%
+de pared y 0,5% de CPU), dentro de la variación observada. Estas cargas cortas
+no sustituyen un perfil de aplicaciones Android/Termux, que requiere ejecutar
+la misma comparación en ese dispositivo y arquitectura.
+
+### Evaluación de cachés D6/D7, x86_64
+
+Se compararon builds nativos con y sin la caché, alternando el orden y
+ejecutando `find /usr/include -maxdepth 3 -type f` en el mismo host. D6 usó 12
+pares y D7 16; los valores son medianas de CPU y reloj de pared del proceso
+`proot`:
+
+| Cambio | Sin caché CPU / pared | Con caché CPU / pared | Relación CPU |
+|---|---:|---:|---:|
+| D6: MRU de bindings | 15,22 / 18,19 ms | 14,73 / 17,68 ms | 0,967× |
+| D7: `lstat` dentro de una canonicalización | 15,42 / 18,31 ms | 15,85 / 18,95 ms | 1,028× |
+
+D6 se mantiene: guarda rutas completas, valida también el espacio de nombres y
+se invalida ante cualquier mutación de las listas de bindings. D7 se descartó:
+la caché de `lstat` por llamada no mejoró `find`, y una caché entre llamadas
+necesitaría invalidación fiable ante escrituras externas al proceso guest. El
+reuso de `lstat` para las extensiones `fake_id0`/`link2symlink` continúa activo
+y conserva todas las notificaciones `HOST_PATH`.
 
 ## Reglas de ejecución
 

@@ -64,20 +64,31 @@ typedef struct binding {
 typedef CIRCLEQ_HEAD(bindings, binding) Bindings;
 
 extern Binding *insort_binding3(const Tracee *tracee, const TALLOC_CTX *context,
-				const char host_path[PATH_MAX], const char guest_path[PATH_MAX]);
+				const char *host_path, const char *guest_path);
 extern Binding *insort_binding3_with_mode(const Tracee *tracee, const TALLOC_CTX *context,
 				const char host_path[PATH_MAX], const char guest_path[PATH_MAX],
 				BindingAccess access_mode);
 extern Binding *copy_binding(const Tracee *tracee, const TALLOC_CTX *context,
 			     const Binding *source);
+extern Binding *insort_host_only_binding(const Tracee *tracee, const TALLOC_CTX *context,
+					 const char *host_path, const char *guest_path);
+extern void free_host_only_bindings(const Tracee *tracee);
+extern Binding *insort_tmpfs_binding(const Tracee *tracee, const TALLOC_CTX *context,
+				     const char guest_path[PATH_MAX]);
+extern int keep_bound_file(Tracee *tracee, const char *host_path,
+			   const char *guest_path);
 extern Binding *new_binding(Tracee *tracee, const char *host, const char *guest, bool must_exist, BindingAccess access_mode, BindingType type);
 extern int initialize_bindings(Tracee *tracee);
+extern int copy_bindings(Tracee *tracee, const FileSystemNameSpace *from);
 extern const char *get_path_binding(const Tracee* tracee, Side side, const char path[PATH_MAX]);
-extern Binding *get_binding(const Tracee *tracee, Side side, const char path[PATH_MAX]);
+extern Binding *get_binding(const Tracee *tracee, Side side, const char *path);
 extern int binding_has_readonly_descendant(const Tracee *tracee, const char path[PATH_MAX]);
 extern const char *get_root(const Tracee* tracee);
 extern int substitute_binding(const Tracee* tracee, Side side, char path[PATH_MAX]);
 extern void remove_binding_from_all_lists(const Tracee *tracee, Binding *binding);
+extern int hold_binding(const void *holder, Binding *binding);
+extern void release_binding(const void *holder, Binding *binding);
+extern void free_binding(const Tracee *tracee, Binding *binding);
 extern int check_binding_access(const Tracee *tracee, const char guest_path[PATH_MAX], bool is_write);
 /* Like check_binding_access() but reuses an already resolved binding, so
  * hot path translation does not pay a second get_binding() scan. */

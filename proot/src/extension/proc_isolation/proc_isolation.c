@@ -1370,22 +1370,26 @@ static bool hpc_maps_host_path(Tracee *tracee, const char *path, size_t len)
  * loader path, so the generic loader marker below cannot identify it.  Do
  * not expose that implementation detail (and especially not the proot PID)
  * through the guest's maps view. */
-static bool hpc_is_prooted_loader_path(const char *path)
+static bool hpc_is_prooted_loader_path(const char *path, size_t length)
 {
 	const char *tmpdir = get_temp_directory();
 	size_t tmp_len;
 	const char *base;
+	size_t base_len;
 
 	if (tmpdir == NULL || path == NULL)
 		return false;
 	tmp_len = strlen(tmpdir);
-	if (tmp_len == 0 || strncmp(path, tmpdir, tmp_len) != 0 ||
+	if (tmp_len == 0 || length <= tmp_len + 1 ||
+		strncmp(path, tmpdir, tmp_len) != 0 ||
 		path[tmp_len] != '/')
 		return false;
 
 	base = path + tmp_len + 1;
-	return strncmp(base, "prooted-", strlen("prooted-")) == 0 &&
-		strchr(base, '/') == NULL;
+	base_len = length - tmp_len - 1;
+	return base_len >= strlen("prooted-") &&
+		strncmp(base, "prooted-", strlen("prooted-")) == 0 &&
+		memchr(base, '/', base_len) == NULL;
 }
 
 /* Remove filesystem metadata from one maps record while preserving the
@@ -1502,7 +1506,8 @@ static int hpc_handle_maps_read_exit(Tracee *tracee, int known_self)
                         in_spaces = false;
                 }
                 if (path_start != NULL && path_start < line_end &&
-                    hpc_is_prooted_loader_path(path_start))
+                    hpc_is_prooted_loader_path(path_start,
+					(size_t) (line_end - path_start)))
                     keep = false;
             }
 

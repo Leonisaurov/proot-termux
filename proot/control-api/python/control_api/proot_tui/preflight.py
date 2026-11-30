@@ -25,8 +25,8 @@ def check(config):
         if not ((7, 5) <= version < (9, 0)):
             raise PreflightError(
                 f"Textual incompatible ({raw_version}); usa una versión de Textual "
-                "compatible con el paquete disponible en Termux (>=7.5,<9)")
+                "compatible (>=7.5,<9)")
     except ImportError as exc:
         raise PreflightError(
-            "Falta Textual en el Python de Termux; instala el paquete Textual "
-            "ofrecido por pacman antes de ejecutar el harness") from exc
+            "Falta Textual en el entorno de Python; instálalo antes de ejecutar "
+            "el harness interactivo") from exc

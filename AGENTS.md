@@ -10,7 +10,7 @@ ruta operativa vigente.
 
 ## Project Overview
 
-Fork proot-only: cross-compila proot para Android aarch64 (NDK r30 vía Docker + CI GitHub Actions). La fuente vive en `proot/src/` — sin parches, sin downloads. Rama `master`. Security hardening: fases A-F completadas (ver `proot/docs/security/FIXES.md`).
+Fork proot-only: empaqueta PRoot para Android aarch64 (NDK r30 vía Docker + CI GitHub Actions) y admite builds nativos de desarrollo y ejecución en Linux x86_64. La fuente vive en `proot/src/` — sin parches, sin downloads. Rama `master`. Security hardening: fases A-F completadas (ver `proot/docs/security/FIXES.md`).
 
 ## Build & CI
 
@@ -49,20 +49,25 @@ almacenamiento.
 # Build CI (Docker, termux-packages pipeline)
 ./proot/ci/termux/scripts/run-docker.sh ./proot/ci/termux/build-package.sh -I -a aarch64 --format pacman proot
 
-# Build local en Termux (clang, sin Docker)
+# Build local nativo en Termux (clang, sin Docker)
 ./proot/scripts/build-native.sh            # compila + empaqueta
 ./proot/scripts/build-native.sh -i         # compila + instala + empaqueta
 ./proot/scripts/build-native.sh -c -i      # clean build + instala
 ./proot/scripts/build-native.sh --skip-build   # solo empaqueta (binarios existentes)
 ./proot/scripts/build-native.sh -j 4      # paralelismo (default 2; -j 1 en <4GB RAM)
+
+# Build nativo Linux x86_64 (gcc + libtalloc-dev; no instala ni empaqueta)
+TMPDIR=/tmp bash ./proot/scripts/build-native.sh --skip-package
 ```
 
 Para builds locales siempre se usa `proot/scripts/build-native.sh`; no se ejecuta
-`make` directamente. La opción de paralelismo recibe un argumento separado:
+`make` directamente. En Linux x86_64 el binario sale en `proot/src/proot`;
+Termux instala/empaqueta según las opciones. `--skip-package` solo omite el
+paquete y no instala salvo que se pase `-i`. La opción de paralelismo recibe un argumento separado:
 `-j 2` o `--jobs 2` (no existe la forma `-j2`).
 `--skip-package` todavía compila e instala; únicamente omite el paquete.
 
-Output local: `$PREFIX/bin/proot`, loaders en `$PREFIX/libexec/proot/{loader,loader32}`, script `$PREFIX/bin/termux-chroot`, paquete en `proot/artifacts/packages/proot-<ver>-<rev>-aarch64.pkg.tar.xz`. Dependencias: `libandroid-shmem`, `libtalloc` (se construyen solas con `-I`).
+Output Termux: `$PREFIX/bin/proot`, loaders en `$PREFIX/libexec/proot/{loader,loader32}`, script `$PREFIX/bin/termux-chroot`, paquete en `proot/artifacts/packages/proot-<ver>-<rev>-aarch64.pkg.tar.xz`. En Linux x86_64, el build sin `-i` escribe solo `proot/src/proot`. Dependencias Termux: `libandroid-shmem`, `libtalloc`; Linux requiere `libtalloc-dev`.
 
 Para compilar e instalar localmente se debe usar el flujo oficial, sin
 reemplazar manualmente `$PREFIX/bin/proot`:
@@ -117,7 +122,7 @@ propio; `--coverage` prueba que el cambio de upstream llegó.
 
 - Antes de compilar, empaquetar, instalar o ejecutar una batería de tests, analiza el objetivo, el flujo exacto, los scripts, workflows, parches, toolchain y documentación aplicables.
 - Ejecuta un preflight sin compilación: `uname -m`, API/NDK, herramientas disponibles, espacio libre, RAM, red/caché, pins de versión, `TMPDIR` y permisos de salida.
-- Cualquier build, test, empaquetado, instalación o validación que ejecute binarios debe lanzarse con `sandbox_permissions: "require_escalated"`, para ejecutarse en el entorno local de Termux y no dentro del sandbox del agente.
+- Ejecuta build y regresiones en el entorno de destino disponible. Para el paquete Android, usa Termux/NDK o el workflow Docker; para desarrollo y runtime Linux x86_64, usa `build-native.sh --skip-package`.
 - No inicies una compilación larga por intuición. Si el preflight falla, corrige o reporta la causa antes de consumir tiempo de build.
 - Tras un fallo, captura el error completo, clasifícalo como fuente, toolchain, entorno, red, memoria o CI, y determina la causa raíz antes de cambiar código o recompilar.
 - No uses ciclos apresurados de compilar–fallar–parchar. El cambio debe ser el mínimo que resuelva la causa demostrada.
@@ -196,7 +201,7 @@ Resumen en `proot/docs/security/FIXES.md`. Commits por fase:
 | A — Aislamiento P0 | ✅ | `573f4cb8d9`, `3b98197d8a` | 19-20 |
 | B — Leaks y fds | ✅ | `ec308f5425` | 21 |
 | C — Aislamiento P1 | ✅ | `6d3a556007`, `e141f86c56` | 22 |
-| D — Rendimiento | ✅ | `e30bdb5b43`, D5 hash | 25 |
+| D — Rendimiento | ✅ Cerrada; D1-D6 implementados, D7 medido y descartado | `e30bdb5b43`, D5 hash | 25, 116 |
 | E — Resto | ✅ | `89e2598828`, E2-E8 | 27 |
 | F — Vista `/proc` guest estricta | ✅ | implementación actual | 30 |
 
@@ -241,7 +246,7 @@ final; los tests que requieren el rootfs alpine hacen SKIP limpio si no está
 presente.
 
 Para una regresión nueva, crea primero el script, ejecútalo con `bash -n` y
-`git diff --check`, y después lanza el archivo mediante `require_escalated`.
+`git diff --check`, y después lanza el archivo en el entorno de destino.
 La batería completa se ejecuta con `./proot/tests/run.sh all`; no se considera
 suficiente una prueba manual equivalente.
 
@@ -349,10 +354,11 @@ NUNCA EPERM/ENOSYS cuando se puede emular un resultado natural. Un guest con `--
 ### Overhead: cero overhead sin flags — commit f7b618772a
 
 Principio rector: **sin flags → cero overhead**.
-- `pipe_shadow.c`: latch estático `shadow_active` (early-returns) — elimina readlink por close y el scan de slots sin pipes. Latch permanente por diseño.
+- `pipe_shadow.c`: crea un shadow al salir de `pipe/pipe2`; hace un único readlink por pipe y elimina el readlink por cada close. `shadow_active` evita reaper/scan cuando no hay pipes.
+- `PR_close` ya no está en el filtro base (REV 116): los shadows se abren al salir de `pipe/pipe2`, y auxv/netlink validan el descriptor al usarlo. `proc_isolated` y `--proxy` siguen pidiendo close mientras estén activos para limpiar sus tablas.
 - `tracee/tracee.h` + `syscall/enter.c`: `fake_netlink_reply` pasó de `uint8_t[8192]` a puntero talloc perezoso (8 KB × N tracees). OJO: usar la macro `MAX_FAKE_NETLINK_REPLY`, NUNCA `sizeof(tracee->fake_netlink_reply)` (daría 8).
 - vnet registry cache: `dirs_ready` cacheado (name-aware) + fast-path por `generation`+`count` leyendo solo el header (~12 B); re-lee ~59 KB solo si cambian. Clamp de `count > 512`. Cache estático por-proceso → riesgo documentado si un día un proceso manejara múltiples proxies.
-- **D1 BPF**: sysnums sorted copy para construction (qsort + talloc, preparado para binary search futuro).
+- **D1 BPF (implementado en REV 116)**: `set_seccomp_filters()` construye un árbol de decisiones equilibrado con los números de syscall del kernel por ABI; une alias y flags antes de generarlo y conserva el `ALLOW` de cada arquitectura. La búsqueda BPF pasa de lineal a logarítmica; la ganancia local en cargas sin `-0` quedó dentro del ruido, mientras que la optimización de `fake_id0` sí redujo el trabajo de `getuid`.
 - **D2 ioctl**: FILTER_SYSEXIT removido del filtro base; FICLONE detectado dinámicamente en enter.c (`tracee->sysexit_pending = true`).
 - **D3 faccessat2**: FILTER_SYSEXIT removido (no hay exit handler que lo necesite).
 - **E2 registry fd cache**: fd para LOCK_SH reutilizado across operaciones (evita open+flock+close cycle). LOCK_EX re-abre para writes.
@@ -390,7 +396,7 @@ Port mapping (`-p host:container`, máx 64, auto-puerto libre), auto-redirect de
 | `tracee/event.c` (976) | event loop poll para supervise (idéntico sin flag) |
 | `tracee/tracee.c` | D5 hash table (insert/remove/update), `get_tracee` O(1), `free_terminated_tracees` hash cleanup |
 | `tracee/tracee.h` (399+) | campo `supervise`, `fake_netlink_reply` como puntero, D5 `hash_next` |
-| `syscall/seccomp.c` | D1 sorted sysnums, D2 ioctl no-sysexit, D3 faccessat2 no-sysexit |
+| `syscall/seccomp.c` | D1 árbol BPF equilibrado por ABI, D2 ioctl no-sysexit, D3 faccessat2 no-sysexit |
 | `syscall/enter.c` | `fake_netlink_reply` lazy talloc, D2 FICLONE dynamic detection, E8 fake_netlink fast-path |
 | `syscall/sysnums-arm64.h` | `[ 202 ] = PR_accept` |
 | `syscall/exit.c` | retry accept→accept4 en ENOSYS |
@@ -410,8 +416,8 @@ Port mapping (`-p host:container`, máx 64, auto-puerto libre), auto-redirect de
 - **Registry cleanup**: entradas stale de `registry.lock` no se limpian solas (no afectan). Limpieza manual: borrar el directorio `proot-net/` dentro de `PROOT_RUNTIME_DIR` o `TMPDIR` del proceso correspondiente.
 - **Tamaños reales** (para estimar diffs): `virtual_net.c`=1144, `virtual_net_helper.c`=422, `cli/proot.c`=1004, `cli/proot.h`=614, `cli/cli.c`=694, `GNUmakefile`=318, `tracee/event.c`=976, `tracee/tracee.h`=399.
 - **D5 hash table**: ✅ implementada. Hash estático 256 buckets + `tracee_hash_update()` para PID change en cli.c. Sin talloc lifecycle issues.
-- **D6 binding cache**: SKIP — `compare_paths2()` ya poda con un chequeo O(1); riesgo de dangling pointers supera la ganancia real.
-- **D7 canonicalize cache**: SKIP — `fake_id0` y `link2symlink` dependen de notificaciones `HOST_PATH` por componente; saltarlas en un cache-hit pierde funcionalidad. Requeriría flag opt-in con tradeoff de coherencia.
+- **D6 binding cache**: ✅ resuelto con una MRU global pequeña de cuatro entradas, clave de ruta completa + lado + espacio de nombres, e invalidación por generación en inserción, reemplazo, eliminación y destrucción de listas. El benchmark pareado en x86_64 muestra 3,3% menos CPU en `find`; `test_binding_mru.sh` cubre precedencia de binds anidados.
+- **D7 canonicalize cache**: cerrado tras medir. El resultado de `canonicalize()` depende de cambios externos del filesystem, y una caché entre syscalls podría dejar rutas obsoletas. Un prototipo limitado a una llamada siguió enviando `HOST_PATH` pero dio 2,8% más CPU en `find`; se retiró. Se conserva el reuso de `lstat` ya añadido para extensiones dentro de cada componente.
 - **Lecturas `--proc-isolated`**: clasificación por fd (synth/maps/NONMAPS) evita el `readlink` y la segunda parada ptrace por lectura; ver REV 98-101 en `proot/docs/security/FIXES.md` §I y `proot/docs/performance/benchmarks.md`.
 - **E items**: E1-E8 todos RESUELTO (REV 24-27). Ver `proot/docs/security/FIXES.md` §7 para detalles.
 - **`-MP` en `COMPILE`**: los `.d` generados declaran un target phony por header prerequisito, así que un header del sysroot eliminado o renombrado (p.ej. `ndk-sysroot 30-0` quitó `android/legacy_stdlib_inlines.h` y `bits/stdlib_inlines.h`) ya no aborta el build con `No rule to make target ... Stop.`. Un árbol con `.d` viejos sin stubs se repara con `./proot/scripts/build-native.sh -c` (o `make clean`).

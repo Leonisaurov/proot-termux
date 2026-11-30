@@ -29,15 +29,15 @@
  * The child's write() then returns EPIPE, causing bash to print
  * "Broken pipe" for process substitution (`echo <(echo a)`).
  *
- * The fix: at PR_close sysenter (before the fd is released), if the fd
- * is a pipe read end, proot opens its own reference via
- * /proc/<pid>/fd/<fd>.  This keeps the pipe alive so writers do not
- * get EPIPE.  We do NOT read from the shadow — the data remains in the
+ * The fix: when pipe(2) or pipe2(2) returns, proot opens its own
+ * reference to the read end via /proc/<pid>/fd/<fd>.  This keeps the
+ * pipe alive so writers do not get EPIPE, without stopping on every
+ * close(2).  We do NOT read from the shadow — the data remains in the
  * pipe buffer for any legitimate reader (diff, cat, …).  The shadow is
  * closed when poll(POLLHUP) fires, meaning all write ends are gone.
  */
 
-#include <stdio.h>    /* snprintf, fopen, fgets, fclose */
+#include <stdio.h>    /* snprintf */
 #include <string.h>   /* strncmp */
 #include <fcntl.h>    /* open, O_RDONLY, O_CLOEXEC */
 #include <unistd.h>   /* readlink, close */
@@ -64,27 +64,20 @@ static void ensure_init(void)
 	shadow_fds_initialised = 1;
 }
 
-void shadow_pipe_read_end(pid_t tracee_pid, int tracee_fd)
+void shadow_new_pipe(pid_t tracee_pid, int read_fd)
 {
 	char path[64];
 	char link[32];
-	char line[128];
 	ssize_t len;
-	unsigned long flags;
-	FILE *f;
 	int shadow_fd;
 	int i;
 
 	ensure_init();
 
-	/* No shadow pipe has ever been created: skip the /proc work
-	 * entirely.  Latched — once the guest actually uses a pipe, the
-	 * checks below keep running (it may open more).  */
-	if (!shadow_active)
-		return;
-
-	/* Check the fd is an anonymous pipe. */
-	snprintf(path, sizeof(path), "/proc/%d/fd/%d", tracee_pid, tracee_fd);
+	/* The pipe syscall just returned, so its first descriptor is the
+	 * read end. Another thread may already have reused it; only keep a
+	 * reference if it still names an anonymous pipe. */
+	snprintf(path, sizeof(path), "/proc/%d/fd/%d", tracee_pid, read_fd);
 	len = readlink(path, link, sizeof(link) - 1);
 	if (len < 0)
 		return;
@@ -92,32 +85,8 @@ void shadow_pipe_read_end(pid_t tracee_pid, int tracee_fd)
 	if (strncmp(link, "pipe:[", 6) != 0)
 		return;
 
-	/* Confirm it is the read end (flags O_RDONLY = 0 in O_ACCMODE). */
-	snprintf(path, sizeof(path), "/proc/%d/fdinfo/%d", tracee_pid, tracee_fd);
-	f = fopen(path, "r");
-	if (!f)
-		return;
-	flags = 1; /* default: not O_RDONLY */
-	while (fgets(line, sizeof(line), f)) {
-		if (strncmp(line, "flags:", 6) == 0) {
-			sscanf(line + 6, " %lo", &flags);
-			break;
-		}
-	}
-	fclose(f);
-	if ((flags & O_ACCMODE) != O_RDONLY)
-		return;
-
-	/* Latch at DETECTION, not at shadow creation: this fd is a genuine
-	 * anonymous pipe read-end (readlink shows pipe:[...] and fdinfo
-	 * confirms O_RDONLY).  If we latched only inside the open() success
-	 * block below, the very first read-end close of the process would
-	 * have been skipped by the !shadow_active early-return above —
-	 * leaving the guest's first pipe unprotected (EPIPE regression).
-	 * Setting it here covers the first pipe even if the shadow open
-	 * fails (e.g. /proc race) or the slot table is full.  The latch is
-	 * permanent: once the guest uses a pipe, the /proc checks keep
-	 * running for later fds.  */
+	/* Latch after a pipe is created, even if the shadow open fails or
+	 * the slot table is full, so later calls can reap any shadows. */
 	shadow_active = true;
 
 	/* Find a free slot. */
@@ -128,10 +97,9 @@ void shadow_pipe_read_end(pid_t tracee_pid, int tracee_fd)
 	if (i == MAX_SHADOW_PIPES)
 		return; /* No room; skip silently. */
 
-	/* Open shadow reference before the tracee's close() executes.
-	 * We do NOT set O_NONBLOCK: we never read from this fd, we just
+	/* Keep a reference from pipe creation. We do NOT set O_NONBLOCK:
+	 * we never read from this fd, we just
 	 * hold it open so the pipe's read-end reference count stays > 0.  */
-	snprintf(path, sizeof(path), "/proc/%d/fd/%d", tracee_pid, tracee_fd);
 	shadow_fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (shadow_fd >= 0)
 		shadow_fds[i] = shadow_fd;

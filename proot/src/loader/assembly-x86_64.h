@@ -44,7 +44,7 @@
 		"jmpq *%%rax				\n"	\
 		: /* no output */				\
 		: "irm" (stack_pointer), "a" (destination)	\
-		: "memory", "cc", "rsp", "rdx");		\
+		: "memory", "cc", "rdx");		\
 	__builtin_unreachable();				\
 	} while (0)
 

@@ -9,9 +9,10 @@ test("launcher handles spawn failure",async()=>{
  await expect(new ProotCommand({prootPath:"/nonexistent-prct-audit"}).spawn()).rejects.toThrow("ENOENT");
 });
 test("launcher close kills and reaps a peer ignoring TERM",async()=>{
- const proot=(globalThis.process.env.PREFIX??"/data/data/com.termux/files/usr")+"/bin/proot";
- const shell=(globalThis.process.env.PREFIX??"/data/data/com.termux/files/usr")+"/bin/sh";
- const p=await new ProotCommand({prootPath:proot,args:["-r","/","-w",globalThis.process.env.PREFIX??"/data/data/com.termux/files/usr"],guestCommand:[shell,"-c","trap '' TERM; sleep 60"],graceMs:20,timeout:2000,keepStdin:false}).spawn();
+ const proot=globalThis.process.env.PROOT??"proot";
+ const rootfs=globalThis.process.env.PROOT_TEST_ROOTFS??"/";
+ const shell=globalThis.process.env.PROOT_TEST_SHELL??"/bin/sh";
+ const p=await new ProotCommand({prootPath:proot,args:["-r",rootfs],guestCommand:[shell,"-c","trap '' TERM; sleep 60"],graceMs:20,timeout:2000,keepStdin:false}).spawn();
  await p.close();await p.close();
  expect(p.process.signalCode).toBe("SIGKILL");
  expect(p.channel.state).toBe("closed");

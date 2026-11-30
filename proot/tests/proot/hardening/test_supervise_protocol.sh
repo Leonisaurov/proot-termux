@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Host protocol tests; guest paths deliberately use the Termux prefix (-r /).
 set -euo pipefail
-: "${TMPDIR:=/data/data/com.termux/files/usr/tmp}"
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+: "${PREFIX:=/usr}"
+: "${PROOT:=$ROOT/src/proot}"
+: "${TMPDIR:=/tmp}"
 export TMPDIR
 mkdir -p "$TMPDIR"
 test -d "$TMPDIR" && test -w "$TMPDIR"
 command -v python3 >/dev/null
-command -v proot >/dev/null
+test -x "$PROOT"
 python3 - <<'PY'
 import array
 import os
@@ -17,7 +20,7 @@ import tempfile
 import time
 
 prefix = os.environ['PREFIX']
-proot = os.environ.get('PROOT', prefix + '/bin/proot')
+proot = os.environ['PROOT']
 with tempfile.TemporaryDirectory(prefix='supervise-protocol.', dir=os.environ['TMPDIR']) as host:
     env = dict(PATH=prefix + '/bin', PREFIX=prefix, TMPDIR=host,
                PROOT_TMP_DIR=host, PROOT_RUNTIME_DIR=host)
@@ -45,28 +48,35 @@ with tempfile.TemporaryDirectory(prefix='supervise-protocol.', dir=os.environ['T
                 assert peer.recv(64) == b'', 'malformed client received an exec response'
             except ConnectionResetError:
                 pass
+        def send_bad(peer, payload, fds=()):
+            try:
+                if fds:
+                    peer.sendmsg([b'x'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
+                                         array.array('i', fds))])
+                peer.sendall(payload)
+            except (BrokenPipeError, ConnectionResetError):
+                # The supervisor may reject the malformed ancillary data as
+                # soon as it arrives, before the client sends the body.
+                pass
         argv = (prefix + '/bin/true').encode() + b'\0'
         valid = struct.pack('=i4096s4096s', 1, argv, b'')
         with open(os.devnull, 'rb+') as null:
             with connect() as peer:
-                peer.sendmsg([b'x'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
-                                     array.array('i', [null.fileno()] * 3))])
-                peer.sendall(struct.pack('=i4096s4096s', 1, argv, b'x' * 4096))
+                send_bad(peer, struct.pack('=i4096s4096s', 1, argv, b'x' * 4096),
+                         [null.fileno()] * 3)
                 rejected(peer)
             with connect() as peer:
-                peer.sendall(b'x' + valid)  # no SCM_RIGHTS descriptors
+                send_bad(peer, b'x' + valid)  # no SCM_RIGHTS descriptors
                 rejected(peer)
             with connect() as peer:
-                peer.sendmsg([b'x'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
-                                     array.array('i', [null.fileno()] * 5))])
-                peer.sendall(valid)
+                send_bad(peer, valid, [null.fileno()] * 5)
                 rejected(peer)
             with connect() as peer:
                 # An idle peer must have a bounded lifetime in the event loop.
                 rejected(peer)
         result = subprocess.run([proot, '--exec', str(process.pid), prefix + '/bin/true'],
                                 env=env, capture_output=True, timeout=5)
-        assert result.returncode == 0, result.stderr
+        assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
         print('supervisor malformed requests and recovery: PASS')
     finally:
         if process.poll() is None:

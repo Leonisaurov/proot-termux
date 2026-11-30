@@ -18,13 +18,21 @@ ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../../.." && pwd)
 ISOLATED="${TERMUX_ISOLATED:-$ROOT/bin/termux-isolated}"
 FIXTURE="$TMPDIR/meminfo-summary-$$.py"
 
-if [ ! -x "$ISOLATED" ]; then
-    echo "SKIP: termux-isolated not found at $ISOLATED"
-    exit 0
-fi
 if ! command -v python3 >/dev/null 2>&1; then
     echo "SKIP: python3 is required"
     exit 0
+fi
+if [[ -n "${TERMUX_VERSION:-}" || "${PREFIX:-}" == *com.termux/files/usr ]]; then
+    RUN=("$ISOLATED" --termux-paths --proc-isolated --)
+    GUEST_PYTHON="${PREFIX:-/data/data/com.termux/files/usr}/bin/python3"
+else
+    PROOT=${PROOT:-$ROOT/src/proot}
+    GUEST_PYTHON=${PYTHON:-$(command -v python3)}
+    if [[ ! -x "$PROOT" ]]; then
+        echo "SKIP: native proot is unavailable"
+        exit 0
+    fi
+    RUN=("$PROOT" -r / --proc-isolated)
 fi
 
 cleanup() { rm -f "$FIXTURE"; }
@@ -121,7 +129,8 @@ if failures:
 print("MEMINFO_SUMMARY_OK")
 PY
 
-output=$("$ISOLATED" --termux-paths --proc-isolated -- python3 "$FIXTURE" "$host_memtotal" "$host_swaptotal" 2>&1) || true
+output=$(TMPDIR="$TMPDIR" PROOT_TMP_DIR="$TMPDIR" PROOT_RUNTIME_DIR="$TMPDIR" \
+	"${RUN[@]}" "$GUEST_PYTHON" "$FIXTURE" "$host_memtotal" "$host_swaptotal" 2>&1) || true
 printf '%s\n' "$output"
 
 if printf '%s\n' "$output" | grep -q '^MEMINFO_SUMMARY_FAILED:'; then

@@ -32,6 +32,7 @@
 #include <talloc.h>     /* talloc_*, */
 #include <signal.h>     /* kill(2), SIGKILL, */
 #include <sys/ptrace.h> /* ptrace(2), PTRACE_*, */
+#include <sys/wait.h>   /* waitid(2), */
 #include <errno.h>      /* E*, */
 #include <inttypes.h>   /* PRI*, */
 
@@ -40,6 +41,7 @@
 #include "tracee/mem.h"
 #include "path/binding.h"
 #include "syscall/sysnum.h"
+#include "syscall/netlink_fds.h"
 #include "tracee/event.h"
 #include "ptrace/ptrace.h"
 #include "ptrace/wait.h"
@@ -49,6 +51,10 @@
 #include "compat.h"
 
 static Tracees tracees;
+
+/* Set when PRoot has decided to terminate every tracee.  This is also
+ * called from the fatal-signal handler, so keep the flag signal-safe. */
+static volatile sig_atomic_t all_tracees_killed;
 
 /**
  * D5: Static hash table for O(1) pid→Tracee lookup.
@@ -277,9 +283,10 @@ Tracee *new_dummy_tracee(TALLOC_CTX *context)
 		goto no_mem;
 
 	/* By default new tracees have an empty file-system
-	 * name-space and heap.  */
+	 * name-space, heap and table of netlink sockets.  */
 	tracee->fs = talloc_zero(tracee, FileSystemNameSpace);
 	tracee->heap = talloc_zero(tracee, Heap);
+	tracee->netlink_fds = new_netlink_fds(tracee);
 	tracee->auxv_fd = -1;
 	tracee->proc_synth_count = 0;
 	tracee->proc_synth_pending_kind = 0;
@@ -457,6 +464,15 @@ Tracee *get_tracee(const Tracee *current_tracee, pid_t pid, bool create)
 }
 
 /**
+ * Return the first of all the tracees, LIST_NEXT(tracee, link) is the
+ * one after @tracee, or NULL if there's none.
+ */
+Tracee *get_first_tracee(void)
+{
+	return LIST_FIRST(&tracees);
+}
+
+/**
  * Mark tracee as terminated and optionally take action.
  */
 void terminate_tracee(Tracee *tracee)
@@ -496,13 +512,81 @@ void free_terminated_tracees()
 	}
 }
 
+/**
+ * Return the tracee whose execve(2) is reported by the leader's
+ * PTRACE_EVENT_EXEC stop.  When a non-leader thread calls execve, the
+ * kernel transfers the process PID to that thread and removes the old
+ * leader without a separate ptrace exit event.
+ */
+Tracee *get_execve_tracee(Tracee *leader)
+{
+	unsigned long former_pid = 0;
+	Tracee *relative;
+	Tracee *thread;
+	pid_t leader_pid = leader->pid;
+
+	if (ptrace(PTRACE_GETEVENTMSG, leader_pid, NULL, &former_pid) < 0
+	    || former_pid == 0 || (pid_t) former_pid == leader_pid)
+		return leader;
+
+	thread = get_tracee(leader, (pid_t) former_pid, false);
+	if (thread == NULL)
+		return leader;
+
+	VERBOSE(thread, 1, "vpid %llu: execve(2) from thread %d of pid %d",
+		(unsigned long long) thread->vpid, thread->pid, leader_pid);
+
+	/* The surviving thread becomes the process represented by leader. */
+	LIST_FOREACH(relative, &tracees, link) {
+		if (relative->parent == leader)
+			relative->parent = thread;
+	}
+
+	tracee_hash_remove(leader);
+	thread->pid = leader_pid;
+	thread->vpid = leader->vpid;
+	thread->parent = leader->parent;
+	thread->clone = leader->clone;
+	thread->killall_on_exit = leader->killall_on_exit;
+	tracee_hash_update(thread, (pid_t) former_pid);
+
+	/* This entry represented the old leader, not an exited process. */
+	TALLOC_FREE(leader);
+	return thread;
+}
+
+/**
+ * A fork event can arrive after its child has already exited and PRoot
+ * consumed that child's final wait status.  WNOWAIT lets us check without
+ * consuming a live child's pending stop or exit event.
+ */
+static bool is_still_traced(pid_t pid)
+{
+	siginfo_t info;
+	pid_t tgid, ppid, tracer;
+	int status = waitid(P_PID, pid, &info,
+			    WEXITED | WSTOPPED | WNOHANG | WNOWAIT | __WALL);
+
+	if (status == 0 || errno != ECHILD)
+		return true;
+
+	/* When PRoot itself runs inside another tracer, the kernel reports
+	 * its forked child to that outer tracer.  waitid() then says ECHILD
+	 * here even while the child is alive and stopped for the outer
+	 * PRoot.  Keep an entry so the nested PRoot can finish registering
+	 * and waiting for its child; a dead, already-reaped child has no
+	 * /proc entry (or no tracer) and still takes the fast path above. */
+	return read_proc_status_ids(pid, &tgid, &ppid, &tracer) == 0
+	    && tracer > 0 && tracer != getpid();
+}
+
 static int attach_child(Tracee *parent, word_t clone_flags, pid_t pid);
 
 /**
  * Read the Tgid, PPid and TracerPid fields of /proc/@pid/status.  This
  * function returns -1 if they can't all be read, otherwise 0.
  */
-static int read_proc_status_ids(pid_t pid, pid_t *tgid, pid_t *ppid, pid_t *tracer)
+int read_proc_status_ids(pid_t pid, pid_t *tgid, pid_t *ppid, pid_t *tracer)
 {
 	char path[64];
 	char line[128];
@@ -756,13 +840,41 @@ int new_child(Tracee *parent, word_t clone_flags)
 static int attach_child(Tracee *parent, word_t clone_flags, pid_t pid)
 {
 	int ptrace_options;
+	int status;
+	bool clone_new_mount_ns = parent->clone_stripped_newns;
+	bool clone_new_network_ns = parent->clone_stripped_newnet;
 	Tracee *child;
 
-	child = get_tracee(parent, pid, true);
+	child = get_tracee(parent, pid, false);
+	if (child == NULL && !is_still_traced(pid)) {
+		VERBOSE(parent, 1, "vpid %llu: child %d is gone already",
+			(unsigned long long) parent->vpid, pid);
+		parent->fork_rewritten_after_seccomp = false;
+		parent->clone_stripped_newns = false;
+		parent->clone_stripped_newnet = false;
+		return 0;
+	}
+
+	/* A PID can be reused while a stale entry is still queued for cleanup.
+	 * Keep the fresh entry first in the hash/list so lookup finds this child. */
+	if (child != NULL && child->exe != NULL) {
+		VERBOSE(parent, 1, "vpid %llu: pid %d reused, dropping vpid %llu",
+			(unsigned long long) parent->vpid, pid,
+			(unsigned long long) child->vpid);
+		terminate_tracee(child);
+		child = NULL;
+	}
+
+	if (child == NULL)
+		child = new_tracee(pid);
 	if (child == NULL) {
 		note(parent, WARNING, SYSTEM, "running out of memory");
 		return -ENOMEM;
 	}
+	/* Consume the per-clone marker before any allocation can fail, so a
+	 * later, unrelated child cannot inherit this namespace request. */
+	parent->clone_stripped_newns = false;
+	parent->clone_stripped_newnet = false;
 
 	/* Sanity checks.  */
 	assert(child != NULL
@@ -792,6 +904,7 @@ static int attach_child(Tracee *parent, word_t clone_flags, pid_t pid)
 	child->proc_synth_pending_kind = parent->proc_synth_pending_kind;
 	child->no_new_privs = parent->no_new_privs;
 	child->seen_execve = parent->seen_execve;
+	child->fake_netns = parent->fake_netns || clone_new_network_ns;
 #ifdef HAS_POKEDATA_WORKAROUND
 	child->pokedata_workaround_stub_addr = parent->pokedata_workaround_stub_addr;
 #endif
@@ -894,7 +1007,7 @@ static int attach_child(Tracee *parent, word_t clone_flags, pid_t pid)
 	 * -- clone(2) man-page
 	 */
 	TALLOC_FREE(child->fs);
-	if ((clone_flags & CLONE_FS) != 0) {
+	if ((clone_flags & CLONE_FS) != 0 && !clone_new_mount_ns) {
 		/* File-system name-space is shared.  */
 		child->fs = talloc_reference(child, parent->fs);
 	}
@@ -909,28 +1022,15 @@ static int attach_child(Tracee *parent, word_t clone_flags, pid_t pid)
 			return -ENOMEM;
 		talloc_set_name_const(child->fs->cwd, "$cwd");
 
-		if (parent->clone_stripped_newns
+		if (clone_new_mount_ns
 		    && parent->fs->bindings.guest != NULL) {
 			/* Caller asked for CLONE_NEWNS (which we
 			 * silently stripped).  Give the child its own
 			 * copy of the binding tree so emulated mount(2)
 			 * calls don't propagate back to the parent.  */
-			Binding *iter;
-
-			child->fs->bindings.guest = talloc_zero(child->fs, Bindings);
-			child->fs->bindings.host  = talloc_zero(child->fs, Bindings);
-			if (   child->fs->bindings.guest == NULL
-			    || child->fs->bindings.host  == NULL)
-				return -ENOMEM;
-			CIRCLEQ_INIT(child->fs->bindings.guest);
-			CIRCLEQ_INIT(child->fs->bindings.host);
-
-			for (iter = CIRCLEQ_FIRST(parent->fs->bindings.guest);
-			     iter != (void *) parent->fs->bindings.guest;
-			     iter = CIRCLEQ_NEXT(iter, link.guest))
-				(void) insort_binding3(child, child->fs,
-						       iter->host.path,
-						       iter->guest.path);
+			status = copy_bindings(child, parent->fs);
+			if (status < 0)
+				return status;
 		}
 		else {
 			/* Bindings are shared across file-system name-spaces since a
@@ -942,13 +1042,10 @@ static int attach_child(Tracee *parent, word_t clone_flags, pid_t pid)
 		}
 	}
 
-	/* Always consume the stripped-NEWNS flag once a child has been
-	 * processed, regardless of which branch above we took (the flag
-	 * could persist otherwise — e.g. when CLONE_FS sent us straight
-	 * to the shared-fs path, or when bindings.guest wasn't ready
-	 * yet — and incorrectly isolate the bindings of an unrelated
-	 * later clone in the same parent).  */
-	parent->clone_stripped_newns = false;
+	status = inherit_netlink_fds(child, parent,
+				     (clone_flags & CLONE_FILES) != 0);
+	if (status < 0)
+		return status;
 
 	/* The path to the executable is unshared only once the child
 	 * process does a call to execve(2).  */
@@ -966,7 +1063,7 @@ static int attach_child(Tracee *parent, word_t clone_flags, pid_t pid)
 
 	/* Restart the child tracee if it was already alive but
 	 * stopped until that moment.  */
-	if (child->sigstop == SIGSTOP_PENDING) {
+	if (child->sigstop == SIGSTOP_PENDING && !child->running) {
 		bool keep_stopped = false;
 
 		child->sigstop = SIGSTOP_ALLOWED;
@@ -996,6 +1093,79 @@ static int attach_child(Tracee *parent, word_t clone_flags, pid_t pid)
 	}
 
 	VERBOSE(child, 1, "vpid %" PRIu64 ": pid %d", child->vpid, child->pid);
+
+	return 0;
+}
+
+/**
+ * Stop sharing the file-system name-space of @tracee with the tracees
+ * it shares it with since a clone(CLONE_FS), like unshare(CLONE_FS)
+ * does: the current working directory is copied.  With @new_mount_ns,
+ * as for unshare(CLONE_NEWNS), which implies CLONE_FS, the bindings
+ * are copied too, so the emulated mount(2) calls @tracee makes from
+ * now on don't affect the tracees it shared them with, nor the other
+ * way round (see attach_child()).  This function returns -errno if an
+ * error occurred, otherwise 0.
+ */
+int unshare_fs(Tracee *tracee, bool new_mount_ns)
+{
+	FileSystemNameSpace *previous = tracee->fs;
+	FileSystemNameSpace *fs;
+	int status;
+
+	/* No other tracee uses this name-space, so it's @tracee's own
+	 * already: only its bindings may need a copy, made in place.  */
+	if (talloc_reference_count(previous) == 0) {
+		if (!new_mount_ns)
+			return 0;
+
+		/* Its bindings are its own already.  */
+		if (   talloc_reference_count(previous->bindings.guest) == 0
+		    && talloc_reference_count(previous->bindings.host) == 0)
+			return 0;
+
+		return copy_bindings(tracee, previous);
+	}
+
+	fs = talloc_zero(tracee, FileSystemNameSpace);
+	if (fs == NULL)
+		return -ENOMEM;
+
+	fs->cwd = talloc_strdup(fs, previous->cwd);
+	if (fs->cwd == NULL) {
+		talloc_free(fs);
+		return -ENOMEM;
+	}
+	talloc_set_name_const(fs->cwd, "$cwd");
+
+	if (previous->covered_cwd != NULL) {
+		fs->covered_cwd = talloc_strdup(fs, previous->covered_cwd);
+		if (fs->covered_cwd == NULL) {
+			talloc_free(fs);
+			return -ENOMEM;
+		}
+	}
+
+	tracee->fs = fs;
+
+	if (new_mount_ns)
+		status = copy_bindings(tracee, previous);
+	else {
+		/* Same mounts, as after a fork(2).  */
+		fs->bindings.guest = talloc_reference(fs, previous->bindings.guest);
+		fs->bindings.host  = talloc_reference(fs, previous->bindings.host);
+		status = (fs->bindings.guest == NULL || fs->bindings.host == NULL)
+			? -ENOMEM : 0;
+	}
+
+	if (status < 0) {
+		tracee->fs = previous;
+		talloc_free(fs);
+		return status;
+	}
+
+	/* The other tracees keep using it.  */
+	(void) talloc_unlink(tracee, previous);
 
 	return 0;
 }
@@ -1039,13 +1209,25 @@ int swap_config(Tracee *tracee1, Tracee *tracee2)
 	return 0;
 }
 
+/* Whether kill_all_tracees() was called.  It is called from a signal
+ * handler too.  */
+static volatile sig_atomic_t all_tracees_killed;
+
 /* Send the KILL signal to all tracees.  */
 void kill_all_tracees()
 {
 	Tracee *tracee;
 
+	all_tracees_killed = 1;
+
 	LIST_FOREACH(tracee, &tracees, link)
 		kill(tracee->pid, SIGKILL);
+}
+
+/** Tell whether PRoot itself sent SIGKILL to all tracees. */
+bool were_all_tracees_killed()
+{
+	return all_tracees_killed != 0;
 }
 
 Tracees *get_tracees_list_head() {

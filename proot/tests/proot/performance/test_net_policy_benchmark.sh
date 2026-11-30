@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ -z "${TERMUX_VERSION:-}" && "${PREFIX:-}" != *com.termux/files/usr ]]; then
+	echo "SKIP: termux-isolated network benchmark requires Termux"
+	exit 0
+fi
+
 : "${TMPDIR:=/data/data/com.termux/files/usr/tmp}"
 export TMPDIR
 mkdir -p "$TMPDIR"

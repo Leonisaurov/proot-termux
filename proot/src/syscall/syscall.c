@@ -95,7 +95,7 @@ int set_sysarg_data(Tracee *tracee, const void *tracer_ptr, word_t size, Reg reg
  * of the current syscall points to this new block.  This function
  * returns -errno if an error occured, otherwise 0.
  */
-int set_sysarg_path(Tracee *tracee, const char path[PATH_MAX], Reg reg)
+int set_sysarg_path(Tracee *tracee, const char *path, Reg reg)
 {
 	return set_sysarg_data(tracee, path, strlen(path) + 1, reg);
 }
@@ -121,9 +121,12 @@ void translate_syscall(Tracee *tracee)
 
 	assert(tracee->exe != NULL);
 
-	status = fetch_regs(tracee);
-	if (status < 0)
-		return;
+	if (!tracee->regs_fetched_at_stop) {
+		status = fetch_regs(tracee);
+		if (status < 0)
+			return;
+	}
+	tracee->regs_fetched_at_stop = false;
 
 	int suppressed_syscall_status = 0;
 

@@ -14,7 +14,7 @@ from control_api.proot_tui.presets import build_config, default_config
                      'local PRoot and Neovim are required')
 class NeovimIntegrationTests(unittest.TestCase):
     def test_unix_socket_does_not_become_invalid_net_request(self):
-        config = default_config(command=('nvim', '--clean'))
+        config = default_config(rootfs='/', command=('nvim', '--clean'))
         process = PtyProotProcess.spawn(build_config(config))
         invalid_families = []
         events = 0
@@ -60,13 +60,13 @@ class NeovimIntegrationTests(unittest.TestCase):
             process.close()
 
     def test_unix_socket_bind_in_tmpdir_is_authorized(self):
-        tmpdir = os.environ.get("TMPDIR", "/data/data/com.termux/files/usr/tmp")
+        tmpdir = "/tmp"
         socket_path = os.path.join(tmpdir, "prct-unix-bind-test")
         code = (
-            "import os,socket; p=os.path.join(os.environ['TMPDIR'],"
-            "'prct-unix-bind-test'); s=socket.socket(socket.AF_UNIX); "
+            "import os,socket; p='/tmp/prct-unix-bind-test'; "
+            "s=socket.socket(socket.AF_UNIX); "
             "s.bind(p); s.close(); os.unlink(p)")
-        config = default_config(command=("python3", "-c", code))
+        config = default_config(rootfs='/', command=("python3", "-c", code))
         process = PtyProotProcess.spawn(build_config(config))
         socket_events = 0
         bind_events = 0

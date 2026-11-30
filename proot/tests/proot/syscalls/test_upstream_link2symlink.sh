@@ -4,39 +4,37 @@
 #   7266fb3e85 descriptor-backed O_NOFOLLOW l2s directory.
 set -euo pipefail
 
-: "${TMPDIR:=/data/data/com.termux/files/usr/tmp}"
+TMPDIR=${TMPDIR:-/tmp}
 export TMPDIR
 mkdir -p "$TMPDIR"
 test -d "$TMPDIR" && test -w "$TMPDIR"
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../../.." && pwd)
-TERMUX_ISOLATED="${TERMUX_ISOLATED:-$REPO_ROOT/bin/termux-isolated}"
-PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
-GUEST_SH="$PREFIX/bin/sh"
+PROOT=${PROOT:-$REPO_ROOT/src/proot}
+GUEST_SH=${GUEST_SH:-/bin/sh}
 
-if [[ ! -x "$TERMUX_ISOLATED" ]]; then
-	echo "SKIP: termux-isolated wrapper not found at $TERMUX_ISOLATED"
+if [[ ! -x "$PROOT" ]]; then
+	echo "SKIP: proot binary not found at $PROOT"
 	exit 0
 fi
 
-python3 - "$TERMUX_ISOLATED" "$PREFIX" "$TMPDIR" "$GUEST_SH" <<'PY'
+python3 - "$PROOT" "$TMPDIR" "$GUEST_SH" <<'PY'
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 
-wrapper, prefix, tmpdir, guest_sh = sys.argv[1:]
+proot, tmpdir, guest_sh = sys.argv[1:]
 
 
 def run_guest(script, *, proc_isolated=True):
-    command = [wrapper, "--termux-paths", "--rw-dir", tmpdir,
-               "--cwd", prefix]
-    if not proc_isolated:
-        command.append("--no-proc-isolated")
-    command += ["--proot-arg", "--link2symlink", "--",
-                guest_sh, "-c", script]
+    command = [proot, "-r", "/", "-w", "/", "--kill-on-exit",
+               "--link2symlink"]
+    if proc_isolated:
+        command.append("--proc-isolated")
+    command += [guest_sh, "-c", script]
     return subprocess.run(command, check=True, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 

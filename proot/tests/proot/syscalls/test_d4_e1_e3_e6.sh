@@ -11,12 +11,13 @@ export TMPDIR
 mkdir -p "$TMPDIR"
 test -d "$TMPDIR" && test -w "$TMPDIR" || exit 1
 
-ROOTFS="/data/data/com.termux/files/usr/var/lib/proot-distro/containers/alpine/rootfs"
+ROOTFS="${ALPINE_ROOTFS:-/data/data/com.termux/files/usr/var/lib/proot-distro/containers/alpine/rootfs}"
 if [ ! -d "$ROOTFS" ]; then
   echo "SKIP: guest rootfs not present at $ROOTFS (install it with proot-distro)"
   exit 0
 fi
-PROOT="/data/data/com.termux/files/usr/bin/proot"
+PROOT="${PROOT:-/data/data/com.termux/files/usr/bin/proot}"
+EXPECTED_UNAME_MACHINE="${EXPECTED_UNAME_MACHINE:-$(uname -m)}"
 PROOT_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 RESULTS="${RESULTS:-$PROOT_ROOT/reports/pentest}"
 mkdir -p "$RESULTS"
@@ -203,7 +204,7 @@ OUT=$(run_proot /bin/sh -c '
 ' 2>&1)
 EXIT=$?
 assert_exit "E3-T3: uname -m" 0 $EXIT
-assert_contains "E3-T3: machine name" "MACHINE=aarch64" "$OUT"
+assert_contains "E3-T3: machine name" "MACHINE=$EXPECTED_UNAME_MACHINE" "$OUT"
 
 # E3-T4: uname -r (kernel release)
 OUT=$(run_proot /bin/sh -c '

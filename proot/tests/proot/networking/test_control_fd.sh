@@ -3,6 +3,11 @@
 # binary and is intentionally kept separate from the Alpine fixture tests.
 set -euo pipefail
 
+if [[ -z "${TERMUX_VERSION:-}" && "${PREFIX:-}" != *com.termux/files/usr ]]; then
+	echo "SKIP: control-fd launcher regression requires Termux"
+	exit 0
+fi
+
 # Tests run in the Termux app namespace. Do not inherit runner/container
 # temporaries such as /tmp or /data/local/tmp: those paths are not part of the
 # native Termux environment and would leak into guest path requests.

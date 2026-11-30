@@ -1,7 +1,20 @@
 #!/bin/bash
 set -euo pipefail
 
-: "${TMPDIR:=/data/data/com.termux/files/usr/tmp}"
+TERMUX_PREFIX_DEFAULT="/data/data/com.termux/files/usr"
+if [ -n "${TERMUX_VERSION:-}" ] || [ "${PREFIX:-}" = "$TERMUX_PREFIX_DEFAULT" ]; then
+    IS_TERMUX="true"
+    DEFAULT_PREFIX="$TERMUX_PREFIX_DEFAULT"
+    DEFAULT_TMPDIR="$TERMUX_PREFIX_DEFAULT/tmp"
+    DEFAULT_SKIP_PACKAGE="false"
+else
+    IS_TERMUX="false"
+    DEFAULT_PREFIX="/usr/local"
+    DEFAULT_TMPDIR="/tmp"
+    DEFAULT_SKIP_PACKAGE="true"
+fi
+
+: "${TMPDIR:=$DEFAULT_TMPDIR}"
 export TMPDIR
 mkdir -p "$TMPDIR"
 test -d "$TMPDIR" && test -w "$TMPDIR"
@@ -14,8 +27,15 @@ readonly TEMPLATE_CHROOT="$PROJECT_DIR/ci/termux/packages/proot/termux-chroot"
 
 readonly PKG_NAME="proot"
 readonly PKG_VERSION="5.1.107.99"
-readonly PKG_REVISION=112
-readonly PKG_ARCH="aarch64"
+readonly PKG_REVISION=117
+HOST_ARCH=$(uname -m)
+case "$HOST_ARCH" in
+    aarch64|arm64) HOST_ARCH="aarch64" ;;
+    armv7l|armv7*) HOST_ARCH="armv7h" ;;
+    i?86) HOST_ARCH="i686" ;;
+    x86_64|amd64) HOST_ARCH="x86_64" ;;
+esac
+readonly PKG_ARCH="${PKG_ARCH:-$HOST_ARCH}"
 readonly PKG_FULLVER="${PKG_VERSION}-${PKG_REVISION}"
 readonly PKG_FILENAME="${PKG_NAME}-${PKG_FULLVER}-${PKG_ARCH}.pkg.tar.xz"
 
@@ -24,8 +44,8 @@ JOBS="${JOBS:-2}"
 INSTALL="${INSTALL:-false}"
 CLEAN="${CLEAN:-false}"
 SKIP_BUILD="${SKIP_BUILD:-false}"
-SKIP_PACKAGE="${SKIP_PACKAGE:-false}"
-PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+SKIP_PACKAGE="${SKIP_PACKAGE:-$DEFAULT_SKIP_PACKAGE}"
+PREFIX="${PREFIX:-$DEFAULT_PREFIX}"
 OUTPUT_DIR="${OUTPUT_DIR:-$PROJECT_DIR/artifacts/packages}"
 
 # === FUNCIONES ===
@@ -34,7 +54,8 @@ _show_usage() {
     cat << 'EOF'
 Usage: ./scripts/build-native.sh [OPTIONS]
 
-Build proot natively in Termux and optionally create a .pkg.tar.xz package.
+Build proot natively on Termux or Linux. Termux also creates a package by default;
+Linux builds to src/proot without installing or packaging.
 
 Options:
   -j, --jobs N         Number of parallel make jobs (default: 2, safe for OOM)
@@ -49,6 +70,7 @@ Environment variables:
   JOBS                 Same as --jobs
   INSTALL              Same as --install (set to "true")
   CLEAN                Same as --clean (set to "true")
+  SKIP_PACKAGE         Skip package creation (default: true outside Termux)
 
 Examples:
   ./scripts/build-native.sh                    # Build + package
@@ -61,23 +83,30 @@ EOF
 
 _validate_deps() {
     local missing=0
-    for cmd in make gcc bsdtar xz sed; do
+    local cc_command="${CC:-gcc}"
+    local cc_bin="${cc_command%% *}"
+    for cmd in make "$cc_bin" sed; do
         if ! command -v "$cmd" &>/dev/null; then
-            echo "ERROR: '$cmd' not found. Install it with: pkg install <package>"
+            echo "ERROR: '$cmd' not found. Install a C compiler and make."
             missing=1
         fi
     done
-    # Special: gcc may be clang in Termux
-    if ! command -v gcc &>/dev/null; then
-        echo "ERROR: 'gcc' not found. Install clang: pkg install clang"
+
+    if [ "$SKIP_PACKAGE" != "true" ]; then
+        for cmd in bsdtar xz; do
+            if ! command -v "$cmd" &>/dev/null; then
+                echo "ERROR: '$cmd' is required to create the package."
+                missing=1
+            fi
+        done
+    fi
+
+    if ! printf '#include <talloc.h>\nint main(void) { return talloc_new(NULL) == NULL; }\n' |
+            $cc_command ${CPPFLAGS:-} -x c - -L"$PREFIX/lib" ${LDFLAGS:-} -ltalloc -o "$TMPDIR/.proot-talloc-check" >/dev/null 2>&1; then
+        echo "ERROR: libtalloc headers/library are missing; install libtalloc-dev (Linux) or libtalloc (Termux)."
         missing=1
     fi
-    # Check libraries
-    if ! ldconfig -p 2>/dev/null | grep -q libtalloc; then
-        if [ ! -f "$PREFIX/lib/libtalloc.so" ]; then
-            echo "WARNING: libtalloc not found. Install: pkg install libtalloc"
-        fi
-    fi
+    rm -f "$TMPDIR/.proot-talloc-check"
     return $missing
 }
 
@@ -99,17 +128,21 @@ _build() {
     fi
 
     # Export build variables
-    export CC=gcc
-    export CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -I. -DARG_MAX=131072 -DVERSION=\"${PKG_VERSION}\""
-    # Flags de optimización agresiva (-O3 + LTO + sections + NDEBUG):
-    export CFLAGS="-Wall -Wextra -O3 -flto -fvisibility=hidden -ffunction-sections -fdata-sections -DNDEBUG"
+    export CC="${CC:-gcc}"
+    export CPPFLAGS="${CPPFLAGS:-} -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -I. -DARG_MAX=131072 -DVERSION=\"${PKG_VERSION}\""
+    export CFLAGS="${CFLAGS:-} -Wall -Wextra -O3 -flto -fvisibility=hidden -ffunction-sections -fdata-sections -DNDEBUG"
 
-    # LDFLAGS con LTO en linkeo, gc-sections e ICF:
-    export LDFLAGS="-ltalloc -flto -Wl,-z,noexecstack -Wl,--gc-sections -Wl,--icf=safe"
-    export PROOT_UNBUNDLE_LOADER="$PREFIX/libexec/proot"
+    # GNUmakefile probes linker-specific ICF support. Do not force
+    # --icf=safe here: Debian's default BFD linker rejects that option.
+    export LDFLAGS="${LDFLAGS:-} -L$PREFIX/lib -ltalloc -flto -Wl,-z,noexecstack -Wl,--gc-sections"
+    if [ "$IS_TERMUX" = "true" ]; then
+        export PROOT_UNBUNDLE_LOADER="$PREFIX/libexec/proot"
+    else
+        unset PROOT_UNBUNDLE_LOADER || true
+    fi
 
     echo ">>> Compiling with make -j${JOBS}..."
-    echo "    CC=gcc"
+    echo "    CC=$CC"
     echo "    CPPFLAGS=$CPPFLAGS"
     echo "    CFLAGS=$CFLAGS"
     echo "    LDFLAGS=$LDFLAGS"
@@ -163,8 +196,8 @@ _install() {
         :  # already exists
     fi
 
-    # Install termux-chroot script
-    if [ -f "$TEMPLATE_CHROOT" ]; then
+    # Install termux-chroot script only on Termux.
+    if [ "$IS_TERMUX" = "true" ] && [ -f "$TEMPLATE_CHROOT" ]; then
         echo ">>> Installing termux-chroot..."
         sed "s|@TERMUX_PREFIX@|$PREFIX|g" "$TEMPLATE_CHROOT" > "$PREFIX/bin/termux-chroot"
         chmod 700 "$PREFIX/bin/termux-chroot"
@@ -330,7 +363,9 @@ _validate_deps || exit 1
 # Build
 if [ "$SKIP_BUILD" != "true" ]; then
     _build
-    _install
+    if [ "$IS_TERMUX" = "true" ] || [ "$INSTALL" = "true" ]; then
+        _install
+    fi
 fi
 
 # Package
@@ -343,9 +378,13 @@ echo "========================================"
 echo "  Done!"
 echo "========================================"
 echo ""
-echo "  Binary: $PREFIX/bin/proot"
-echo "  Package: $OUTPUT_DIR/$PKG_FILENAME"
-echo ""
-echo "  Install the package with:"
-echo "    pacman -U $OUTPUT_DIR/$PKG_FILENAME"
+if [ "$SKIP_PACKAGE" = "true" ]; then
+    echo "  Binary: $SOURCE_DIR/proot"
+else
+    echo "  Binary: $PREFIX/bin/proot"
+    echo "  Package: $OUTPUT_DIR/$PKG_FILENAME"
+    echo ""
+    echo "  Install the package with:"
+    echo "    pacman -U $OUTPUT_DIR/$PKG_FILENAME"
+fi
 echo ""

@@ -64,6 +64,21 @@ void set_result_after_seccomp(Tracee *tracee, word_t result) {
 }
 
 /**
+ * Make the ORIGINAL registers those of the syscall that raised the
+ * SIGSYS, for one emulated right here that translates a path.  No
+ * sysenter stop saved them, so the extensions notified during the
+ * translation would see an earlier syscall instead: with -0, fake_id0
+ * took a statx(2) for the chmod(2) made before it, and gave the file
+ * statx(2) looked at the mode chmod(2) had set.
+ */
+static void set_original_regs_after_seccomp(Tracee *tracee)
+{
+	/* Not save_current_regs(): the registers changed so far must still
+	 * be pushed.  */
+	memcpy(&tracee->_regs[ORIGINAL], &tracee->_regs[CURRENT], sizeof(tracee->_regs[CURRENT]));
+}
+
+/**
  * Handle SIGSYS signal that was caused by system seccomp policy.
  *
  * Return 0 to swallow signal or SIGSYS to deliver it to process.
@@ -173,7 +188,9 @@ static int handle_seccomp_event_common(Tracee *tracee)
 		 * the path when the syscall is restarted.  The how.resolve
 		 * flags (RESOLVE_BENEATH, ...) are dropped: they are not
 		 * compatible with PRoot rewriting paths to absolute host
-		 * paths, and PRoot already confines resolution to the rootfs.  */
+		 * paths, and PRoot already confines resolution to the rootfs.
+		 * RESOLVE_IN_ROOT changes which file is opened though, so it
+		 * is applied right here (see resolve_openat2_in_root()).  */
 		struct proot_open_how how = {};
 		word_t how_size = peek_reg(tracee, CURRENT, SYSARG_4);
 		if (how_size > sizeof(how))
@@ -183,9 +200,20 @@ static int handle_seccomp_event_common(Tracee *tracee)
 			set_result_after_seccomp(tracee, ret);
 			break;
 		}
+
+		if ((how.resolve & RESOLVE_IN_ROOT) != 0) {
+			set_original_regs_after_seccomp(tracee);
+			ret = resolve_openat2_in_root(tracee, how.flags, how.resolve);
+			if (ret < 0) {
+				set_result_after_seccomp(tracee, ret);
+				break;
+			}
+		}
+
 		set_sysnum(tracee, PR_openat);
 		poke_reg(tracee, SYSARG_3, how.flags);
 		poke_reg(tracee, SYSARG_4, how.mode);
+		tracee->opening_with_openat2 = true;
 		restart_syscall_after_seccomp(tracee);
 		break;
 	}
@@ -204,7 +232,7 @@ static int handle_seccomp_event_common(Tracee *tracee)
 	/* The Android parent process commonly installs a seccomp
 	 * filter that traps mount/umount/pivot_root/unshare/setns
 	 * with SIGSYS.  Mirror what enter.c does for these: pretend
-	 * they succeeded and apply the mount/pivot_root binding
+	 * they succeeded and apply the mount/pivot_root/umount/unshare
 	 * emulation so sandbox helpers like bubblewrap can proceed.  */
 	case PR_mount:
 		apply_emulated_mount(tracee);
@@ -223,8 +251,16 @@ static int handle_seccomp_event_common(Tracee *tracee)
 		break;
 
 	case PR_unshare:
+		set_result_after_seccomp(tracee, apply_emulated_unshare(tracee));
+		break;
+
 	case PR_setns:
 		set_result_after_seccomp(tracee, 0);
+		break;
+
+	case PR_chroot:
+		set_result_after_seccomp(tracee,
+			apply_emulated_chroot(tracee, peek_reg(tracee, CURRENT, SYSARG_1), false));
 		break;
 
 	case PR_getpgrp:
@@ -313,6 +349,7 @@ static int handle_seccomp_event_common(Tracee *tracee)
 		char devshm_path[PATH_MAX];
 		struct statfs64 my_statfs64;
 		struct compat_statfs my_statfs;
+		set_original_regs_after_seccomp(tracee);
 		size = read_string(tracee, original, peek_reg(tracee, CURRENT, SYSARG_1), PATH_MAX);
 		if (size < 0) {
 			set_result_after_seccomp(tracee, size);
@@ -592,6 +629,7 @@ static int handle_seccomp_event_common(Tracee *tracee)
 		 * register bank save_current_regs() filled into
 		 * ORIGINAL_SECCOMP_REWRITE at SIGSYS time; plain ORIGINAL may
 		 * hold stale registers from an earlier syscall. */
+		set_original_regs_after_seccomp(tracee);
 		if (proc_isolation_statx_is_host_proc_path(tracee, NULL, 0)) {
 			set_result_after_seccomp(tracee, -ENOENT);
 			break;

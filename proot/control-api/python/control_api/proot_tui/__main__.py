@@ -10,7 +10,7 @@ from .preflight import PreflightError, check
 def main(argv=None):
     config = config_from_args(sys.argv[1:] if argv is None else argv)
     if not config.termux_paths and not config.rootfs:
-        raise SystemExit('--rootfs is required when --termux-paths is disabled')
+        raise SystemExit('elige --termux-paths o indica --rootfs PATH')
     try:
         check(config)
     except PreflightError as exc:

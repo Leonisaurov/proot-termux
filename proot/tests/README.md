@@ -18,10 +18,21 @@ bash -n proot/tests/termux-isolated/cwd/test_termux_isolated_cwd.sh
 git diff --check
 ```
 
-Las pruebas que ejecutan binarios, PRoot o Android deben ejecutarse en el
-Termux local con autorización elevada. Los temporales deben estar bajo
-`$TMPDIR`; las rutas `/tmp` que aparecen dentro de probes pertenecen al
-rootfs guest o al contenedor CI y no deben copiarse al flujo Termux.
+En Linux x86_64, compila el PRoot nativo con
+`bash proot/scripts/build-native.sh --skip-package -c` y ejecuta
+`bash proot/tests/run.sh all`. El runner prepara un prefijo temporal con el
+binario recién compilado y herramientas del host. En Termux, la misma batería
+usa el prefijo activo; `termux-isolated` y las pruebas que requieren Android
+se omiten en Linux. Las pruebas que necesitan Alpine hacen SKIP cuando no está
+instalada la rootfs. Rust y Bun se ejecutan solo si `cargo` y `bun` están
+disponibles. Los temporales deben estar bajo `$TMPDIR`.
+
+Las pruebas no necesitan privilegios elevados. Los probes que mencionan
+`/tmp` dentro del código guest usan rutas del guest o del contenedor CI; para
+el host, configura `$TMPDIR` si el temporal del sistema no es adecuado.
+Si tienes una rootfs Alpine descargada fuera de Termux, puedes pasar
+`ALPINE_ROOTFS=/ruta/a/alpine` a `tests/run.sh`; las pruebas de hardening y
+syscalls que dependen de Alpine usarán esa ruta.
 
 La batería completa puede ser costosa. Ejecuta primero el caso mínimo sin
 protocolo, después `control-fd` y finalmente el harness que atiende eventos
@@ -38,9 +49,9 @@ La batería se puede seleccionar por capa desde la raíz del repositorio:
 ```
 
 `run.sh` no aborta en el primer fallo: ejecuta toda la capa seleccionada y
-resume los tests fallidos al final. Los tests que dependen del rootfs Alpine
-hacen SKIP limpio (exit 0) cuando no está instalado, para que la batería siga
-siendo ejecutable en un Termux sin ese contenedor.
+resume los tests fallidos al final. En Linux, su `$TMPDIR` por omisión es
+`/tmp`; en Termux es `$PREFIX/tmp`. Los tests que dependen del rootfs Alpine
+hacen SKIP limpio (exit 0) cuando no está instalado.
 
 Entre las regresiones relevantes de `termux-isolated` están
 `shell/test_termux_isolated_shebang.sh` y

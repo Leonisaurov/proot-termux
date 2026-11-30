@@ -367,29 +367,33 @@ from control_api.proot_tui.presets import (
     Binding, HarnessConfig, build_config, default_config, parse_bind,
 )
 
-config = default_config(shell="fish", command=("fish", "--no-config", "-i"))
+config = default_config(rootfs="/", shell="fish",
+                        command=("fish", "--no-config", "-i"))
 config.binds.append(parse_bind("/host/project:/guest/project:ro"))
 process_config = build_config(config)
 ```
 
-`default_config()` supplies the Termux preset: explicit runtime binds,
-read-only prefix/home, writable canonical `$TMPDIR`, masked storage,
-`--net-policy deny`, `--net-allow *`, `xterm-kitty`, and proc isolation off
-unless requested. `build_config()` translates this to generic PRoot arguments;
-it does not add implicit PRoot behavior.
+The generic configuration has no platform bindings or consumer-specific paths;
+select a rootfs and add every binding explicitly. The interactive Termux preset
+is opt-in with `default_config(termux_paths=True)` or `--termux-paths`. It then
+adds explicit Android runtime binds, read-only prefix/home, the selected
+writable `$TMPDIR`, and masked storage. Both presets leave network policy at
+`deny` with `--net-allow *` as a hand-off to PRCT, use `xterm-kitty`, and leave
+proc isolation off unless requested. `build_config()` only translates the
+resolved harness configuration into PRoot arguments.
 
 Before starting Textual, `proot_tui.preflight.check(config)` verifies that the
-configured PRoot is discoverable and that the installed Termux Textual version
-is compatible (`>=7.5,<9`). It raises `PreflightError` with a user-facing
+configured PRoot is discoverable and Textual is compatible (`>=7.5,<9`). It
+raises `PreflightError` with a user-facing
 diagnostic; it does not install packages or mutate the system.
 
 CLI equivalent from the repository root:
 
 ```bash
-./proot/bin/sample-harness
-./proot/bin/sample-harness --shell fish -- --no-config -i
+./proot/bin/sample-harness --termux-paths
+./proot/bin/sample-harness --termux-paths --shell fish -- --no-config -i
 ./proot/bin/sample-harness --rootfs "$ROOTFS" --bind "$PWD:/work:ro" --proc-isolated
-./proot/bin/sample-harness --with-storage --rw-dir "$PWD/work"
+./proot/bin/sample-harness --termux-paths --with-storage --rw-dir "$PWD/work"
 ```
 
 ## Complete interactive flow

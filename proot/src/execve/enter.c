@@ -533,7 +533,7 @@ static char *extract_loader(const Tracee *tracee, bool wants_32bit_version)
 			"is mounted with no execution permission.",
 			get_temp_directory());
 		note(tracee, INFO, USER,
-			"Please set PROOT_TMP_DIR env. variable to an alternate "
+			"Please set PROOT_TMP_DIR or TMPDIR env. variable to an alternate "
 			"location ('%s/tmp' for example).", get_root(tracee));
 		goto end;
 	}

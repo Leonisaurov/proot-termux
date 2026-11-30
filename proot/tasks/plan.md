@@ -27,32 +27,33 @@ depender de rutas Android/Termux ni de presets de un consumidor.
 
 ### Fase 1: inventario y contrato
 
-- [ ] Identificar rutas/presets/políticas específicas incrustadas en binario,
+- [x] Identificar rutas/presets/políticas específicas incrustadas en binario,
       wrappers y documentación.
-- [ ] Actualizar AGENTS, README y control-api con la frontera de ownership.
+- [x] Actualizar AGENTS, README y control-api con la frontera de ownership.
 
 ### Fase 2: implementación raíz
 
-- [ ] Sustituir directorios de estado Termux hardcodeados por resolución
+- [x] Sustituir directorios de estado Termux hardcodeados por resolución
       genérica/configurable.
-- [ ] Retirar la excepción fija `/data/data/com.termux/files/usr` del núcleo
+- [x] Retirar la excepción fija `/data/data/com.termux/files/usr` del núcleo
       PRCT y evitar que proot conozca rutas del consumidor.
-- [ ] Conservar el fast-path sin flags y la semántica upstream de bindings
+- [x] Conservar el fast-path sin flags y la semántica upstream de bindings
       explícitos.
 
 ### Fase 3: consumer/harness
 
-- [ ] Hacer que `control-api` pase explícitamente sus reglas y contexto.
-- [ ] Marcar `termux-isolated` como harness, no como API ni comportamiento
+- [x] Hacer que `control-api` pase explícitamente sus reglas y contexto.
+- [x] Marcar `termux-isolated` como launcher de configuración, no como API ni comportamiento
       predeterminado de proot.
 
 ### Checkpoint final
 
-- [ ] `bash -n` en scripts afectados y búsqueda de rutas temporales
+- [x] `bash -n` en scripts afectados y búsqueda de rutas temporales
       accidentales.
-- [ ] Preflight Termux sin compilar.
-- [ ] Build/tests solo tras autorización escalada y con diagnóstico completo
-      si fallan.
+- [x] Preflight genérico y build nativo en Linux x86_64; el preflight Android/
+      Termux no está disponible en este entorno.
+- [x] Validación funcional proporcional con el binario nativo y las pruebas
+      locales de `control-api`.
 
 ## Riesgos
 

@@ -54,7 +54,7 @@ cd "$WORK/src" || exit 1
 # Variables por linea de comandos: aisladas del entorno de la sesion y del
 # sistema de flags de build-native.sh (el recipe COMPILE conserva -MD/-MP).
 MAKE=(make "$OBJECT" CC=gcc
-      CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -DARG_MAX=131072"
+      CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -DARG_MAX=131072 ${CPPFLAGS:-}"
       CFLAGS="-O2")
 
 echo "=== RED/GREEN: generacion de dependencias -MD -MP ==="
@@ -79,7 +79,7 @@ HDR=$(tr ' ' '\n' < "$DEP" | sed -n 's|^\(/.*\.h\)$|\1|p' | head -1)
 if [ -z "$HDR" ]; then
     fail "el .d no declara headers de sistema; no se puede simular la remocion"
 else
-    GONE="$PREFIX/include/proot-stale-deps-gone-$$.h"
+    GONE="$TMPDIR/proot-stale-deps-gone-$$.h"
     if [ -e "$GONE" ]; then
         fail "$GONE existe; el control negativo no seria concluyente"
     else

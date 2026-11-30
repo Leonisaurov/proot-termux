@@ -15,16 +15,23 @@ p = ProotProcess.spawn(ProotConfig(guest_command=('/bin/sh',)))
 # A consumer must make an explicit decision for every PathRequest/NetRequest.
 ```
 
-The interactive application expects a compatible Textual (7.5 through 8.x) to be supplied by the
-Termux/pacman Python environment. The project does not download Textual or
+The Textual application is optional. Install it with:
+
+```bash
+python3 -m pip install -e 'proot/control-api/python[tui]'
+```
+
+The interactive application expects Textual 7.5 through 8.x in its Python
+environment. The project does not download Textual or
 terminal widgets from Git and does not alter the system package set. The
 harness owns the PRoot PTY and includes its own ANSI renderer.
-From the repository root, `./proot/bin/sample-harness` supplies
+From the repository root, `./proot/bin/sample-harness --termux-paths` supplies
 `proot/control-api/python` on `PYTHONPATH` and runs
 `python -m control_api.proot_tui`. If the current directory is already
-`proot/`, the equivalent command is `./bin/sample-harness`.
+`proot/`, the equivalent command is `./bin/sample-harness --termux-paths`.
+For a generic rootfs, pass `--rootfs PATH`; it adds no platform binds.
 
-The default preset is intentionally explicit: `--termux-paths`, read-only
+The optional Termux preset is explicit: pass `--termux-paths` to add read-only
 Termux/home bindings plus read-only Android runtime bindings for `/system`,
 `/system_ext`, `/product`, `/vendor`, `/odm`, `/apex`, `/linkerconfig`,
 `/dev`, and `/sys` when present. This covers the dynamic linker and
@@ -37,7 +44,7 @@ The latter is not an allow rule.  Proc isolation is off by default and is
 shown as a warning in the side panel.  `Allow always` and `Deny always` are
 session-only rules; nothing is persisted.
 
-The helper adds only the canonical Termux `$TMPDIR` as an explicit `:rw`
+That preset adds only the canonical Termux `$TMPDIR` as an explicit `:rw`
 binding. This narrow exception is required for editor state and Unix-domain
 socket files; it does not expose `/data` or Android storage. A `:rw` binding
 does not generate a redundant path prompt. A `:ro` binding is exempt for
@@ -79,7 +86,7 @@ letters and control keys.  The side-panel controls are still available by
 mouse; after a decision the application restores terminal focus.  `Ctrl-Q`
 is reserved by the harness to close the session.
 
-The default Termux preset does not add fish compatibility flags or disable
+The Termux preset does not add fish compatibility flags or disable
 fish terminal features. It advertises `xterm-kitty` and truecolor so fish 4.x
 enables its Kitty keyboard and XTGETTCAP negotiation against the renderer. A real fish
 integration regression covers startup negotiation, styled output, Unicode and

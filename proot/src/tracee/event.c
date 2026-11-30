@@ -26,6 +26,7 @@
 #include <sys/types.h>  /* waitpid(2), */
 #include <sys/wait.h>   /* waitpid(2), */
 #include <sys/utsname.h> /* uname(2), */
+#include <signal.h>     /* SYS_SECCOMP, */
 #include <unistd.h>     /* fork(2), chdir(2), getpid(2), */
 #include <string.h>     /* strcmp(3), */
 #include <errno.h>      /* errno(3), */
@@ -56,16 +57,34 @@
 #include "attribute.h"
 #include "compat.h"
 
+#ifndef SYS_SECCOMP
+#define SYS_SECCOMP 1
+#endif
+
 static bool seccomp_after_ptrace_enter = false;
 static bool seccomp_ptrace_event_supported = false;
 
-/* Whether the kernel lets PTRACE_GETEVENTMSG read the message of the
- * last ptrace event, see handle_tracee_event().  */
-static enum {
-	EVENTMSG_UNKNOWN = 0,
-	EVENTMSG_RELIABLE,
-	EVENTMSG_LOST,
-} eventmsg_state = EVENTMSG_UNKNOWN;
+static bool is_execve_event(int status)
+{
+	return WIFSTOPPED(status)
+	    && WSTOPSIG(status) == SIGTRAP
+	    && ((unsigned int) status >> 16) == PTRACE_EVENT_EXEC;
+}
+
+static Tracee *normalize_execve_tracee(Tracee *tracee, int status,
+				       Tracee **root_tracee)
+{
+	Tracee *leader;
+
+	if (!is_execve_event(status))
+		return tracee;
+
+	leader = tracee;
+	tracee = get_execve_tracee(leader);
+	if (root_tracee != NULL && *root_tracee == leader)
+		*root_tracee = tracee;
+	return tracee;
+}
 
 /**
  * Return true if the running kernel is new enough to generate
@@ -102,6 +121,9 @@ int launch_process(Tracee *tracee, char *const argv[])
 	 * translated until they are closed. */
 	if (tracee->verbose > 0)
 		list_open_fd(tracee);
+
+	/* The child installs this filter for itself and its descendants. */
+	remember_filtered_sysnums(tracee);
 
 	pid = fork();
 	switch(pid) {
@@ -339,10 +361,6 @@ static void check_architecture(Tracee *tracee)
 
 	if (strcmp(utsname.machine, "x86_64") != 0)
 		return;
-
-	note(tracee, INFO, USER,
-		"Get a 64-bit version that supports 32-bit binaries here: "
-		"http://static.proot.me/proot-x86_64");
 }
 
 /**
@@ -440,6 +458,7 @@ int event_loop(Tracee *root_tracee)
 			Tracee *tracee = get_tracee(NULL, _pid, false);
 			if (tracee == NULL)
 				continue;
+			tracee = normalize_execve_tracee(tracee, _ws, &root_tracee);
 			tracee->running = false;
 			(void) handle_tracee_event(tracee, _ws);
 			/* MAJOR: if the root tracee exits here (it can, e.g.
@@ -539,6 +558,7 @@ int event_loop(Tracee *root_tracee)
 					/* Get information about this tracee. */
 					tracee = get_tracee(NULL, pid, true);
 					assert(tracee != NULL);
+					tracee = normalize_execve_tracee(tracee, wait_status, &root_tracee);
 					tracee->running = false;
 
 					status = notify_extensions(tracee, NEW_STATUS, wait_status, 0);
@@ -586,6 +606,7 @@ int event_loop(Tracee *root_tracee)
 			/* Get information about this tracee. */
 			tracee = get_tracee(NULL, pid, true);
 			assert(tracee != NULL);
+			tracee = normalize_execve_tracee(tracee, tracee_status, &root_tracee);
 
 			tracee->running = false;
 
@@ -665,6 +686,12 @@ int handle_tracee_event(Tracee *tracee, int tracee_status)
 		VERBOSE(tracee, (int) (tracee->vpid != 1),
 			"vpid %" PRIu64 ": terminated with signal %d",
 			tracee->vpid, WTERMSIG(tracee_status));
+		/* Report a signal that killed the program PRoot was asked to
+		 * run like shells do.  Deaths of child jobs are not failures,
+		 * and signals PRoot sent while shutting down tracees must not
+		 * replace the status already chosen. */
+		if (tracee->vpid == 1 && !were_all_tracees_killed())
+			last_exit_status = 128 + WTERMSIG(tracee_status);
 		terminate_tracee(tracee);
 	}
 	else if (WIFSTOPPED(tracee_status)) {
@@ -835,7 +862,7 @@ int handle_tracee_event(Tracee *tracee, int tracee_status)
 
 		case SIGTRAP | PTRACE_EVENT_SECCOMP2 << 8:
 		case SIGTRAP | PTRACE_EVENT_SECCOMP << 8: {
-			unsigned long flags = 0;
+			int flags;
 
 			signal = 0;
 
@@ -875,36 +902,14 @@ int handle_tracee_event(Tracee *tracee, int tracee_status)
 			if (tracee->seccomp != ENABLED)
 				break;
 
-			status = ptrace(PTRACE_GETEVENTMSG, tracee->pid, NULL, &flags);
+			/* The registers identify the syscall and provide the
+			 * flags PRoot associated with it. Fetch once and let
+			 * translate_syscall() reuse the same snapshot. */
+			status = fetch_regs(tracee);
 			if (status < 0)
 				break;
-
-			/* Some kernels (seen on aarch64 4.14.357 builds)
-			 * clear the message of the last ptrace event on
-			 * every ptrace request, so reading it always
-			 * yields 0 and the flags of the filter are lost.
-			 * PRoot knows them anyway: the filter was built
-			 * from its own lists.  Tell such kernels apart on
-			 * the first stop of a syscall listed with
-			 * FILTER_SYSEXIT; that very stop and all the later
-			 * ones then rely on the lists, which costs one more
-			 * ptrace request per stop on those kernels only.  */
-			if (eventmsg_state != EVENTMSG_RELIABLE && fetch_regs(tracee) >= 0) {
-				int expected = filtered_sysnum_flags(tracee, get_sysnum(tracee, CURRENT));
-
-				if (eventmsg_state == EVENTMSG_UNKNOWN && (expected & FILTER_SYSEXIT) != 0) {
-					if ((flags & FILTER_SYSEXIT) != 0)
-						eventmsg_state = EVENTMSG_RELIABLE;
-					else {
-						eventmsg_state = EVENTMSG_LOST;
-						VERBOSE(tracee, 1, "this kernel loses ptrace event messages "
-							"(PTRACE_GETEVENTMSG reads 0), working around it");
-					}
-				}
-
-				if (eventmsg_state != EVENTMSG_RELIABLE)
-					flags |= expected;
-			}
+			tracee->regs_fetched_at_stop = true;
+			flags = filtered_sysnum_flags(get_sysnum(tracee, CURRENT));
 
 			/* Use the common ptrace flow when
 			 * sysexit has to be handled.  */
@@ -960,6 +965,11 @@ int handle_tracee_event(Tracee *tracee, int tracee_status)
 			break;
 
 		case SIGSTOP:
+			/* The parent's fork event may arrive before or after
+			 * this first stop. The flag makes this a no-op unless
+			 * seccomp emulation rewrote the child's fork registers. */
+			restore_child_regs_after_seccomp(tracee);
+
 			/* Stop this tracee until PRoot has received
 			 * the EVENT_*FORK|CLONE notification.  */
 			if (tracee->exe == NULL) {
@@ -1099,6 +1109,7 @@ bool restart_tracee(Tracee *tracee, int signal)
 	tracee->last_restart_how = tracee->restart_how;
 	tracee->restart_how = 0;
 	tracee->running = true;
+	tracee->regs_fetched_at_stop = false;
 
 	return true;
 }

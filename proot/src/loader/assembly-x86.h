@@ -44,7 +44,7 @@
 		"jmpl *%%eax				\n"	\
 		: /* no output */				\
 		: "irm" (stack_pointer), "a" (destination)	\
-		: "memory", "cc", "esp", "edx");		\
+		: "memory", "cc", "edx");		\
 	__builtin_unreachable();				\
 	} while (0)
 

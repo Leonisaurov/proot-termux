@@ -6,9 +6,13 @@ from control_api import (HEADER, MAGIC, VERSION, Message, ChannelState,
                          PathRequest, ControlError, ControlChannel)
 from control_api.async_channel import AsyncControlChannel
 from control_api.proot_tui.policy import SessionPolicy
-from control_api.proot_tui.presets import HarnessConfig, build_config
-from control_api.termux_paths import (TERMUX_RUNTIME_BIND_FILES, TERMUX_RUNTIME_BIND_PATHS,
-                          termux_runtime_bindings)
+from control_api.proot_tui.presets import (
+    HarnessConfig, build_config, config_from_args,
+)
+from control_api.proot_tui.termux_paths import (
+    TERMUX_RUNTIME_BIND_FILES, TERMUX_RUNTIME_BIND_PATHS,
+    termux_runtime_bindings,
+)
 
 
 class TestAsyncChannel(unittest.TestCase):
@@ -55,9 +59,9 @@ class TestPolicyAndPresets(unittest.TestCase):
         policy.decide(4, 1, persistent=True)
         self.assertEqual(len(policy.rules), 1)
 
-    def test_termux_defaults_are_explicit(self):
+    def test_termux_preset_is_explicit(self):
         from control_api.proot_tui.presets import default_config
-        cfg = default_config()
+        cfg = default_config(termux_paths=True)
         args = build_config(cfg).args
         # This is harness metadata; PRoot itself does not implement the
         # termux-isolated launcher flag.  The mode is expressed by bindings.
@@ -74,6 +78,25 @@ class TestPolicyAndPresets(unittest.TestCase):
             self.assertIn(binding, binds)
         self.assertGreaterEqual(len(TERMUX_RUNTIME_BIND_PATHS), 8)
         self.assertGreaterEqual(len(TERMUX_RUNTIME_BIND_FILES), 3)
+
+    def test_generic_config_has_no_platform_bindings(self):
+        from control_api.proot_tui.presets import default_config
+        cfg = default_config(rootfs='/')
+        args = build_config(cfg).args
+        self.assertFalse(cfg.termux_paths)
+        self.assertEqual(cfg.binds, [])
+        self.assertNotIn('--termux-paths', args)
+        self.assertNotIn('/data/data/com.termux/files/usr', ' '.join(args))
+
+    def test_cli_bind_and_rw_dir_reach_the_generic_config(self):
+        cfg = config_from_args([
+            '--rootfs', '/', '--bind', '/tmp:/tmp:ro',
+            '--rw-dir', '/work',
+        ])
+        self.assertEqual([(b.host, b.guest, b.mode) for b in cfg.binds],
+                         [('/tmp', '/tmp', 'ro')])
+        self.assertEqual(cfg.rw_dirs, ['/work'])
+        self.assertFalse(cfg.termux_paths)
 
 
     def test_channel_socket_can_be_transferred_once(self):

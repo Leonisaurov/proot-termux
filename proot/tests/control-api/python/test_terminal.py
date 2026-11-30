@@ -1,7 +1,12 @@
 import asyncio
 import unittest
 
-from control_api.proot_tui.terminal import ExternalTerminal
+try:
+    from control_api.proot_tui.terminal import ExternalTerminal
+except ModuleNotFoundError as exc:
+    if exc.name and exc.name.split(".", 1)[0] == "rich":
+        raise unittest.SkipTest("install the optional control-api[tui] dependency") from exc
+    raise
 
 
 class _Process:

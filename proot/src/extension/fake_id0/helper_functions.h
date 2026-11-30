@@ -12,7 +12,7 @@
 /* The meta file of "<dir>/<name>" is "<dir>/" META_TAG "<name>". */
 #define META_TAG ".proot-meta-file."
 
-int check_dir_perms(Tracee *tracee, char type, char path[PATH_MAX], char rel_path[PATH_MAX], Config *config);
+int check_dir_perms(Tracee *tracee, char type, char path[PATH_MAX], const char *rel_path, Config *config);
 
 int get_dir_path(char path[PATH_MAX], char dir_path[PATH_MAX]);
 
@@ -30,6 +30,10 @@ char * get_name(char path[PATH_MAX]);
 int get_permissions(char meta_path[PATH_MAX], Config *config, bool uses_real);
 
 int path_exists(char path[PATH_MAX]);
+
+uid_t get_host_uid(void);
+
+gid_t get_host_gid(void);
 
 int get_fd_path(Tracee *tracee, char path[PATH_MAX], Reg fd_sysarg, RegVersion version);
 

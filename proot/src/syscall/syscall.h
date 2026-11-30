@@ -36,7 +36,7 @@ struct readlink_proc_fd_state {
 };
 
 extern int get_sysarg_path(const Tracee *tracee, char path[PATH_MAX], Reg reg);
-extern int set_sysarg_path(Tracee *tracee, const char path[PATH_MAX], Reg reg);
+extern int set_sysarg_path(Tracee *tracee, const char *path, Reg reg);
 extern int set_sysarg_data(Tracee *tracee, const void *tracer_ptr, word_t size, Reg reg);
 
 extern void translate_syscall(Tracee *tracee);
@@ -47,5 +47,12 @@ extern void translate_syscall_exit(Tracee *tracee);
 extern void apply_emulated_mount(Tracee *tracee);
 extern void apply_emulated_pivot_root(Tracee *tracee);
 extern void apply_emulated_umount(Tracee *tracee);
+extern int apply_emulated_unshare(Tracee *tracee);
+extern int apply_emulated_chroot(Tracee *tracee, word_t address, bool permitted);
+extern int resolve_openat2_in_root(Tracee *tracee, word_t flags, word_t resolve);
+extern void handle_netlink_reply_exit(Tracee *tracee, int fd, bool msghdr,
+				      word_t buffer, word_t size, int flags);
+extern void finish_fake_netlink_connect(Tracee *tracee, int fd);
+extern void record_netlink_socket(Tracee *tracee, int result);
 
 #endif /* SYSCALL_H */

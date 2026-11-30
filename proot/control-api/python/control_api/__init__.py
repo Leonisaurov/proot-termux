@@ -281,10 +281,4 @@ def __getattr__(name):
     if name == 'PtyProotProcess':
         from .pty_launcher import PtyProotProcess
         return PtyProotProcess
-    if name == 'termux_runtime_bindings':
-        from .termux_paths import termux_runtime_bindings
-        return termux_runtime_bindings
-    if name == 'add_termux_runtime_binds':
-        from .termux_paths import add_termux_runtime_binds
-        return add_termux_runtime_binds
     raise AttributeError(name)

@@ -35,6 +35,7 @@
 #include <talloc.h>        /* talloc_*, */
 #include <errno.h>         /* E*, */
 #include <string.h>        /* memcpy(3), */
+#include <stdlib.h>        /* qsort(3), */
 #include <stddef.h>        /* offsetof(3), */
 #include <stdint.h>        /* uint*_t, UINT*_MAX, */
 #include <assert.h>        /* assert(3), */
@@ -90,44 +91,11 @@ static int add_statements(struct sock_fprog *program, size_t nb_statements,
 }
 
 /**
- * Append to @program->filter the statements required to notify PRoot
- * about the given @syscall made by a tracee, with the given @flag.
- * This function returns -errno if an error occurred, otherwise 0.
- */
-static int add_trace_syscall(struct sock_fprog *program, word_t syscall, int flag)
-{
-	int status;
-
-	/* Sanity check.  */
-	if (syscall > UINT32_MAX)
-		return -ERANGE;
-
-	#define LENGTH_TRACE_SYSCALL 2
-	struct sock_filter statements[LENGTH_TRACE_SYSCALL] = {
-		/* Compare the accumulator with the expected syscall:
-		 * skip the next statement if not equal.  */
-		BPF_JUMP(BPF_JMP + BPF_JEQ + BPF_K, syscall, 0, 1),
-
-		/* Notify the tracer.  */
-		BPF_STMT(BPF_RET + BPF_K, SECCOMP_RET_TRACE + flag)
-	};
-
-	DEBUG_FILTER("FILTER:     trace if syscall == %ld\n", syscall);
-
-	status = add_statements(program, LENGTH_TRACE_SYSCALL, statements);
-	if (status < 0)
-		return status;
-
-	return 0;
-}
-
-/**
  * Append to @program->filter the statements that allow anything (if
- * unfiltered).  Note that @nb_traced_syscalls is used to make a
- * sanity check.  This function returns -errno if an error occurred,
- * otherwise 0.
+ * unfiltered).  @section_length is the size of this syscall tree plus
+ * the ALLOW instruction, used for sanity checks and architecture jumps.
  */
-static int end_arch_section(struct sock_fprog *program, size_t nb_traced_syscalls)
+static int end_arch_section(struct sock_fprog *program, size_t section_length)
 {
 	int status;
 
@@ -143,8 +111,7 @@ static int end_arch_section(struct sock_fprog *program, size_t nb_traced_syscall
 		return status;
 
 	/* Sanity check, see start_arch_section().  */
-	if (   talloc_array_length(program->filter) - program->len
-	    != LENGTH_END_SECTION + nb_traced_syscalls * LENGTH_TRACE_SYSCALL)
+	if (talloc_array_length(program->filter) - program->len != section_length)
 		return -ERANGE;
 
 	return 0;
@@ -152,16 +119,13 @@ static int end_arch_section(struct sock_fprog *program, size_t nb_traced_syscall
 
 /**
  * Append to @program->filter the statements that check the current
- * @architecture.  Note that @nb_traced_syscalls is used to make a
- * sanity check.  This function returns -errno if an error occurred,
- * otherwise 0.
+ * @architecture.  @section_length is the size of the syscall tree plus
+ * its ALLOW instruction. This function returns -errno on error.
  */
-static int start_arch_section(struct sock_fprog *program, uint32_t arch, size_t nb_traced_syscalls)
+static int start_arch_section(struct sock_fprog *program, uint32_t arch, size_t section_length)
 {
 	const size_t arch_offset    = offsetof(struct seccomp_data, arch);
 	const size_t syscall_offset = offsetof(struct seccomp_data, nr);
-	const size_t section_length = LENGTH_END_SECTION +
-					nb_traced_syscalls * LENGTH_TRACE_SYSCALL;
 	int status;
 
 	/* Sanity checks.  */
@@ -191,7 +155,7 @@ static int start_arch_section(struct sock_fprog *program, uint32_t arch, size_t 
 	};
 
 	DEBUG_FILTER("FILTER: if arch == %ld, up to %zdth statement\n",
-		arch, nb_traced_syscalls);
+		arch, section_length);
 
 	status = add_statements(program, LENGTH_START_SECTION, statements);
 	if (status < 0)
@@ -237,28 +201,99 @@ static void free_program_filter(struct sock_fprog *program)
 	program->len = 0;
 }
 
-/**
- * D1: Compare two FilteredSysnum entries by value (for qsort).
- */
-static int compare_sysnum(const void *a, const void *b)
+typedef struct {
+	uint32_t number;
+	word_t flags;
+} BpfSyscall;
+
+static int compare_bpf_syscall(const void *a, const void *b)
 {
-	const FilteredSysnum *sa = (const FilteredSysnum *)a;
-	const FilteredSysnum *sb = (const FilteredSysnum *)b;
-	if (sa->value < sb->value) return -1;
-	if (sa->value > sb->value) return 1;
+	const BpfSyscall *sa = a;
+	const BpfSyscall *sb = b;
+	if (sa->number < sb->number)
+		return -1;
+	if (sa->number > sb->number)
+		return 1;
 	return 0;
 }
 
-/**
- * D1: Sort a FilteredSysnum array by value in-place.
- */
-static void sort_filtered_sysnums(FilteredSysnum *sysnums)
+/** Add one ABI's kernel syscall numbers, coalescing aliases and flags. */
+static int append_abi_syscalls(const FilteredSysnum *sysnums, Abi abi,
+			       BpfSyscall *entries, size_t capacity, size_t *count)
 {
-	size_t count = 0;
-	while (sysnums[count].value != PR_void)
-		count++;
-	if (count > 1)
-		qsort(sysnums, count, sizeof(FilteredSysnum), compare_sysnum);
+	word_t syscall;
+	size_t i, j;
+
+	for (i = 0; sysnums[i].value != PR_void; i++) {
+		syscall = detranslate_sysnum(abi, sysnums[i].value);
+		if (syscall == SYSCALL_AVOIDER)
+			continue;
+		if (syscall > UINT32_MAX)
+			return -ERANGE;
+
+		for (j = 0; j < *count; j++) {
+			if (entries[j].number == (uint32_t) syscall)
+				break;
+		}
+		if (j == *count) {
+			if (*count == capacity)
+				return -ERANGE;
+			entries[j].number = (uint32_t) syscall;
+			entries[j].flags = 0;
+			(*count)++;
+		}
+		entries[j].flags |= sysnums[i].flags;
+	}
+	return 0;
+}
+
+/** Fill a balanced tree whose forward JA branches land on child roots. */
+static void populate_bpf_tree(struct sock_filter *tree, const BpfSyscall *entries,
+			      size_t first, size_t end, size_t base, size_t fallback)
+{
+	size_t middle = first + (end - first) / 2;
+	size_t left_count = middle - first;
+	size_t right_count = end - middle - 1;
+	size_t left = left_count ? base + 5 : fallback;
+	size_t right = right_count ? base + 5 + left_count * 5 : fallback;
+	struct sock_filter node[5] = {
+		BPF_JUMP(BPF_JMP + BPF_JEQ + BPF_K, entries[middle].number, 0, 1),
+		BPF_STMT(BPF_RET + BPF_K, SECCOMP_RET_TRACE + entries[middle].flags),
+		BPF_JUMP(BPF_JMP + BPF_JGT + BPF_K, entries[middle].number, 0, 1),
+		BPF_STMT(BPF_JMP + BPF_JA + BPF_K, right - (base + 4)),
+		BPF_STMT(BPF_JMP + BPF_JA + BPF_K, left - (base + 5))
+	};
+
+	memcpy(&tree[base], node, sizeof(node));
+	if (left_count > 0)
+		populate_bpf_tree(tree, entries, first, middle, base + 5, fallback);
+	if (right_count > 0)
+		populate_bpf_tree(tree, entries, middle + 1, end,
+				  base + 5 + left_count * 5, fallback);
+}
+
+static int add_balanced_bpf_tree(struct sock_fprog *program,
+				 const BpfSyscall *entries, size_t count)
+{
+	struct sock_filter *tree;
+	size_t instruction_count;
+	int status;
+
+	if (count == 0)
+		return 0;
+	if (count > SIZE_MAX / 5)
+		return -ERANGE;
+	instruction_count = count * 5;
+	if (instruction_count > BPF_MAXINSNS)
+		return -ERANGE;
+
+	tree = talloc_array(program->filter, struct sock_filter, instruction_count);
+	if (tree == NULL)
+		return -ENOMEM;
+	populate_bpf_tree(tree, entries, 0, count, 0, instruction_count);
+	status = add_statements(program, instruction_count, tree);
+	TALLOC_FREE(tree);
+	return status;
 }
 
 /**
@@ -280,68 +315,68 @@ static int set_seccomp_filters(const FilteredSysnum *sysnums)
 	size_t nb_archs = sizeof(seccomp_archs) / sizeof(SeccompArch);
 
 	struct sock_fprog program = { .len = 0, .filter = NULL };
-	size_t nb_traced_syscalls;
-	size_t i, j, k;
+	size_t sysnums_count = 0;
+	size_t i, j;
 	int status;
 
 	status = new_program_filter(&program);
 	if (status < 0)
 		goto end;
 
-	/* D1: Create sorted copy of sysnums for binary search. */
-	{
-		size_t sysnums_count = 0;
-		FilteredSysnum *sorted_sysnums;
-		while (sysnums[sysnums_count].value != PR_void)
-			sysnums_count++;
-		sorted_sysnums = talloc_array(program.filter, FilteredSysnum, sysnums_count + 1);
-		if (sorted_sysnums == NULL) {
-			status = -ENOMEM;
-			goto end;
-		}
-		memcpy(sorted_sysnums, sysnums, (sysnums_count + 1) * sizeof(FilteredSysnum));
-		sort_filtered_sysnums(sorted_sysnums);
-		sysnums = sorted_sysnums;
-	}
+	while (sysnums[sysnums_count].value != PR_void)
+		sysnums_count++;
 
 	/* For each handled architectures */
 	for (i = 0; i < nb_archs; i++) {
-		word_t syscall;
+		BpfSyscall *entries;
+		size_t capacity, count = 0, section_length;
 
-		nb_traced_syscalls = 0;
-
-		/* Pre-compute the number of traced syscalls for this architecture.  */
-		for (j = 0; j < seccomp_archs[i].nb_abis; j++) {
-			for (k = 0; sysnums[k].value != PR_void; k++) {
-				syscall = detranslate_sysnum(seccomp_archs[i].abis[j], sysnums[k].value);
-				if (syscall != SYSCALL_AVOIDER)
-					nb_traced_syscalls++;
-			}
+		if (seccomp_archs[i].nb_abis != 0
+		    && sysnums_count > SIZE_MAX / seccomp_archs[i].nb_abis) {
+			status = -ERANGE;
+			goto end;
 		}
+		capacity = sysnums_count * seccomp_archs[i].nb_abis;
+		entries = talloc_array(program.filter, BpfSyscall, capacity == 0 ? 1 : capacity);
+		if (entries == NULL) {
+			status = -ENOMEM;
+			goto end;
+		}
+
+		for (j = 0; j < seccomp_archs[i].nb_abis; j++) {
+			status = append_abi_syscalls(sysnums, seccomp_archs[i].abis[j],
+						     entries, capacity, &count);
+			if (status < 0)
+				goto end;
+		}
+		if (count > 1)
+			qsort(entries, count, sizeof(*entries), compare_bpf_syscall);
+
+		if (count > (SIZE_MAX - 1) / 5) {
+			status = -ERANGE;
+			goto end;
+		}
+		section_length = count * 5 + 1; /* balanced tree + ALLOW */
 
 		/* Filter: if handled architecture */
-		status = start_arch_section(&program, seccomp_archs[i].value, nb_traced_syscalls);
+		status = start_arch_section(&program, seccomp_archs[i].value, section_length);
 		if (status < 0)
 			goto end;
 
-		for (j = 0; j < seccomp_archs[i].nb_abis; j++) {
-			for (k = 0; sysnums[k].value != PR_void; k++) {
-				/* Get the architecture specific syscall number.  */
-				syscall = detranslate_sysnum(seccomp_archs[i].abis[j], sysnums[k].value);
-				if (syscall == SYSCALL_AVOIDER)
-					continue;
-
-				/* Filter: trace if handled syscall */
-				status = add_trace_syscall(&program, syscall, sysnums[k].flags);
-				if (status < 0)
-					goto end;
-			}
-		}
+		status = add_balanced_bpf_tree(&program, entries, count);
+		if (status < 0)
+			goto end;
 
 		/* Filter: allow untraced syscalls for this architecture */
-		status = end_arch_section(&program, nb_traced_syscalls);
+		status = end_arch_section(&program, section_length);
 		if (status < 0)
 			goto end;
+		TALLOC_FREE(entries);
+	}
+
+	if (talloc_array_length(program.filter) > BPF_MAXINSNS) {
+		status = -ERANGE;
+		goto end;
 	}
 
 	status = finalize_program_filter(&program);
@@ -379,13 +414,14 @@ static FilteredSysnum proot_sysnums[] = {
 	{ PR_chmod,		0 },
 	{ PR_chown,		0 },
 	{ PR_chown32,		0 },
-	{ PR_chroot,		0 },
+	{ PR_chroot,		FILTER_SYSEXIT },
 	{ PR_clone,		0 },
 	{ PR_clone3,		0 },
-	{ PR_close,		0 },
 	{ PR_connect,		0 },
 	{ PR_creat,		0 },
 	{ PR_recvfrom,		0 },
+	{ PR_recvmmsg,		0 },
+	{ PR_recvmmsg_time64,	0 },
 	{ PR_recvmsg,		0 },
 	{ PR_sendmmsg,		0 },
 	{ PR_sendmsg,		0 },
@@ -443,9 +479,11 @@ static FilteredSysnum proot_sysnums[] = {
 	{ PR_open_tree_attr,	0 },
 	{ PR_openat,		0 },
 	{ PR_openat2,		0 },
+	{ PR_pipe,		FILTER_SYSEXIT },
+	{ PR_pipe2,		FILTER_SYSEXIT },
 	{ PR_pivot_root,	FILTER_SYSEXIT },
 	{ PR_prctl, 		0 },
-	{ PR_prlimit64,		FILTER_SYSEXIT },
+	{ PR_prlimit64,		0 },
 	{ PR_ptrace,		FILTER_SYSEXIT },
 	{ PR_readlink,		FILTER_SYSEXIT },
 	{ PR_readlinkat,	FILTER_SYSEXIT },
@@ -454,7 +492,7 @@ static FilteredSysnum proot_sysnums[] = {
 	{ PR_renameat,		FILTER_SYSEXIT },
 	{ PR_renameat2,		0 },  /* E1: link2symlink adds FILTER_SYSEXIT when active */
 	{ PR_rmdir,		0 },
-	{ PR_setrlimit,		FILTER_SYSEXIT },
+	{ PR_setrlimit,		0 },
 	{ PR_setxattr,		0 },
 	{ PR_socketcall,	FILTER_SYSEXIT },
 	{ PR_stat,		0 },
@@ -576,36 +614,53 @@ int enable_syscall_filtering(const Tracee *tracee)
 	return 0;
 }
 
+/* The flags the filter of enable_syscall_filtering() associates with
+ * each syscall, see remember_filtered_sysnums().  */
+static word_t filtered_flags[PR_NB_SYSNUM];
+
 /**
- * Return the flags the filter of enable_syscall_filtering() associates
- * with @sysnum for @tracee, ie. the data PTRACE_EVENT_SECCOMP stops of
- * that syscall report: the filter was built from the very same lists.
+ * Remember the flags the filter of enable_syscall_filtering() is
+ * going to associate with each syscall, as it is built from the lists
+ * of PRoot and of the extensions of @tracee.  This must be called by
+ * the tracer before it creates @tracee, the tracee that installs this
+ * filter for itself and all its future children: none of these
+ * children keep the lists of their extensions.
  */
-int filtered_sysnum_flags(const Tracee *tracee, Sysnum sysnum)
+static word_t filtered_flags[PR_NB_SYSNUM];
+
+/** Remember the filter flags once in the tracer before it forks the first tracee. */
+void remember_filtered_sysnums(const Tracee *tracee)
 {
 	Extension *extension;
-	int flags = 0;
 	size_t i;
 
+	memset(filtered_flags, 0, sizeof(filtered_flags));
 	for (i = 0; proot_sysnums[i].value != PR_void; i++) {
-		if (proot_sysnums[i].value == sysnum)
-			flags |= proot_sysnums[i].flags;
+		Sysnum sysnum = proot_sysnums[i].value;
+		if ((unsigned int) sysnum < PR_NB_SYSNUM)
+			filtered_flags[sysnum] |= proot_sysnums[i].flags;
 	}
 
 	if (tracee->extensions == NULL)
-		return flags;
+		return;
 
 	LIST_FOREACH(extension, tracee->extensions, link) {
 		if (extension->filtered_sysnums == NULL)
 			continue;
 
 		for (i = 0; extension->filtered_sysnums[i].value != PR_void; i++) {
-			if (extension->filtered_sysnums[i].value == sysnum)
-				flags |= extension->filtered_sysnums[i].flags;
+			Sysnum sysnum = extension->filtered_sysnums[i].value;
+			if ((unsigned int) sysnum < PR_NB_SYSNUM)
+				filtered_flags[sysnum] |= extension->filtered_sysnums[i].flags;
 		}
 	}
+}
 
-	return flags;
+int filtered_sysnum_flags(Sysnum sysnum)
+{
+	if ((unsigned int) sysnum >= PR_NB_SYSNUM)
+		return 0;
+	return filtered_flags[sysnum];
 }
 
 #else
@@ -619,7 +674,11 @@ int enable_syscall_filtering(const Tracee *tracee UNUSED)
 	return 0;
 }
 
-int filtered_sysnum_flags(const Tracee *tracee UNUSED, Sysnum sysnum UNUSED)
+void remember_filtered_sysnums(const Tracee *tracee UNUSED)
+{
+}
+
+int filtered_sysnum_flags(Sysnum sysnum UNUSED)
 {
 	return 0;
 }

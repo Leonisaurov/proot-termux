@@ -26,9 +26,9 @@
 #include <sys/types.h>
 
 /**
- * If @tracee_fd is a pipe read end in @tracee_pid's fd table, open a
- * shadow reference to it in proot's own process space.  Must be called
- * at sysenter of close(), before the fd is released.
+ * Open a shadow reference to the read end @read_fd of a pipe just
+ * created by @tracee_pid.  Must be called at the exit stage of pipe(2)
+ * or pipe2(2).
  *
  * The shadow keeps the pipe alive for child writers after the parent
  * closes its copy of the read end early (ptrace serialisation makes
@@ -36,7 +36,7 @@
  * The shadow is never read — data remains in the pipe buffer for any
  * legitimate reader (diff, cat, …).
  */
-void shadow_pipe_read_end(pid_t tracee_pid, int tracee_fd);
+void shadow_new_pipe(pid_t tracee_pid, int read_fd);
 
 /**
  * Close any shadow fds whose pipe has no more writers (poll POLLHUP).

@@ -7,11 +7,24 @@ proot build without that protocol support cannot run this API successfully.
 The dependency is one-way: proot remains usable without this directory and
 does not depend on these libraries, launchers, presets, or policies.
 
+The synchronous and asynchronous protocol clients use Python's standard
+library. Install the optional Textual interface with
+`python3 -m pip install '.[tui]'` from `control-api/python/` when you want the
+interactive harness.
+
 This directory contains three small consumers for `proot --control-fd`:
 
 * `python/control_api/` — synchronous and asynchronous Python package.
 * `rust/` — a `std`-only path dependency with no async runtime.
 * `bun/control_api.ts` — TypeScript using Bun/Node stream primitives.
+
+`control_api` contains the generic protocol clients and process plumbing. The
+optional `control_api.proot_tui` application is an interactive harness and
+owns its policy and presets; its Termux paths are opt-in with `--termux-paths`.
+Generic rootfs launches require an explicit `--rootfs` and explicit bindings.
+The Termux preset lives inside the harness package and is not imported by
+PRoot or the generic protocol API. `termux-isolated` is a separate launcher;
+it configures PRoot but does not own a PRCT control fd or answer requests.
 
 For the complete Python harness/API cookbook, see
 [`docs/python-api.md`](docs/python-api.md). It documents the synchronous and async

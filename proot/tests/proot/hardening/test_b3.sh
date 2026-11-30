@@ -8,12 +8,12 @@ export TMPDIR
 mkdir -p "$TMPDIR"
 test -d "$TMPDIR" && test -w "$TMPDIR" || exit 1
 
-ROOTFS="/data/data/com.termux/files/usr/var/lib/proot-distro/containers/alpine/rootfs"
+ROOTFS="${ALPINE_ROOTFS:-/data/data/com.termux/files/usr/var/lib/proot-distro/containers/alpine/rootfs}"
 if [ ! -d "$ROOTFS" ]; then
   echo "SKIP: guest rootfs not present at $ROOTFS (install it with proot-distro)"
   exit 0
 fi
-PROOT="/data/data/com.termux/files/usr/bin/proot"
+PROOT="${PROOT:-/data/data/com.termux/files/usr/bin/proot}"
 PROOT_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 RESULTS="${RESULTS:-$PROOT_ROOT/reports/pentest}"
 mkdir -p "$RESULTS"
@@ -21,6 +21,9 @@ RESULT_FILE="$RESULTS/b3.txt"
 rm -f "$RESULT_FILE"
 PASS=0; FAIL=0
 CLIENT_PIDS=()
+SPID=""
+GUEST_PID=""
+PID_FILE=$(mktemp "$TMPDIR/proot-b3-pid.XXXXXX")
 
 log() { echo "$@" | tee -a "$RESULT_FILE"; }
 
@@ -29,9 +32,14 @@ cleanup() {
   for pid in "${CLIENT_PIDS[@]:-}"; do
     kill "$pid" 2>/dev/null || true
   done
-  if [ -n "${SPID:-}" ]; then
-    kill "$SPID" 2>/dev/null || true
+  if [[ "${GUEST_PID:-}" =~ ^[0-9]+$ ]]; then
+    kill -9 "$GUEST_PID" 2>/dev/null || true
   fi
+  if [ -n "${SPID:-}" ]; then
+    kill -9 "$SPID" 2>/dev/null || true
+    wait "$SPID" 2>/dev/null || true
+  fi
+  rm -f "$PID_FILE"
 }
 trap cleanup EXIT INT TERM
 
@@ -49,10 +57,17 @@ log ""
 env -i PATH=/bin:/usr/bin PROOT_L2S_DIR="$TMPDIR" PROOT_RUNTIME_DIR="$TMPDIR" \
   $PROOT --kill-on-exit --link2symlink -L --change-id=0:0 \
   --rootfs="$ROOTFS" --cwd=/root --bind=/dev --bind=/sys \
+  --bind="$PID_FILE:/tmp/proot-b3-pid" \
   --proxy TESTNET \
-  --supervise /bin/sh -c "echo SUP_STARTED; sleep 600" &
+  --supervise /bin/sh -c "echo SUP_STARTED; echo \$\$ > /tmp/proot-b3-pid; exec sleep 600" &
 SPID=$!
 sleep 2
+GUEST_PID=$(cat "$PID_FILE" 2>/dev/null || true)
+if ! [[ "$GUEST_PID" =~ ^[0-9]+$ ]]; then
+  log "FAIL: could not read guest supervisor PID for cleanup"
+  FAIL=$((FAIL+1))
+  exit 2
+fi
 
 if ! kill -0 $SPID 2>/dev/null; then
   log "FAIL: supervisor died"; exit 2
@@ -107,7 +122,9 @@ if kill -0 $SPID 2>/dev/null; then
   FD_COUNT=$(ls /proc/$SPID/fd 2>/dev/null | wc -l)
   log "INFO: supervisor FDs after $BOUND binds: $FD_COUNT"
   
-  kill "$SPID" 2>/dev/null
+  kill -9 "$SPID" 2>/dev/null || true
+  wait "$SPID" 2>/dev/null || true
+  SPID=""
 else
   log "PASS: supervisor exited cleanly after clients"
   PASS=$((PASS+1))

@@ -25,6 +25,7 @@
 #include <netinet/in.h> /* struct sockaddr_in, htons(3), ntohs(3),
                          * IN6_IS_ADDR_LOOPBACK, IN6_IS_ADDR_UNSPECIFIED */
 #include <stdio.h>      /* snprintf(3), */
+#include <fcntl.h>      /* fcntl(2), pipe2(2), FD_CLOEXEC, O_CLOEXEC, */
 #include <sys/stat.h>   /* mkdir(2) */
 #include <signal.h>     /* kill(2) */
 #include <sys/wait.h>   /* waitpid(2) */
@@ -111,13 +112,42 @@ static FilteredSysnum syss[] = {
  * Helper process management
  * =========================================================================== */
 
+static int vnp_make_cloexec_pipe(int pipefd[2])
+{
+	int i;
+
+	if (pipe2(pipefd, O_CLOEXEC) == 0)
+		return 0;
+	if (errno != ENOSYS && errno != EINVAL)
+		return -1;
+
+	if (pipe(pipefd) < 0)
+		return -1;
+
+	for (i = 0; i < 2; i++) {
+		int flags = fcntl(pipefd[i], F_GETFD);
+		if (flags < 0 || fcntl(pipefd[i], F_SETFD, flags | FD_CLOEXEC) < 0) {
+			int saved_errno = errno;
+			close(pipefd[0]);
+			close(pipefd[1]);
+			pipefd[0] = -1;
+			pipefd[1] = -1;
+			errno = saved_errno;
+			return -1;
+		}
+	}
+
+	return 0;
+}
+
 static int vnp_start_helper(VnpConfig *config, const char *proxy_name)
 {
 	int pipe_main2helper[2] = { -1, -1 };
 	int pipe_helper2main[2] = { -1, -1 };
 	pid_t pid;
 
-	if (pipe(pipe_main2helper) < 0 || pipe(pipe_helper2main) < 0) {
+	if (vnp_make_cloexec_pipe(pipe_main2helper) < 0
+	    || vnp_make_cloexec_pipe(pipe_helper2main) < 0) {
 		close(pipe_main2helper[0]);
 		close(pipe_main2helper[1]);
 		close(pipe_helper2main[0]);

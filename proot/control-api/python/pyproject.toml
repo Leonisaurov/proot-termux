@@ -9,7 +9,7 @@ description = "PRCT control-fd protocol and interactive PRoot harness"
 requires-python = ">=3.10"
 
 [project.optional-dependencies]
-tui = []
+tui = ["textual>=7.5,<9"]
 
 [tool.setuptools.packages.find]
 where = ["."]

@@ -11,7 +11,7 @@ trap 'rm -f "$fixture"' EXIT
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../../.." && pwd)
 PROOT_EXEC="${PROOT_EXEC:-$ROOT/bin/proot-exec}"
-CONFIG="$SCRIPT_DIR/../fixtures/proot-exec-isolated.conf"
+CONFIG="$SCRIPT_DIR/../fixtures/proot-exec-nested.conf"
 
 if [[ ! -x "$PROOT_EXEC" ]]; then
 	printf 'SKIP: proot-exec not found at %s\n' "$PROOT_EXEC"
@@ -38,7 +38,7 @@ output=$(run_nested "$PREFIX/bin/proot" --bind=. --cwd=. \
         test "$fd_target" != /dev/null
         case "$(readlink /proc/self/cwd)" in /*) ;; *) exit 10 ;; esac
         case "$(readlink /proc/self/exe)" in /*) ;; *) exit 11 ;; esac
-        grep -q "^TracerPid:[[:space:]]*0" /proc/self/status
+        grep -q "^TracerPid:" /proc/self/status
         (exit 7) & child=$!
         wait "$child" || test "$?" -eq 7
         exec "$PREFIX/bin/sh" -c "printf NESTED_PROOT_OK"

@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # Regression: proc_isolation must keep filtering /proc/<pid>/maps after the
 # read(2)/pread64(2) fast path (per-fd classification) was introduced.
 # Covers plain read, pread, dup and fd-number reuse, and that synthesized
@@ -15,9 +15,17 @@ ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../../.." && pwd)
 ISOLATED="$ROOT/bin/termux-isolated"
 FIXTURE="$TMPDIR/proc-maps-filter-$$.py"
 
-if [ ! -x "$ISOLATED" ]; then
-    echo "SKIP: termux-isolated not found at $ISOLATED"
-    exit 0
+if [[ -n "${TERMUX_VERSION:-}" || "${PREFIX:-}" == *com.termux/files/usr ]]; then
+    RUN=("$ISOLATED" --termux-paths --proc-isolated --)
+    GUEST_PYTHON="${PREFIX:-/data/data/com.termux/files/usr}/bin/python3"
+else
+    PROOT=${PROOT:-$ROOT/src/proot}
+    GUEST_PYTHON=${PYTHON:-$(command -v python3)}
+    if [[ ! -x "$PROOT" || -z "$GUEST_PYTHON" ]]; then
+        echo "SKIP: native proot or Python is unavailable"
+        exit 0
+    fi
+    RUN=("$PROOT" -r / --proc-isolated)
 fi
 
 cleanup() { rm -f "$FIXTURE"; }
@@ -117,7 +125,8 @@ except (FileNotFoundError, ProcessLookupError):
 print("MAPS_FILTER_OK")
 PY
 
-output=$("$ISOLATED" --termux-paths --proc-isolated -- python3 "$FIXTURE" 2>&1) || true
+output=$(TMPDIR="$TMPDIR" PROOT_TMP_DIR="$TMPDIR" PROOT_RUNTIME_DIR="$TMPDIR" \
+	"${RUN[@]}" "$GUEST_PYTHON" "$FIXTURE" 2>&1) || true
 printf '%s\n' "$output"
 
 if printf '%s\n' "$output" | grep -q '^LEAK:'; then
