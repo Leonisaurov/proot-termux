@@ -27,7 +27,7 @@ readonly TEMPLATE_CHROOT="$PROJECT_DIR/ci/termux/packages/proot/termux-chroot"
 
 readonly PKG_NAME="proot"
 readonly PKG_VERSION="5.1.107.99"
-readonly PKG_REVISION=121
+readonly PKG_REVISION=122
 HOST_ARCH=$(uname -m)
 case "$HOST_ARCH" in
     aarch64|arm64) HOST_ARCH="aarch64" ;;

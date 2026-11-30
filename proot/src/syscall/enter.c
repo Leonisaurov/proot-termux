@@ -2370,6 +2370,7 @@ int translate_syscall_enter(Tracee *tracee)
 
 	word_t syscall_number;
 	bool special = false;
+	bool socket_name_sysexit = false;
 
 	unlinked_guest[0] = '\0';
 
@@ -2638,7 +2639,7 @@ int translate_syscall_enter(Tracee *tracee)
 		if (syscall_number == PR_accept4
 		    || syscall_number == PR_getsockname
 		    || syscall_number == PR_getpeername)
-			request_sysexit(tracee);
+			socket_name_sysexit = true;
 
 		status = 0;
 		break;
@@ -3802,6 +3803,12 @@ end:
 		poke_reg(tracee, SYSARG_RESULT, 0);
 		set_sysnum(tracee, PR_void);
 	}
+
+	/* Extensions can synthesize socket names at entry.  Ask for the exit
+	 * stop only if the syscall still reaches the kernel and needs translation. */
+	if (status >= 0 && socket_name_sysexit
+	    && !is_voided_syscall(tracee, CURRENT))
+		request_sysexit(tracee);
 
 	return status;
 }

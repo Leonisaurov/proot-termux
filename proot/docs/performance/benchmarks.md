@@ -390,6 +390,25 @@ respectivamente (0,527× en ambas). La mejora viene del caso sintético de mucha
 consultas sin buffer; hubo una muestra de calentamiento antes de los pares. Hay
 que medirla en Android antes de extrapolarla a Termux.
 
+### Nombres de sockets virtuales sin parada sobrante, REV122
+
+Con `--proxy`, `virtual_net` puede rellenar `getsockname` y `getpeername` por
+completo en la entrada y anular la llamada. PRoot ahora espera a que las
+extensiones procesen la syscall antes de decidir si necesita la parada de
+salida; si la extensión ya la anuló, continúa sin ese `wait4`. Las llamadas
+normales siguen pidiendo la salida para detraducción, y `accept4` mantiene la
+salida que `virtual_net` necesita para registrar el fd aceptado.
+
+La regresión ejecuta bind/connect/accept y consulta nombres virtuales con y sin
+seccomp:
+[`test_virtual_socket_name_fast_path.sh`](../../tests/proot/performance/test_virtual_socket_name_fast_path.sh).
+En Linux x86_64, kernel 6.18.57, GCC 14.2 y `-O3 -flto`, ocho pares alternados
+de 30.000 consultas con buffer a sockets virtuales midieron 419,221 ms de pared
+y 416,183 ms de CPU en REV121, frente a 304,269 ms y 302,825 ms en REV122
+(0,726× de pared; 0,728× de CPU). Se hizo una muestra de calentamiento por build.
+Es una mejora de la ruta `--proxy`; aún hay que medirla en Android para conocer
+el resultado en un dispositivo Termux.
+
 ## Reglas de ejecución
 
 Todos estos scripts resuelven temporales mediante `$TMPDIR`; en Termux debe
