@@ -179,6 +179,8 @@ static int remove_tracee(Tracee *tracee)
 	Tracee *relative;
 	Tracee *ptracer;
 	int event;
+	if (tracee->mem_fd >= 0)
+		close(tracee->mem_fd);
 
 	LIST_REMOVE(tracee, link);
 
@@ -288,6 +290,7 @@ Tracee *new_dummy_tracee(TALLOC_CTX *context)
 	tracee->heap = talloc_zero(tracee, Heap);
 	tracee->netlink_fds = new_netlink_fds(tracee);
 	tracee->auxv_fd = -1;
+	tracee->mem_fd = -1;
 	tracee->proc_synth_count = 0;
 	tracee->proc_synth_pending_kind = 0;
 	tracee->supervise = false;

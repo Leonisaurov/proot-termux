@@ -251,7 +251,7 @@ También se comparó `-O2 -flto` con `-O3 -flto`: en el `find` de 30 pares,
 `-O2` quedó esencialmente empatado (ratio CPU 1,001×; ganó 14/30 pares), y en
 las cargas cortas sus diferencias fueron de hasta 2,8% con signos mezclados.
 No hay una mejora estable que justifique cambiar el `-O3 -flto` genérico ni
-añadir flags dependientes del CPU. Esta auditoría no encontró otra modificación
+añadir flags dependientes del CPU. Ese barrido no encontró otra modificación
 de código que mejorara rendimiento de forma medible sin arriesgar portabilidad.
 
 ### Evaluación de cachés D6/D7, x86_64
@@ -294,6 +294,42 @@ cargas cortas, los ratios de CPU quedaron entre 0,986× y 1,004×; no aparece un
 regresión de más de 0,4%. El RSS mediano de `find` se mantuvo en 13.324 KiB.
 El cambio añade 16 bytes estáticos y reduce las copias de varios KiB por
 promoción a unas pocas palabras.
+
+### Fallback de memoria y coste de `ptrace`/`wait4`, REV119
+
+Cuando `process_vm_readv/writev` devuelve `ENOSYS`, PRoot ya no repite esa
+llamada fallida en cada copia. En su lugar abre una vez `/proc/<pid>/mem` por
+tracee y usa `pread/pwrite` para copiar bloques; invalida el descriptor tras
+un `execve` exitoso y al destruir el tracee. Si procfs deniega el acceso o una
+copia queda incompleta, se conserva el fallback original de `PTRACE_PEEKDATA`
+y `PTRACE_POKEDATA`. La ruta rápida de `process_vm_*` queda intacta cuando el
+kernel la permite.
+
+Se midió en Linux x86_64, kernel 6.18.57, GCC 14.2, `-O3 -flto`, CPU fijada y
+`process_vm_*` bloqueado por el entorno con `ENOSYS`. La referencia es REV118;
+se alternaron 100 pares para `find` y `true`, y 60 para `find` sin seccomp:
+
+| Carga | CPU referencia → cambio | Ratio CPU emparejado | Pared emparejada | Pares más rápidos |
+|---|---:|---:|---:|---:|
+| `find /usr/include` host, seccomp | 9,323 → 8,704 ms | 0,927× | 0,925× | 84/100 (`p=2,6×10⁻¹²`) |
+| `find /etc` en rootfs Alpine, seccomp | 4,381 → 3,997 ms | 0,909× | 0,926× | 84/100 (`p=2,6×10⁻¹²`) |
+| `/usr/bin/true`, seccomp | 3,402 → 3,409 ms | 0,986× | 0,982× | 60/100 (`p=0,057`) |
+| `find /usr/include`, sin seccomp | 19,859 → 19,838 ms | 0,990× | 0,987× | 35/60 (`p=0,245`) |
+
+En la muestra `find` con seccomp, `strace` contó 3.523 → 1.121 llamadas
+`ptrace`; las 2.402 lecturas/escrituras `PTRACE_PEEKDATA/POKEDATA` bajaron a
+cero. `wait4` se mantuvo en 382 llamadas. Sin seccomp, `ptrace` bajó de 12.629
+a 9.924 mientras `wait4` permaneció en 4.612. Los contadores de `strace` son
+solo cantidades, no mediciones de tiempo.
+
+El fallback mejora de forma clara las cargas con muchas copias y seccomp; las
+cargas cortas y el modo sin seccomp quedan estadísticamente empatados. El
+entorno de prueba no permite medir el caso normal de Android donde
+`process_vm_*` sí funciona, pero en ese caso no se abre el descriptor procfs y
+se conserva la ruta rápida existente. `wait4`/`waitpid` consume un estado por
+parada; Linux no ofrece una operación para recoger en lote estados de tracees.
+El recorte útil es evitar paradas innecesarias, que ya hace seccomp: en este
+`find` redujo `wait4` de 4.612 a 382 llamadas.
 
 ## Reglas de ejecución
 

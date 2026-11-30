@@ -32,6 +32,9 @@
 #include <stdint.h>     /* uint*_t, */
 #include <sys/uio.h>    /* process_vm_*, struct iovec, */
 #include <unistd.h>     /* sysconf(3), */
+#include <fcntl.h>      /* open(2), O_CLOEXEC, */
+#include <stdio.h>      /* snprintf(3), */
+#include <limits.h>     /* SSIZE_MAX, */
 #include <sys/mman.h>   /* mmap(2), munmap(2), MAP_*, */
 
 #include "tracee/mem.h"
@@ -40,6 +43,98 @@
 #include "arch.h"            /* word_t, NO_MISALIGNED_ACCESS */
 #include "build.h"           /* HAVE_PROCESS_VM,  */
 #include "cli/note.h"
+
+#if defined(HAVE_PROCESS_VM)
+/* ENOSYS is permanent for this tracer process (or its inherited seccomp
+ * policy). Stop paying for a failed fast-path syscall on every copy. */
+static int process_vm_readv_supported = 1;
+static int process_vm_writev_supported = 1;
+#endif
+
+static int get_tracee_mem_fd(const Tracee *tracee)
+{
+	Tracee *mutable_tracee = (Tracee *)tracee;
+	char path[64];
+	int fd;
+
+	if (tracee->mem_fd != -1)
+		return tracee->mem_fd;
+
+	snprintf(path, sizeof(path), "/proc/%ld/mem", (long)tracee->pid);
+	do {
+		fd = open(path, O_RDWR | O_CLOEXEC);
+	} while (fd < 0 && errno == EINTR);
+	if (fd >= 0)
+		mutable_tracee->mem_fd = fd;
+	/* Permission and missing-procfs failures won't improve before exec. */
+	else if (errno == EACCES || errno == EPERM || errno == ENOENT || errno == ENOSYS)
+		mutable_tracee->mem_fd = -2;
+	return fd;
+}
+
+static ssize_t read_tracee_mem(const Tracee *tracee, void *buffer,
+			       size_t size, word_t address)
+{
+	int fd = get_tracee_mem_fd(tracee);
+	ssize_t status;
+
+	if (fd < 0)
+		return -1;
+	do {
+		status = pread(fd, buffer, size, (off_t)address);
+	} while (status < 0 && errno == EINTR);
+	return status;
+}
+
+static ssize_t write_tracee_mem(const Tracee *tracee, const void *buffer,
+				size_t size, word_t address)
+{
+	int fd = get_tracee_mem_fd(tracee);
+	ssize_t status;
+
+	if (fd < 0)
+		return -1;
+	do {
+		status = pwrite(fd, buffer, size, (off_t)address);
+	} while (status < 0 && errno == EINTR);
+	return status;
+}
+
+static int read_tracee_string(const Tracee *tracee, char *buffer,
+			      word_t address, size_t max_size)
+{
+	const size_t chunk_limit = 1024;
+	char chunk_buffer[1024];
+	long page_size = sysconf(_SC_PAGE_SIZE);
+	size_t chunk_size = (page_size > 0 && page_size < (long)chunk_limit)
+		? (size_t)page_size : chunk_limit;
+	size_t offset = 0;
+
+	if (max_size > INT_MAX)
+		return -1;
+
+	while (offset < max_size) {
+		word_t current = address + offset;
+		size_t within_chunk = (size_t)(current & (chunk_size - 1));
+		size_t available = chunk_size - within_chunk;
+		size_t remaining = max_size - offset;
+		size_t size = available < remaining ? available : remaining;
+		ssize_t status;
+		size_t string_size;
+
+		if (size == 0 || size > sizeof(chunk_buffer))
+			return -1;
+		status = read_tracee_mem(tracee, chunk_buffer, size, current);
+		if (status != (ssize_t)size)
+			return -1;
+		string_size = strnlen(chunk_buffer, size);
+		memcpy(buffer + offset, chunk_buffer, size);
+		if (string_size < size)
+			return (int)(offset + string_size + 1);
+		offset += size;
+	}
+	return -1;
+}
 
 #ifdef HAS_POKEDATA_WORKAROUND
 
@@ -196,6 +291,14 @@ static int ptrace_pokedata_or_via_stub(Tracee *tracee, word_t addr, word_t word)
 	return status;
 }
 
+void mem_invalidate_after_execve(Tracee *tracee)
+{
+	if (tracee->mem_fd >= 0) {
+		close(tracee->mem_fd);
+	}
+	tracee->mem_fd = -1;
+}
+
 void mem_prepare_after_execve(Tracee *tracee)
 {
 #if HAS_POKEDATA_WORKAROUND
@@ -236,18 +339,25 @@ int write_data(Tracee *tracee, word_t dest_tracee, const void *src_tracer, word_
 	struct iovec local;
 	struct iovec remote;
 
-	local.iov_base = src;
-	local.iov_len  = size;
+	if (process_vm_writev_supported) {
+		local.iov_base = src;
+		local.iov_len  = size;
 
-	remote.iov_base = dest;
-	remote.iov_len  = size;
+		remote.iov_base = dest;
+		remote.iov_len  = size;
 
-	status = process_vm_writev(tracee->pid, &local, 1, &remote, 1, 0);
-	if ((size_t) status == size)
-		return 0;
+		status = process_vm_writev(tracee->pid, &local, 1, &remote, 1, 0);
+		if ((size_t) status == size)
+			return 0;
+		if (status < 0 && errno == ENOSYS)
+			process_vm_writev_supported = 0;
+	}
 	/* Fallback to ptrace if something went wrong.  */
 
 #endif /* HAVE_PROCESS_VM */
+	if (size <= (word_t)SSIZE_MAX
+	    && write_tracee_mem(tracee, src, (size_t)size, dest_tracee) == (ssize_t)size)
+		return 0;
 
 	nb_trailing_bytes = size % sizeof(word_t);
 	nb_full_words     = (size - nb_trailing_bytes) / sizeof(word_t);
@@ -315,9 +425,13 @@ int writev_data(Tracee *tracee, word_t dest_tracee, const struct iovec *src_trac
 	remote.iov_base = (word_t *)dest_tracee;
 	remote.iov_len  = size;
 
-	status = process_vm_writev(tracee->pid, src_tracer, src_tracer_count, &remote, 1, 0);
-	if ((size_t) status == size)
-		return 0;
+	if (process_vm_writev_supported) {
+		status = process_vm_writev(tracee->pid, src_tracer, src_tracer_count, &remote, 1, 0);
+		if ((size_t) status == size)
+			return 0;
+		if (status < 0 && errno == ENOSYS)
+			process_vm_writev_supported = 0;
+	}
 	/* Fallback to iterative-write if something went wrong.  */
 
 #endif /* HAVE_PROCESS_VM */
@@ -356,18 +470,25 @@ int read_data(const Tracee *tracee, void *dest_tracer, word_t src_tracee, word_t
 	struct iovec local;
 	struct iovec remote;
 
-	local.iov_base = dest;
-	local.iov_len  = size;
+	if (process_vm_readv_supported) {
+		local.iov_base = dest;
+		local.iov_len  = size;
 
-	remote.iov_base = src;
-	remote.iov_len  = size;
+		remote.iov_base = src;
+		remote.iov_len  = size;
 
-	status = process_vm_readv(tracee->pid, &local, 1, &remote, 1, 0);
-	if ((size_t) status == size)
-		return 0;
+		status = process_vm_readv(tracee->pid, &local, 1, &remote, 1, 0);
+		if ((size_t) status == size)
+			return 0;
+		if (status < 0 && errno == ENOSYS)
+			process_vm_readv_supported = 0;
+	}
 	/* Fallback to ptrace if something went wrong.  */
 
 #endif /* HAVE_PROCESS_VM */
+	if (size <= (word_t)SSIZE_MAX
+	    && read_tracee_mem(tracee, dest, (size_t)size, src_tracee) == (ssize_t)size)
+		return 0;
 
 	nb_trailing_bytes = size % sizeof(word_t);
 	nb_full_words     = (size - nb_trailing_bytes) / sizeof(word_t);
@@ -480,8 +601,15 @@ int read_string(const Tracee *tracee, char *dest_tracer, word_t src_tracee, word
 		remote.iov_base = (uint8_t *)src + offset;
 		remote.iov_len  = size;
 
-		status = process_vm_readv(tracee->pid, &local, 1, &remote, 1, 0);
-		if ((size_t) status != size)
+		if (process_vm_readv_supported) {
+			status = process_vm_readv(tracee->pid, &local, 1, &remote, 1, 0);
+			if ((size_t) status != size) {
+				if (status < 0 && errno == ENOSYS)
+					process_vm_readv_supported = 0;
+				goto fallback;
+			}
+		}
+		else
 			goto fallback;
 
 		status = strnlen(local.iov_base, size);
@@ -498,6 +626,12 @@ int read_string(const Tracee *tracee, char *dest_tracer, word_t src_tracee, word
 	/* Fallback to ptrace if something went wrong.  */
 fallback:
 #endif /* HAVE_PROCESS_VM */
+	if (max_size <= (word_t)INT_MAX) {
+		int string_size = read_tracee_string(tracee, dest_tracer,
+						     src_tracee, (size_t)max_size);
+		if (string_size > 0)
+			return string_size;
+	}
 
 	nb_trailing_bytes = max_size % sizeof(word_t);
 	nb_full_words     = (max_size - nb_trailing_bytes) / sizeof(word_t);
@@ -560,11 +694,20 @@ word_t peek_word(const Tracee *tracee, word_t address)
 	remote.iov_len  = sizeof_word(tracee);
 
 	errno = 0;
-	status = process_vm_readv(tracee->pid, &local, 1, &remote, 1, 0);
-	if (status > 0)
-		return result;
+	if (process_vm_readv_supported) {
+		status = process_vm_readv(tracee->pid, &local, 1, &remote, 1, 0);
+		if (status > 0)
+			return result;
+		if (status < 0 && errno == ENOSYS)
+			process_vm_readv_supported = 0;
+	}
 	/* Fallback to ptrace if something went wrong.  */
 #endif
+	if (read_tracee_mem(tracee, &result, sizeof_word(tracee), address)
+	    == (ssize_t)sizeof_word(tracee)) {
+		errno = 0;
+		return result;
+	}
 	errno = 0;
 	result = (word_t) ptrace(PTRACE_PEEKDATA, tracee->pid, address, NULL);
 
@@ -605,11 +748,20 @@ void poke_word(const Tracee *tracee, word_t address, word_t value)
 	remote.iov_len  = sizeof_word(tracee);
 
 	errno = 0;
-	status = process_vm_writev(tracee->pid, &local, 1, &remote, 1, 0);
-	if (status > 0)
-		return;
+	if (process_vm_writev_supported) {
+		status = process_vm_writev(tracee->pid, &local, 1, &remote, 1, 0);
+		if (status > 0)
+			return;
+		if (status < 0 && errno == ENOSYS)
+			process_vm_writev_supported = 0;
+	}
 	/* Fallback to ptrace if something went wrong.  */
 #endif
+	if (write_tracee_mem(tracee, &value, sizeof_word(tracee), address)
+	    == (ssize_t)sizeof_word(tracee)) {
+		errno = 0;
+		return;
+	}
 	/* Don't overwrite the 32 MSB when running a 32-bit process on
 	 * a 64-bit kernel. */
 	if (is_32on64_mode(tracee)) {

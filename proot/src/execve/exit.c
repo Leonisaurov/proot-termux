@@ -504,6 +504,8 @@ void translate_execve_exit(Tracee *tracee)
 #endif
 
 	if (tracee->skip_proot_loader) {
+		if ((int)peek_reg(tracee, CURRENT, SYSARG_RESULT) >= 0)
+			mem_invalidate_after_execve(tracee);
 		tracee->restore_original_regs = false;
 		tracee->seen_execve = true;
 		return;
@@ -569,6 +571,7 @@ void translate_execve_exit(Tracee *tracee)
 	syscall_result = peek_reg(tracee, CURRENT, SYSARG_RESULT);
 	if ((int) syscall_result < 0)
 		return;
+	mem_invalidate_after_execve(tracee);
 
 	/* execve unshares the descriptor table and closes descriptors marked
 	 * close-on-exec; keep PRoot's descriptor metadata in step. */
