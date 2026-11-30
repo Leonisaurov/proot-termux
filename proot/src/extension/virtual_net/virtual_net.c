@@ -99,11 +99,11 @@ static FilteredSysnum syss[] = {
 	{ PR_socket,      0 },
 	{ PR_bind,        0 },
 	{ PR_accept,      0 },
-	{ PR_accept4,     0 },
+	{ PR_accept4,     FILTER_SYSEXIT }, /* Exit tracks the accepted virtual fd. */
 	{ PR_connect,     0 },
 	{ PR_close,       0 },
-	{ PR_getsockname, FILTER_SYSEXIT },
-	{ PR_getpeername, FILTER_SYSEXIT },
+	{ PR_getsockname, 0 },
+	{ PR_getpeername, 0 },
 	{ PR_setsockopt,  0 },
 	FILTERED_SYSNUM_END,
 };

@@ -368,6 +368,28 @@ de salida por `getcwd`. Es una mejora de cargas intensivas en `getcwd`, no una
 aceleración general de aplicaciones. Esta medida debe repetirse en Termux
 Android antes de extrapolarla al rendimiento de un dispositivo móvil.
 
+### Parada de salida condicional para nombres de socket, REV121
+
+`getsockname` y `getpeername` aún necesitan la parada de salida si entregan un
+buffer `sockaddr`, porque una ruta de socket Unix host puede necesitar
+detraducción. Si `addr` es nulo, el kernel sigue validando y actualizando
+`addrlen`, pero no hay bytes de ruta que PRoot deba traducir; la llamada ahora
+continúa sin esa parada. `accept4` usa la misma regla para la salida `sockaddr`.
+`accept` conserva su parada estática para el fallback Android de `ENOSYS`, y la
+extensión `virtual_net` conserva la salida de `accept4` para registrar el fd
+aceptado.
+
+La regresión cubre `addr == NULL` con `addrlen` válido o nulo, los caminos con
+buffer y `accept4`, con seccomp y sin él:
+[`test_socket_name_fast_path.sh`](../../tests/proot/performance/test_socket_name_fast_path.sh).
+En Linux x86_64, kernel 6.18.57, GCC 14.2 y `-O3 -flto`, ocho pares alternados
+de 30.000 llamadas a cada uno de `getsockname(NULL, &len)` y
+`getpeername(NULL, &len)`. Las medianas de pared fueron 356,655 ms (REV120) y
+188,046 ms (REV121); las medianas de CPU, 356,304 ms y 187,761 ms
+respectivamente (0,527× en ambas). La mejora viene del caso sintético de muchas
+consultas sin buffer; hubo una muestra de calentamiento antes de los pares. Hay
+que medirla en Android antes de extrapolarla a Termux.
+
 ## Reglas de ejecución
 
 Todos estos scripts resuelven temporales mediante `$TMPDIR`; en Termux debe

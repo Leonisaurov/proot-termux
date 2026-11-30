@@ -2613,6 +2613,14 @@ int translate_syscall_enter(Tracee *tracee)
 			break;
 		}
 
+		/* Without a sockaddr buffer there are no path bytes for PRoot to
+		 * translate.  Let the kernel update addrlen and validate it.  */
+		if ((syscall_number == PR_getsockname || syscall_number == PR_getpeername)
+		    && peek_reg(tracee, CURRENT, SYSARG_2) == 0) {
+			status = 0;
+			break;
+		}
+
 		/* Remember: PEEK_WORD puts -errno in status and breaks if an
 		 * error occured.  */
 		size = (int) PEEK_WORD(peek_reg(tracee, ORIGINAL, SYSARG_3), special ? -EINVAL : 0);
@@ -2623,6 +2631,14 @@ int translate_syscall_enter(Tracee *tracee)
 		 * anything, that's why it is copied in the 6th argument
 		 * (unused) before the kernel updates it.  */
 		poke_reg(tracee, SYSARG_6, size);
+		/* The seccomp fast path can resume directly when no address
+		 * will be returned.  Keep the exit stop only for output that
+		 * may contain a host Unix-socket path.  accept() stays covered
+		 * by its static flag for the Android ENOSYS fallback.  */
+		if (syscall_number == PR_accept4
+		    || syscall_number == PR_getsockname
+		    || syscall_number == PR_getpeername)
+			request_sysexit(tracee);
 
 		status = 0;
 		break;

@@ -405,7 +405,7 @@ end:
 /* List of sysnums handled by PRoot.  */
 static FilteredSysnum proot_sysnums[] = {
 	{ PR_accept,		FILTER_SYSEXIT },
-	{ PR_accept4,		FILTER_SYSEXIT },
+	{ PR_accept4,		0 }, /* Entry requests exit only when output needs translation. */
 	{ PR_access,		0 },
 	{ PR_acct,		0 },
 	{ PR_bind,		0 },
@@ -442,8 +442,8 @@ static FilteredSysnum proot_sysnums[] = {
 	{ PR_fstatat64,		0 },
 	{ PR_futimesat,		0 },
 	{ PR_getcwd,		0 }, /* Emulated at entry; no exit stop is needed. */
-	{ PR_getpeername,	FILTER_SYSEXIT },
-	{ PR_getsockname,	FILTER_SYSEXIT },
+	{ PR_getpeername,	0 }, /* No output buffer means no exit-stage work. */
+	{ PR_getsockname,	0 },
 	{ PR_getxattr,		0 },
 	{ PR_inotify_add_watch,	0 },
 #ifdef __ANDROID__
