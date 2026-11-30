@@ -273,6 +273,28 @@ necesitaría invalidación fiable ante escrituras externas al proceso guest. El
 reuso de `lstat` para las extensiones `fake_id0`/`link2symlink` continúa activo
 y conserva todas las notificaciones `HOST_PATH`.
 
+### Orden MRU por índices, REV118 (2026-11-30)
+
+La caché de bindings guardaba cuatro rutas de tamaño `PATH_MAX` y movía las
+entradas completas para promocionar un hit. Se cambió el orden MRU a un array
+de cuatro índices: cada promoción mueve solo esos índices y deja las rutas en
+sus slots. La clave, el orden MRU y la invalidación por generación no cambian.
+
+Contra REV117, con el mismo GCC 14.2, `-O3 -flto` y CPU fijada, se midieron 120
+pares de `find /usr/include -maxdepth 3 -type f` (más un par de calentamiento):
+
+| Métrica | REV117 | REV118 | Ratio |
+|---|---:|---:|---:|
+| CPU mediana | 8,002 ms | 7,875 ms | 0,984× |
+| Pared mediana | 8,186 ms | 8,074 ms | 0,986× |
+
+La mediana de ratios emparejados fue 0,979× en CPU; REV118 fue más rápido en
+87/120 pares (prueba de signos bilateral `p=8,7×10⁻⁷`). En la matriz de ocho
+cargas cortas, los ratios de CPU quedaron entre 0,986× y 1,004×; no aparece una
+regresión de más de 0,4%. El RSS mediano de `find` se mantuvo en 13.324 KiB.
+El cambio añade 16 bytes estáticos y reduce las copias de varios KiB por
+promoción a unas pocas palabras.
+
 ## Reglas de ejecución
 
 Todos estos scripts resuelven temporales mediante `$TMPDIR`; en Termux debe

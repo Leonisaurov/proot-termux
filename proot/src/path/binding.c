@@ -114,6 +114,8 @@ typedef struct {
 } BindingCacheEntry;
 
 static BindingCacheEntry binding_cache[BINDING_CACHE_SIZE];
+/* Keep MRU order as small indices, not by moving PATH_MAX-sized entries. */
+static unsigned int binding_cache_order[BINDING_CACHE_SIZE] = { 0, 1, 2, 3 };
 static unsigned long long binding_generation = 1;
 
 static void invalidate_binding_cache(void)
@@ -133,19 +135,19 @@ static bool find_cached_binding(const Tracee *tracee, Side side,
 		return false;
 
 	for (i = 0; i < BINDING_CACHE_SIZE; i++) {
-		BindingCacheEntry *entry = &binding_cache[i];
+		unsigned int slot = binding_cache_order[i];
+		BindingCacheEntry *entry = &binding_cache[slot];
 
 		if (entry->generation != binding_generation || entry->fs != tracee->fs ||
 		    entry->side != side || strcmp(entry->path, path) != 0)
 			continue;
 
 		if (i > 0) {
-			BindingCacheEntry hit = *entry;
-			memmove(&binding_cache[1], &binding_cache[0],
-				i * sizeof(binding_cache[0]));
-			binding_cache[0] = hit;
+			memmove(&binding_cache_order[1], &binding_cache_order[0],
+				i * sizeof(binding_cache_order[0]));
+			binding_cache_order[0] = slot;
 		}
-		*binding = binding_cache[0].binding;
+		*binding = entry->binding;
 		return true;
 	}
 	return false;
@@ -159,14 +161,16 @@ static void remember_binding(const Tracee *tracee, Side side,
 	if (tracee->fs == NULL || strlen(path) >= PATH_MAX)
 		return;
 
-	for (i = BINDING_CACHE_SIZE - 1; i > 0; i--)
-		binding_cache[i] = binding_cache[i - 1];
+	i = binding_cache_order[BINDING_CACHE_SIZE - 1];
+	memmove(&binding_cache_order[1], &binding_cache_order[0],
+		(BINDING_CACHE_SIZE - 1) * sizeof(binding_cache_order[0]));
+	binding_cache_order[0] = i;
 
-	binding_cache[0].fs = tracee->fs;
-	binding_cache[0].generation = binding_generation;
-	binding_cache[0].side = side;
-	strcpy(binding_cache[0].path, path);
-	binding_cache[0].binding = binding;
+	binding_cache[i].fs = tracee->fs;
+	binding_cache[i].generation = binding_generation;
+	binding_cache[i].side = side;
+	strcpy(binding_cache[i].path, path);
+	binding_cache[i].binding = binding;
 }
 
 static Binding *remember_no_binding(const Tracee *tracee, Side side,
