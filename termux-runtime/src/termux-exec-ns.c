@@ -1,0 +1,114 @@
+/* termux-exec-ns.c — single-process unprivileged namespace launcher for the
+ * Termux Runtime compatibility layer.
+ *
+ * Performs, in ONE process (avoiding cap loss across execve):
+ *   1. unshare(CLONE_NEWUSER | CLONE_NEWNS)
+ *   2. write uid_map/gid_map (guest app-uid 10001 <-> host real uid)
+ *   3. make-rprivate propagation, rbind host/proc/sys/dev, resolv.conf/hosts
+ *   4. chroot into the Termux rootfs (so PT_INTERP=/system/bin/linker64 exists)
+ *   5. setresuid/setresgid to the Termux app uid
+ *   6. execve the guest command
+ *
+ * On restricted hosts (e.g. sandboxes whose seccomp blocks uid_map writes)
+ * exits 126 with a machine-readable reason on stderr; the `termux` CLI then
+ * falls back to the util-linux `unshare --map-root-user` path.
+ *
+ * Usage: termux-exec-ns <rootfs> [--no-host-bind] -- <cmd> [args...]
+ */
+#define _GNU_SOURCE
+#include <sched.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+
+#define APP_UID 10001
+#define APP_GID 10001
+
+extern char **environ;
+
+static void die(const char *reason, const char *detail) {
+    fprintf(stderr, "termux-exec-ns: BLOCKED: %s (%s)\n", reason, detail ? detail : strerror(errno));
+    exit(126);
+}
+
+static void write_file(const char *path, const char *content) {
+    int fd = open(path, O_WRONLY);
+    if (fd < 0) die("map-write-failed", path);
+    ssize_t n = write(fd, content, strlen(content));
+    if (n < 0) { close(fd); die("map-write-failed", path); }
+    close(fd);
+}
+
+static void xmount(const char *src, const char *tgt, const char *fst, unsigned long flags, const void *data) {
+    if (mount(src, tgt, fst, flags, data) != 0) die("mount-failed", tgt);
+}
+
+static void rmkdir(const char *p) { mkdir(p, 0755); } /* best-effort */
+
+int main(int argc, char **argv) {
+    if (argc < 4) {
+        fprintf(stderr, "usage: termux-exec-ns <rootfs> [--no-host-bind] -- <cmd> [args...]\n");
+        return 2;
+    }
+    const char *rootfs = argv[1];
+    int i = 2, host_bind = 1;
+    while (i < argc && argv[i][0] == '-' && strcmp(argv[i], "--") != 0) {
+        if (strcmp(argv[i], "--no-host-bind") == 0) host_bind = 0;
+        i++;
+    }
+    if (i >= argc || strcmp(argv[i], "--") != 0) die("bad-args", "missing -- separator");
+    i++;
+    int cmdidx = i;
+    if (i >= argc) die("bad-args", "no command");
+
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0) die("unshare-failed", "user/mount namespaces unavailable");
+
+    char map[128];
+    /* single-line creator rule: guest APP_UID <-> host real uid (getuid) */
+    snprintf(map, sizeof map, "%d %ld 1\n", APP_UID, (long)getuid());
+    write_file("/proc/self/uid_map", map);
+    write_file("/proc/self/setgroups", "deny\n");
+    snprintf(map, sizeof map, "%d %ld 1\n", APP_GID, (long)getgid());
+    write_file("/proc/self/gid_map", map);
+
+    if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) die("mount-failed", "private propagation");
+
+    char path[4096];
+    if (host_bind) {
+        char cwd[3072];
+        if (!getcwd(cwd, sizeof cwd)) die("cwd", NULL);
+        snprintf(path, sizeof path, "%s/host", rootfs);
+        rmkdir(path);
+        xmount(cwd, path, NULL, MS_BIND | MS_REC, NULL);
+    }
+    snprintf(path, sizeof path, "%s/proc", rootfs); rmkdir(path);
+    xmount("/proc", path, NULL, MS_BIND | MS_REC, NULL);
+    snprintf(path, sizeof path, "%s/sys", rootfs); rmkdir(path);
+    xmount("/sys", path, NULL, MS_BIND | MS_REC, NULL);
+    snprintf(path, sizeof path, "%s/dev", rootfs); rmkdir(path);
+    xmount("/dev", path, NULL, MS_BIND | MS_REC, NULL);
+    snprintf(path, sizeof path, "%s/etc/resolv.conf", rootfs);
+    rmkdir("/etc"); /* no-op if present */
+    { int fd = open(path, O_WRONLY | O_CREAT, 0644); if (fd >= 0) close(fd); }
+    xmount("/etc/resolv.conf", path, NULL, MS_BIND, NULL);
+    snprintf(path, sizeof path, "%s/etc/hosts", rootfs);
+    { int fd = open(path, O_WRONLY | O_CREAT, 0644); if (fd >= 0) close(fd); }
+    mount("/etc/hosts", path, NULL, MS_BIND, NULL); /* non-fatal */
+
+    if (chroot(rootfs) != 0) die("chroot-failed", rootfs);
+    if (chdir("/") != 0) die("chdir-failed", NULL);
+
+    /* drop to the Termux app uid (package tools refuse root) */
+    if (setresgid(APP_GID, APP_GID, APP_GID) != 0) die("setresgid-failed", NULL);
+    if (setresuid(APP_UID, APP_UID, APP_UID) != 0) die("setresuid-failed", NULL);
+
+    execve(argv[cmdidx], &argv[cmdidx], environ);
+    die("execve-failed", argv[cmdidx]);
+    return 126;
+}
