@@ -1,0 +1,309 @@
+#!/usr/bin/env bash
+# termux — lightweight Termux compatibility layer for Linux (vertical slice).
+#
+# Modes:
+#   termux doctor                          host capability audit (machine-readable with --json)
+#   termux setup                           provision the runtime store (genuine Termux rootfs)
+#   termux shell  [opts]                   interactive shell in the runtime
+#   termux run    [opts] -- cmd [args...]   one-shot execution
+#   termux install <pkg|deb>               package operations (apt/dpkg inside the runtime)
+#
+# Backends: ns (unprivileged user+mount namespaces, native Bionic exec — default),
+#           proot (ptrace-based path translation via Leonisaurov/proot-termux build),
+#           native (direct kernel exec; requires /system/bin/linker64 on host, i.e. root).
+#
+# Philosophy: Wine/Proton-style compatibility layer. Native execution whenever
+# possible; no Docker, no VM, no mandatory daemon, no unnecessary interception.
+set -uo pipefail
+
+TERMUX_RUNTIME_VERSION="0.1.0"
+TERMUX_PREFIX="/data/data/com.termux/files/usr"
+TERMUX_HOME="/data/data/com.termux/files/home"
+TERMUX_LINKER="/system/bin/linker64"
+STORE="${TERMUX_RUNTIME_STORE:-$HOME/.termux-runtime}"
+ROOTFS="$STORE/rootfs"
+SHIM_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/src/libuidshim.so"
+NS_LAUNCHER_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/src/termux-exec-ns"
+
+C_BLUE='\033[1;34m'; C_RED='\033[1;31m'; C_GRN='\033[1;32m'; C_YLW='\033[1;33m'; C_OFF='\033[0m'
+say()  { printf '%b\n' "$*"; }
+ok()   { printf '%b\n' "${C_GRN}[ok]${C_OFF} $*"; }
+warn() { printf '%b\n' "${C_YLW}[warn]${C_OFF} $*"; }
+bad()  { printf '%b\n' "${C_RED}[!!]${C_OFF} $*"; }
+
+# ----------------------------------------------------------------------------
+# capability detection (honest: only report what was actually probed)
+# ----------------------------------------------------------------------------
+probe() {  # probe <name> <shell-expr> — returns 0/1, prints nothing
+  case "$2" in
+    userns)    unshare --user --map-root-user --mount -- true 2>/dev/null ;;
+    ptrace)    command -v "$STORE/runtime/bin/proot" >/dev/null 2>&1 && \
+               LD_LIBRARY_PATH="$STORE/runtime/lib" "$STORE/runtime/bin/proot" /bin/true >/dev/null 2>&1 ;;
+    prootbin)  [ -x "$STORE/runtime/bin/proot" ] ;;
+    rootfs)    [ -x "$ROOTFS$TERMUX_LINKER" ] && [ -d "$ROOTFS$TERMUX_PREFIX" ] ;;
+    linker)    [ -e "$TERMUX_LINKER" ] ;;
+    network)   curl -fsI --max-time 8 https://packages.termux.org -o /dev/null 2>/dev/null ;;
+    *) return 2 ;;
+  esac
+}
+
+cmd_doctor() {
+  local json="${1:-}"
+  local arch hostarch userns ptrace rootfs linker network backend blockers=()
+  hostarch="$(uname -m)"
+  userns=0; probe x userns && userns=1
+  rootfs=0; probe x rootfs && rootfs=1
+  ptrace=0; probe x ptrace && ptrace=1
+  linker=0; probe x linker && linker=1
+  network=0; probe x network && network=1
+
+  if [ "$rootfs" = 1 ] && [ "$userns" = 1 ]; then backend="ns"
+  elif [ "$rootfs" = 1 ] && [ "$ptrace" = 1 ]; then backend="proot"
+  elif [ "$rootfs" = 1 ]; then backend="none"; blockers+=("no execution mechanism: user namespaces unavailable and proot missing/unusable")
+  else backend="none"; blockers+=("runtime not provisioned: run 'termux setup'")
+  fi
+  [ "$userns" = 0 ] && blockers+=("unprivileged user namespaces disabled (kernel.unprivileged_userns_clone)")
+  [ "$linker" = 1 ] && warn "host has $TERMUX_LINKER — direct native exec may be possible (--backend native)"
+
+  if [ "$json" = "--json" ]; then
+    printf '{"version":"%s","host_arch":"%s","userns":%s,"ptrace":%s,"rootfs":%s,"native_linker":%s,"network":%s,"selected_backend":"%s","blockers":[' \
+      "$TERMUX_RUNTIME_VERSION" "$hostarch" "$userns" "$ptrace" "$rootfs" "$linker" "$network" "$backend"
+    local first=1 b
+    for b in "${blockers[@]:-}"; do [ -n "$b" ] && { [ $first = 1 ] || printf ','; printf '"%s"' "$b"; first=0; }; done
+    printf ']}\n'
+    return 0
+  fi
+  say "${C_BLUE}termux doctor${C_OFF} v$TERMUX_RUNTIME_VERSION"
+  say "  host arch:            $hostarch"
+  say "  unprivileged userns:  $( [ "$userns" = 1 ] && echo yes || echo NO)"
+  say "  ptrace+proot:         $( [ "$ptrace" = 1 ] && echo yes || echo no)"
+  say "  provisioned rootfs:   $( [ "$rootfs" = 1 ] && echo yes || echo NO)"
+  say "  host $TERMUX_LINKER: $( [ "$linker" = 1 ] && echo present || echo absent)"
+  say "  network (termux repo): $( [ "$network" = 1 ] && echo reachable || echo unreachable)"
+  say "  selected backend:     ${C_GRN}$backend${C_OFF}"
+  local b
+  for b in "${blockers[@]:-}"; do [ -n "$b" ] && bad "blocker: $b"; done
+  say ""
+  say "Backend notes:"
+  say "  ns    → native Bionic execution (kernel loads $TERMUX_LINKER inside the namespace)."
+  say "          One-time setup ~10 ms; steady-state overhead ≈ native."
+  say "  proot → ptrace path translation. Works without userns; per-syscall cost applies."
+  say "  native→ direct exec. Requires $TERMUX_LINKER on the host (root or provisioned)."
+}
+
+# ----------------------------------------------------------------------------
+# provisioning (Experiment F outcome: termux-docker OCI rootfs as the runtime store)
+# ----------------------------------------------------------------------------
+cmd_setup() {
+  local ref="${TERMUX_DOCKER_REF:-x86_64}" tmp layers i=0 digest
+  [ -x "$ROOTFS$TERMUX_LINKER" ] && { ok "runtime already provisioned at $ROOTFS"; return 0; }
+  say "Provisioning genuine Termux runtime from termux/termux-docker:$ref (no Docker required)"
+  mkdir -p "$STORE/tmp/layers" "$STORE/runtime/bin" "$STORE/runtime/lib" "$STORE/envs"
+  tmp="$STORE/tmp"
+  local token auth accept
+  token="$(curl -fsSL "https://auth.docker.io/token?service=registry.docker.io&scope=repository:termux/termux-docker:pull" | jq -r .token)" || { bad "registry auth failed"; return 1; }
+  auth="Authorization: Bearer $token"
+  accept="Accept: application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.oci.image.index.v1+json"
+  curl -fsSL -H "$auth" -H "$accept" "https://registry-1.docker.io/v2/termux/termux-docker/manifests/$ref" -o "$tmp/manifest.json" || { bad "manifest fetch failed"; return 1; }
+  if jq -e '.manifests' "$tmp/manifest.json" >/dev/null 2>&1; then
+    digest="$(jq -r '.manifests[] | select(.platform.architecture=="amd64" and .platform.os=="linux") | .digest' "$tmp/manifest.json" | head -1)"
+    curl -fsSL -H "$auth" -H "$accept" "https://registry-1.docker.io/v2/termux/termux-docker/manifests/$digest" -o "$tmp/manifest-amd64.json"
+  else cp "$tmp/manifest.json" "$tmp/manifest-amd64.json"; fi
+  jq -r '.layers[].digest' "$tmp/manifest-amd64.json" > "$tmp/layers.txt"
+  while read -r digest; do
+    i=$((i+1))
+    [ -f "$tmp/layers/layer-$i.done" ] && continue
+    say "  layer $i: $digest"
+    curl -fL --retry 3 -H "$auth" "https://registry-1.docker.io/v2/termux/termux-docker/blobs/$digest" -o "$tmp/layers/layer-$i.tar.gz" || { bad "blob fetch failed"; return 1; }
+    tar -xzf "$tmp/layers/layer-$i.tar.gz" -C "$tmp/layers"
+    touch "$tmp/layers/layer-$i.done"
+  done < "$tmp/layers.txt"
+  # assemble rootfs (union of layer dirs) into the store
+  mkdir -p "$ROOTFS"
+  local d
+  for d in "$tmp/layers"/*/; do
+    [ -d "$d" ] || continue
+    cp -al "$d"/* "$ROOTFS/" 2>/dev/null || cp -a "$d"/. "$ROOTFS/" 2>/dev/null || true
+  done
+  rm -rf "$tmp"
+  # provisioning-time adaptations (documented, idempotent):
+  mkdir -p "$ROOTFS$TERMUX_HOME" "$ROOTFS$TERMUX_PREFIX/tmp" "$ROOTFS/etc" "$ROOTFS/host" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev"
+  touch "$ROOTFS/etc/resolv.conf" "$ROOTFS/etc/hosts"
+  if [ ! -s "$ROOTFS/etc/passwd" ] && [ ! -f "$ROOTFS/.passwd_provisioned" ]; then
+    # Android-fidelity adapter: passwd entries for uid 0 and the Termux app uid 10001
+    cat > "$ROOTFS/system/etc/passwd" <<'PW'
+root:x:0:0:root:/data/data/com.termux/files/home:/data/data/com.termux/files/usr/bin/bash
+system:x:1000:1000:system:/data/data/com.termux/files/home:/data/data/com.termux/files/usr/bin/login
+u0_a501:x:10001:10001:Termux app:/data/data/com.termux/files/home:/data/data/com.termux/files/usr/bin/bash
+PW
+    touch "$ROOTFS/.passwd_provisioned"
+  fi
+  # bundle proot + helpers into the runtime if a build is available next to this CLI
+  local here; here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  [ -x "$here/src/libuidshim.so" ] && cp -f "$here/src/libuidshim.so" "$STORE/runtime/lib/"
+  [ -x "$here/src/termux-exec-ns" ] && cp -f "$here/src/termux-exec-ns" "$STORE/runtime/bin/"
+  [ -x "$here/src/proot" ] && cp -f "$here/src/proot" "$STORE/runtime/bin/"
+  # install the uid shim into the guest prefix for package operations
+  [ -f "$STORE/runtime/lib/libuidshim.so" ] && cp -f "$STORE/runtime/lib/libuidshim.so" "$ROOTFS$TERMUX_PREFIX/lib/" 2>/dev/null
+  ok "provisioned: $ROOTFS ($(du -sh "$ROOTFS" 2>/dev/null | cut -f1))"
+  ok "backend 'ns' should now be available — run: termux doctor"
+}
+
+# ----------------------------------------------------------------------------
+# namespace backend (native Bionic execution; proven experiment C design)
+# ----------------------------------------------------------------------------
+NS_EXTRA_UNSHARE_OPTS=""   # e.g. --net for network isolation
+HOST_BINDS=1               # 0 = filesystem isolation (no /host bind)
+
+ns_env_prep() {
+  # executed INSIDE the new mount namespace, as ns-root, before chroot
+  # self-contained constants: this body is re-declared inside a fresh shell
+  local TERMUX_PREFIX="/data/data/com.termux/files/usr"
+  local TERMUX_HOME="/data/data/com.termux/files/home"
+  local R="$ROOTFS"
+  mkdir -p "$R/host" "$R/proc" "$R/sys" "$R/dev" "$R/etc"
+  touch "$R/etc/resolv.conf" "$R/etc/hosts"
+  [ "$HOST_BINDS" = 1 ] && mount --rbind "$(pwd)" "$R/host"
+  mount --rbind /proc "$R/proc"
+  mount --rbind /sys  "$R/sys"
+  mount --rbind /dev  "$R/dev"
+  mount --bind /etc/resolv.conf "$R/etc/resolv.conf" 2>/dev/null || cp /etc/resolv.conf "$R/etc/resolv.conf"
+  mount --bind /etc/hosts "$R/etc/hosts" 2>/dev/null || true
+  env PATH="$TERMUX_PREFIX/bin" HOME="$TERMUX_HOME" TMPDIR="$TERMUX_PREFIX/tmp" \
+      PREFIX="$TERMUX_PREFIX" SHELL="$TERMUX_PREFIX/bin/bash" \
+      TERM="${TERM:-xterm-256color}" LANG="${LANG:-C.UTF-8}" \
+      /usr/sbin/chroot "$R" "$@"
+}
+
+run_ns() {
+  # shellcheck disable=SC2086
+  TERMUX_NS_PREP="$(declare -f ns_env_prep)" \
+  TERMUX_NS_ROOTFS="$ROOTFS" \
+  TERMUX_NS_HOST_BINDS="$HOST_BINDS" \
+  TERMUX_NS_ARGS="$(printf '%q ' "$@")" \
+  unshare --user --map-root-user --mount $NS_EXTRA_UNSHARE_OPTS -- bash -c '
+    set -u
+    mount --make-rprivate /
+    eval "$TERMUX_NS_PREP"
+    ROOTFS="$TERMUX_NS_ROOTFS"; HOST_BINDS="$TERMUX_NS_HOST_BINDS"
+    eval "ns_env_prep $TERMUX_NS_ARGS"
+  '
+}
+
+run_proot() {
+  local PROOT="$STORE/runtime/bin/proot"
+  [ -x "$PROOT" ] || { bad "proot not provisioned (needs a native build; see proot-termux)"; return 1; }
+  local binds=(-0 -R "$ROOTFS" -b /proc -b /dev -b /sys)
+  [ "$HOST_BINDS" = 1 ] && binds+=(-b "$(pwd):/host")
+  env -i LD_LIBRARY_PATH="$STORE/runtime/lib" \
+      PATH="$TERMUX_PREFIX/bin:/usr/bin:/bin" \
+      "$PROOT" "${binds[@]}" \
+      $TERMUX_PREFIX/bin/bash -c \
+      "export PATH=$TERMUX_PREFIX/bin HOME=$TERMUX_HOME TMPDIR=$TERMUX_PREFIX/tmp PREFIX=$TERMUX_PREFIX TERM=\${TERM:-xterm-256color}; exec $(printf '%q ' "$@")"
+}
+
+run_native() {
+  # Direct kernel exec of genuine Termux binaries. Only possible when the host
+  # can satisfy PT_INTERP=/system/bin/linker64 (root or pre-provisioned host).
+  if [ ! -e "$TERMUX_LINKER" ]; then
+    bad "backend 'native' BLOCKED: PT_INTERP $TERMUX_LINKER does not exist on the host"
+    bad "  rootless fix: use --backend ns (kernel loads the linker inside the namespace)"
+    bad "  root fix:     ln -s <rootfs>/system /system (and mount --rbind the prefix)"
+    return 126
+  fi
+  exec env LD_LIBRARY_PATH="$ROOTFS/system/lib64:$ROOTFS$TERMUX_PREFIX/lib" \
+      PATH="$TERMUX_PREFIX/bin" HOME="$TERMUX_HOME" "$@"
+}
+
+# ----------------------------------------------------------------------------
+# high-level commands
+# ----------------------------------------------------------------------------
+cmd_run() {
+  local backend="auto" arch="" profile="" isolated=""
+  local args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --backend) backend="$2"; shift 2;;
+      --arch) arch="$2"; shift 2;;
+      --profile) profile="$2"; shift 2;;
+      --isolated=*) isolated="${1#--isolated=}"; shift;;
+      --) shift; args=("$@"); break;;
+      *) args+=("$1"); shift;;
+    esac
+  done
+  [ ${#args[@]} -eq 0 ] && { bad "usage: termux run [opts] -- cmd [args...]"; return 2; }
+  [ -x "$ROOTFS$TERMUX_LINKER" ] || { bad "runtime not provisioned — run: termux setup"; return 1; }
+
+  if [ "$backend" = "auto" ]; then
+    if unshare --user --map-root-user --mount -- true 2>/dev/null; then backend="ns"
+    elif [ -x "$STORE/runtime/bin/proot" ]; then backend="proot"
+    else bad "no compatible backend (userns unavailable, proot missing) — see: termux doctor"; return 126; fi
+  fi
+  [ -n "$arch" ] && [ "$arch" != "$(uname -m)" ] && warn "cross-arch execution (--arch $arch) requires the QEMU backend (milestone 5, pending)"
+  case "$profile" in
+    android) warn "android fidelity profile: v1 validates and reports only; seccomp/fs restriction emulation is on the roadmap.";;
+    "") ;;
+    *) bad "unknown profile: $profile"; return 2;;
+  esac
+  case "$isolated" in
+    *fs*) HOST_BINDS=0;;
+    *net*) NS_EXTRA_UNSHARE_OPTS="--net"; warn "network isolation on: guest has no connectivity";;
+    ""|proc) : ;;
+    *) bad "unknown isolation capability: $isolated (supported: fs,net,proc)"; return 2;;
+  esac
+
+  case "$backend" in
+    ns)    run_ns "${args[@]}";;
+    proot) run_proot "${args[@]}";;
+    native) run_native "${args[@]}";;
+    *) bad "unknown backend: $backend"; return 2;;
+  esac
+}
+
+cmd_shell() {
+  local rest=()
+  [ "${1:-}" = "--isolated" ] && { HOST_BINDS=0; shift; }
+  cmd_run --backend auto -- "$TERMUX_PREFIX/bin/bash" -i
+}
+
+cmd_install() {
+  [ $# -eq 0 ] && { bad "usage: termux install <pkg...|file.deb>"; return 2; }
+  local ldp=""
+  [ -f "$ROOTFS$TERMUX_PREFIX/lib/libuidshim.so" ] && ldp="$TERMUX_PREFIX/lib/libuidshim.so"
+  case "${1:-}" in
+    *.deb) run_ns bash -c "dpkg -i $(printf '%q ' "$@")";;
+    *) run_ns env LD_PRELOAD="$ldp" DEBIAN_FRONTEND=noninteractive apt-get install -y "$@";;
+  esac
+}
+
+usage() {
+  cat <<'EOF'
+termux — lightweight Termux compatibility layer for Linux (v0.1.0)
+
+  termux doctor [--json]     capability audit + backend selection
+  termux setup               provision genuine Termux rootfs (from termux-docker OCI, no Docker)
+  termux shell               interactive shell in the runtime (lightweight by default)
+  termux run  [opts] -- CMD  run a command with genuine Termux semantics
+       --backend auto|ns|proot|native
+       --isolated=fs,net     granular isolation capabilities
+       --profile android     Android fidelity profile (v1: validate+report)
+       --arch aarch64        cross-arch (QEMU backend pending)
+  termux install PKG|DEB     package operations (genuine apt/dpkg)
+
+Examples:
+  termux run vim main.c
+  termux run clang main.c -o main
+  termux run --isolated=net -- ./tests
+  termux run --backend proot -- pkg upgrade
+EOF
+}
+
+case "${1:-}" in
+  doctor) shift; cmd_doctor "${1:-}";;
+  setup)  shift; cmd_setup "$@";;
+  shell)  shift; cmd_shell "$@";;
+  run)    shift; cmd_run "$@";;
+  install) shift; cmd_install "$@";;
+  ""|-h|--help) usage;;
+  *) bad "unknown command: $1"; usage; exit 2;;
+esac
