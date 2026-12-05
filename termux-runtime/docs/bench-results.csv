@@ -1,0 +1,8 @@
+B1-cold-startup-us,native-host,1080
+B1-cold-startup-us,namespace,9402
+B1-cold-startup-us,proot,10799
+B2-ns-setup-only-us,persistent-ns,22911
+B3-spawn-50x-us,native-host,20927
+B3-spawn-50x-us,namespace,13573
+B3-spawn-50x-us,proot,21278
+B5-apt-install-us,namespace,4113360

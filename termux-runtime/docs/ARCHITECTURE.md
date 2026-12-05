@@ -1,0 +1,79 @@
+# Termux Runtime — architecture decision record
+
+Status: v0.1 vertical slice, evidence-based decision after experiments A/C/D/F
+Date: 2026-12-05/06 session
+Base: Leonisaurov/proot-termux (proot core preserved untouched)
+
+## 1. Decision
+
+**Default execution backend: unprivileged user + mount namespaces ("ns backend"),
+with the existing PRoot as the fallback backend, and direct native exec as a
+root-only variant.**
+
+The ns backend lets the *host kernel itself* load genuine Android/Bionic ELFs:
+inside a private mount namespace the runtime rootfs provides
+`/system/bin/linker64` at the exact absolute path encoded in every Termux
+binary's `PT_INTERP`, so `execve` of a Termux binary requires **no ptrace, no
+syscall translation, no LD_PRELOAD, no binary rewriting**. Steady-state cost
+measured ≈ native (§Benchmarks).
+
+## 2. Evidence that produced this decision
+
+| Question | Experiment | Result |
+|---|---|---|
+| Can Bionic binaries be exec'd directly on a rootless host? | A | **No.** Two independent blockers: (1) kernel needs `PT_INTERP` `/system/bin/linker64` on the host filesystem; (2) modern Bionic linkers refuse the historical "linker runs a program" mode — they print their banner and exit 0 without executing the argument. Root-only variant: place `/system/bin/linker64` + prefix binds on the host. |
+| Can the kernel load Bionic ELFs natively without root? | C | **Yes.** `unshare --user --map-root-user --mount` + `chroot` into a provisioned rootfs + rbind of host `/proc`, `/sys`, `/dev`, workspace, `resolv.conf`. Genuine Termux bash 5.3, vim 9.2, python 3.14, git, clang 21 ran natively. Termux shebangs (`#!/data/data/com.termux/files/usr/bin/sh`) resolve natively. Zero per-syscall interception. |
+| What does the existing PRoot fork cost? | D + B4 | Builds natively on Linux x86_64 with local libtalloc (no root needed). Works without userns (ptrace only). Measured per-syscall cost: **stat 36.9 µs vs 1.98 µs namespace (18.7×)**, read 60.7 vs 8.1 µs (7.5×). This is the fundamental ptrace+translation tax, independent of the fork's excellent optimizations (REV116-122 already reduce stop count; see repo perf docs). |
+| Is a full Docker/OCI rootfs needed, or a minimal runtime? | F | `termux/termux-docker:x86_64` = 49 MB compressed layers / 139 MB rootfs containing BOTH the genuine Android runtime (`/system/bin/linker64`, `/system/lib64/bionic`) AND a complete Termux prefix. It is the correct provisioning source; pulled via the OCI registry API, Docker never required at runtime. |
+
+## 3. Runtime architecture
+
+```
+termux CLI (bash)                     user-facing commands: doctor/setup/shell/run/install
+  │
+  ├─ backend ns (default)   kernel-native Bionic exec
+  │    ├─ termux-exec-ns (C)  single-process fast path: unshare → uid_map(app-uid 10001)
+  │    │                      → mounts → chroot → setresuid → execve   (normal hosts)
+  │    └─ util-linux fallback unshare --map-root-user (+ uid shim for pkg tools)
+  │                            (hosts whose seccomp blocks uid_map writes, e.g. this CI sandbox)
+  ├─ backend proot           Leonisaurov/proot-termux build (ptrace translation; no userns needed)
+  ├─ backend native          direct exec; requires host /system/bin/linker64 (root variant)
+  └─ backend qemu            AArch64 Termux on x86_64 (milestone 5, pending)
+
+runtime store (~/.termux-runtime/)
+  rootfs/      genuine Termux rootfs (from termux/termux-docker OCI layers)
+  runtime/bin  termux-exec-ns, proot
+  runtime/lib  libtalloc, libuidshim.so (Bionic-compatible uid interposer)
+  envs/        hardlink-copied (CoW) per-environment overrides (isolated mode)
+```
+
+### Mandatory vs optional mechanisms (granular capabilities)
+
+| Mechanism | Required for compatibility? | Status |
+|---|---|---|
+| rootfs with `/system/bin/linker64` + bionic libs + Termux prefix | yes (all backends) | provisioned |
+| `/proc` rbind (bionic aborts without `/proc/self/exe`) | yes (ns backend) | verified — bionic `SIGABRT`s otherwise |
+| passwd entries for uid 0/10001 (Android-fidelity adapter) | yes for vim/`getpwuid` | provisioned at setup |
+| resolv.conf/hosts bind | yes for network ops | per-namespace |
+| workspace rbind (`/host`) | no — Lite-mode host integration | `--isolated=fs` disables |
+| network | no | `--isolated=net` adds `unshare --net` |
+| uid shim (getuid→10001) | only on sandbox hosts blocking uid_map; Termux-faithful elsewhere | pkg ops only |
+| PRoot extensions (proc-isolated, virtual_net, sysvipc…) | no — isolation/debug features | remain opt-in inside proot backend |
+
+## 4. Non-goals kept non-goals (spec §2 compliance)
+
+- No CPU emulation for matching arches (ns backend is native exec).
+- No Docker daemon, VM, KVM, or background service in the execution path.
+- No syscall interception unless the user selects the proot backend.
+- No global host path modification (rootless by design; `/system` is never touched on the host).
+- No security-sandbox claims for Lite mode (see LIMITATIONS.md).
+
+## 5. Why not replace PRoot?
+
+The spec forbids discarding existing PRoot functionality. The fork's PRoot
+remains (a) the fallback backend for hosts without userns, (b) the carrier of
+all isolation/Android-fidelity features (proc-isolated, virtual networking,
+resource limits, control-fd…), (c) the path for Android-adjacent semantics the
+ns backend does not provide. The ns backend is additive: it removes PRoot from
+the default path because measurements show a 18.7× stat / 7.5× read advantage
+for the no-isolation case, while every isolation feature stays available.

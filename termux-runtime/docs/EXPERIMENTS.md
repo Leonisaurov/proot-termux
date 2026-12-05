@@ -1,0 +1,79 @@
+# Experiments log — reproducible results
+
+Each experiment below was actually executed in the working session (Debian 13
+x86_64 sandbox, kernel 5.10, no root). Scripts live in `tests/`. Nothing here
+is projected or assumed; failures are reported as failures.
+
+## Experiment A — completely native execution (direct Bionic exec, no namespaces)
+
+- Genuine Termux `bash`: `ELF 64-bit LSB shared object, x86-64, interpreter
+  /system/bin/linker64, for Android 24, built by NDK r29` (readelf-verified),
+  `RUNPATH=/data/data/com.termux/files/usr/lib`.
+- Kernel exec (`./bash`): **fails** — `cannot execute: required file not found`
+  (PT_INTERP target absent on host).
+- Explicit linker invocation (`linker64 <prog>`): **fails by design** — modern
+  Bionic prints `This is ..., the helper program for dynamic executables.`
+  and exits 0 without running the program (verified with LD_DEBUG, exit 0).
+- Conclusion: rootless direct exec is impossible without binary rewriting
+  (forbidden as default; would be a separate, explicitly-labelled strategy).
+  Root variant: create `/system/bin/linker64` on host + bind prefix paths.
+- Verdict: **BLOCKED (rootless), BY-DESIGN (linker), root-only variant possible.**
+
+## Experiment C — unprivileged namespace backend
+
+Full pass. Details and exact commands in `tests/exp_c_namespace.sh`,
+`tests/exp_c2_apt.sh`, `tests/exp_c3_apt_rootmap.sh`:
+
+- C1 native exec: genuine bionic bash 5.3.20, `uname -m` (Termux coreutils) OK.
+- C2 absolute paths: `/data/data/com.termux/files/usr` + `/system/bin/linker64` OK.
+- C4 shebangs: `#!/data/data/com.termux/files/usr/bin/sh` scripts executed by
+  the kernel natively.
+- C5 network: genuine Termux curl HTTPS/HTTP2 200 with host DNS (resolv.conf bind).
+- C6/apt: `apt-get update` fetched 606 kB from packages-cf.termux.dev;
+  `apt-get install vim` completed incl. maintainer scripts; later
+  python/git/openssl-tool/sqlite/make/binutils/clang/cowsay installed.
+- uid mapping: guest runs as ns-root on this sandbox (util-linux path);
+  the C launcher maps guest to Termux app-uid 10001 on standard hosts
+  (single-line uid_map rule), presenting Termux-faithful identity to apt.
+- Mandatory runtime dependencies discovered: `/proc` must be visible
+  (bionic aborts without `/proc/self/exe`); passwd entry for the namespace uid
+  (vim/getpwuid); resolv.conf bind for DNS.
+
+## Experiment D — existing PRoot backend
+
+- Built natively: `proot/scripts/build-native.sh` with locally-compiled
+  libtalloc 2.4.2 (no root, no system changes). Binary: proot-5.1.107.99-122,
+  accelerators `process_vm=yes, seccomp_filter=yes`.
+- ptrace verified available in sandbox (proot /bin/true).
+- Same genuine binaries run under `proot -0 -R rootfs`: vim edit test PASS
+  (M1.5). Measured overhead: see BENCHMARKS.md B4 (stat 18.7× vs ns backend).
+- Verdict: **works; retained as fallback backend and isolation carrier.**
+
+## Experiment F — termux-docker as provisioning source
+
+- Pulled `termux/termux-docker:x86_64` via OCI registry API (anonymous),
+  2 layers, 49 MB compressed → 139 MB rootfs. Docker never executed.
+- Contents verified: `/system/bin/linker64` (x86-64 ELF), `/system/lib64/`
+  bionic (libc, libm, libdl, ld-android…), complete Termux prefix with apt.
+- Used directly as the runtime store rootfs. Re-import without Docker is
+  proven by construction (this runtime's `termux setup`).
+- `ghcr.io/leonisaurov/package-builder:latest` registry reachability: GHCR
+  responded (auth required for anonymous manifest API); inspection of the
+  image itself deferred to the CI phase (needs auth token).
+
+## Experiment G — QEMU user-mode cross-arch
+
+**UNTESTED (blocked this session)**: no qemu-x86_64 binary present, no root to
+install, no prebuilt binary fetched. Milestone 5 remains pending; backend hook
+(`--arch`) already reports the gap honestly.
+
+## Milestones validated this session
+
+| Milestone | Result |
+|---|---|
+| M1 vim (interactive PTY, resize SIGWINCH, vimrc sourcing, child procs, host-file edit, ELF identity) | **PASS** (6/6 checks) |
+| M2 bash/coreutils/git/curl/openssl/sqlite/python + make workload | **PASS** (git commit, python compute+IO, openssl sha256, sqlite sum) |
+| M3 package management (apt update/install/lifecycle scripts/alternatives) | **PASS** (groundwork; interrupted-transaction tests pending) |
+| M4 toolchain: clang+make compile→execute loop inside runtime | **PASS** (`built-by-termux-make`, binary runs in-runtime) |
+| M5 cross-arch | pending (QEMU) |
+| M6 isolated mode | partial: `--isolated=net`, `--isolated=fs` implemented; proc isolation rides on proot backend extensions |
