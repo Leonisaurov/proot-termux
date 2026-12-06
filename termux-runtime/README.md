@@ -20,6 +20,8 @@ efficiently as possible.
 ./termux env create work        separate rootfs with reflink/copy fallback
 ./termux env snapshot work pre-upgrade
 ./termux env restore work pre-upgrade
+./termux env usage --arch aarch64
+./termux env clean work --arch aarch64
 ./termux run --profile android -- bash
 ```
 
@@ -98,6 +100,12 @@ the rootfs and package database, and `restore` can recreate a deleted
 environment from a retained snapshot. Environment runs and package operations
 hold a per-environment lock so a restore cannot replace a rootfs in use. A
 per-architecture apt archive cache is shared across these environments.
+`termux env snapshot-delete NAME LABEL` removes one retained snapshot;
+`termux env clean NAME` removes that environment and all its snapshots.
+`termux env usage NAME` reports that environment and its snapshots;
+`termux env usage` reports the base rootfs, all environments and snapshots, and
+the shared apt cache for the selected architecture. Sizes are per tree and may
+count reflink-shared data more than once.
 
 Isolation capabilities are applied by the selected backend. The PRoot backend
 uses its network policy for `net`, switches to the rootfs without PRoot's
@@ -105,11 +113,19 @@ recommended host path binds for `fs`, and enables PRoot's process isolation
 for `proc`. Cross-architecture `fs` mode also binds only the static QEMU
 executable read-only. `--isolated=devices` provides a minimal device view and
 omits host `/sys`; `--isolated=resources` enables PRoot resource controls.
+`--isolated=namespaces` adds user, mount, and PID namespaces around PRoot,
+automatically selects the rootfs and minimal device views, and fails with a
+capability error if the host blocks those namespaces. Add `net` to also use a
+network namespace. `termux doctor --json` reports whether these namespace
+combinations passed their real mount/proc probes.
 `--profile android` combines app UID 10001 and its PRoot ownership/permission
 view, filesystem/process/device visibility controls, SysV IPC isolation, and
-selected syscall restrictions. PRoot process isolation is incompatible with
+selected syscall restrictions. PRoot process filtering is incompatible with
 32-bit ARMv7/i686 QEMU because QEMU needs host mappings from `/proc/self/maps`;
-the runtime rejects `--isolated=proc` and the Android profile for those targets.
+the runtime rejects explicit `--isolated=proc` for those targets and runs the
+Android profile without PRoot's process filter. In that partial profile the
+host process view stays visible; add `--isolated=namespaces` to isolate it with
+a PID namespace when the host supports it.
 It does not recreate Android framework APIs, APK installation, or UI. Request
 combinations with `--isolated=fs,net,proc,devices`; these controls reduce
 exposure but do not create a complete security boundary.

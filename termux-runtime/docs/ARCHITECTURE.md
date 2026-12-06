@@ -59,6 +59,12 @@ environment to a rollback path, then atomically renames the staged tree into
 place. A later command recovers an interrupted rename. Each use of a named
 environment holds its lock until the guest process exits, so package operations,
 snapshots, restores, and deletion cannot race against an active run.
+`env snapshot-delete` removes one retained snapshot; `env clean` removes one
+environment and all its snapshots under the same lock. `env usage [NAME]`
+reports per-tree `du` sizes for the base, environments, snapshots, and shared
+apt cache. Reflink-shared blocks may appear in multiple rows, so those sizes
+are not a unique physical-store total; no automatic retention or quota is
+applied.
 
 ### Mandatory vs optional mechanisms (granular capabilities)
 
@@ -92,9 +98,14 @@ isolation, and selected syscall restrictions (`swap`, `bpf`, `perf`, and
 `handle`). These choices model a limited process environment; they do not
 provide Android framework APIs or a complete kernel/security boundary. PRoot's
 process isolation filters `/proc/self/maps`, which 32-bit QEMU needs when
-reserving a guest address space. The runtime rejects `--isolated=proc` and
-`--profile android` for ARMv7/i686 QEMU targets; the other profile behaviors
-remain available on native x86_64 and AArch64 QEMU.
+reserving a guest address space. The runtime rejects explicit
+`--isolated=proc` for ARMv7/i686 QEMU targets; the Android profile keeps its
+other behaviors and leaves host process visibility on those targets. The
+optional `--isolated=namespaces` wrapper adds user, mount, and PID namespaces,
+mounts a namespace-local `/proc` so QEMU can still read maps, and implies the
+rootfs/minimal-device views. `net` adds a network namespace. `termux doctor`
+probes each combination and the CLI refuses unsupported requests instead of
+silently falling back.
 
 For a non-native target, the CLI selects the matching Termux OCI platform,
 uses PRoot's `-q` integration to launch the host's QEMU user emulator, and

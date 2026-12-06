@@ -85,19 +85,20 @@ Prefer the runtime CLI over handwritten chroot/PRoot commands so backend selecti
 
 ## Isolation and Android compatibility
 
-The CLI exposes granular `--isolated=fs,net,proc,devices,resources` capabilities and explicit `--cpu-limit`, `--mem-limit`, `--fd-limit`, and `--proc-limit` PRoot controls. Confirm behavior in the selected backend rather than treating the flag as a universal sandbox:
+The CLI exposes granular `--isolated=fs,net,proc,devices,resources,namespaces` capabilities and explicit `--cpu-limit`, `--mem-limit`, `--fd-limit`, and `--proc-limit` PRoot controls. Confirm behavior in the selected backend rather than treating the flag as a universal sandbox:
 
 - `fs` removes the host workspace bind. In PRoot it uses an explicit rootfs instead of convenience `-R` binds; cross-arch mode additionally uses PRoot's loader-free `--qemu-no-host-root` mode.
 - `net` uses an unshared network namespace in the namespace backend or PRoot's network-deny policy.
 - `proc` selects PRoot's combined process and ptrace isolation.
+- `namespaces` wraps PRoot in unprivileged user, mount, and PID namespaces, mounts a new `/proc` in that PID namespace, and implies filesystem plus minimal-device views. `net` combined with `namespaces` adds a network namespace. These requests fail if the exact namespace/mount probe fails; `doctor --json` reports both combinations.
 - `devices` hides host `/sys` and exposes only null, zero, full, random, urandom, tty, and pts devices.
 - `resources` selects PRoot's resource extension. CPU affinity, memory, fd, and process limits have distinct host/guest effects; read PRoot's option docs before promising a quota.
 - The default path exposes host `/proc`, `/dev`, and `/sys`. `fs` limits visible host paths, and `devices` narrows device/sysfs visibility; neither isolates the host kernel or forms a complete security boundary.
 - PRoot's `--qemu-no-host-root` requires a static QEMU executable without `PT_INTERP` or `DT_NEEDED` entries. Dynamic QEMU is rejected in this mode.
 
-`--profile android` is a limited PRoot behavior profile: it runs with app UID 10001, hides the host workspace and process view, exposes the minimal device set, isolates SysV IPC, and applies selected syscall restrictions (swap, BPF, perf, and handle). PRoot's ID translation and permission emulation are useful for selected permission behavior, but the profile is not a general Android permission manager. The runtime does not recreate Android framework APIs, APK installation, graphical rendering, the Termux Android application, or Android itself. Before claiming an Android behavior is emulated, verify the current profile implementation and add a test that demonstrates it. Keep Android policy in the runtime adapter; add a PRoot core feature only when it is generic and useful outside Termux too.
+`--profile android` is a limited PRoot behavior profile: it runs with app UID 10001, hides the host workspace, filters the process view where PRoot filtering works with the selected architecture, exposes the minimal device set, isolates SysV IPC, and applies selected syscall restrictions (swap, BPF, perf, and handle). On ARMv7/i686 QEMU, PRoot process filtering is disabled so QEMU can read host `/proc/self/maps`; the host process view is visible unless the caller also requests `--isolated=namespaces` and the host permits it. PRoot's ID translation and permission emulation are useful for selected permission behavior, but the profile is not a general Android permission manager. The runtime does not recreate Android framework APIs, APK installation, graphical rendering, the Termux Android application, or Android itself. Before claiming an Android behavior is emulated, verify the current profile implementation and add a test that demonstrates it. Keep Android policy in the runtime adapter; add a PRoot core feature only when it is generic and useful outside Termux too.
 
-PRoot process isolation filters `/proc/self/maps`; 32-bit QEMU needs those host mappings to reserve its guest address space. Therefore `--isolated=proc` and `--profile android` are rejected for ARMv7/i686 QEMU targets with an actionable error. Keep ordinary package/runtime operations and independent isolation controls available for those targets; do not work around the conflict by hiding the QEMU failure.
+PRoot process isolation filters `/proc/self/maps`; 32-bit QEMU needs those host mappings to reserve its guest address space. Therefore explicit `--isolated=proc` is rejected for ARMv7/i686 QEMU targets with an actionable error. Keep ordinary package/runtime operations and independent isolation controls available; do not work around the conflict by hiding the QEMU failure.
 
 ## Runtime store and environments
 
@@ -109,9 +110,12 @@ The runtime store contains native and additional architecture rootfs images plus
 ./termux apt --arch aarch64 --env work upgrade -y
 ./termux env restore work before-upgrade --arch aarch64
 ./termux env delete work --arch aarch64
+./termux env snapshot-delete work before-upgrade --arch aarch64
+./termux env usage work --arch aarch64
+./termux env clean work --arch aarch64
 ```
 
-Creation and snapshots use `cp -a --reflink=auto`; supported filesystems share unchanged blocks, with independent full copies as fallback. Mutable files are not hardlinked. Snapshots include the package database and can recreate an environment after deletion. Restore stages beside the target and swaps directory names with rollback. A named environment's `run`, `install`, `apt`, `doctor`, and snapshot/restore/delete operations use a per-environment lock; a guest process holds it until exit. Each architecture has one shared apt `.deb` archive directory, and `apt clean` intentionally clears that cache. Preserve these semantics in disk-usage and concurrency claims. For environment/snapshot extensions, define:
+Creation and snapshots use `cp -a --reflink=auto`; supported filesystems share unchanged blocks, with independent full copies as fallback. Mutable files are not hardlinked. Snapshots include the package database and can recreate an environment after deletion. Restore stages beside the target and swaps directory names with rollback. A named environment's `run`, `install`, `apt`, `doctor`, snapshot/restore/delete, and clean operations use a per-environment lock; a guest process holds it until exit. Each architecture has one shared apt `.deb` archive directory, and `apt clean` intentionally clears that cache. `env snapshot-delete` removes one retained snapshot; `env clean` removes a named environment and all of its snapshots; `env usage` reports per-tree sizes, which can count reflink-shared blocks more than once. There is no automatic retention policy or quota. Preserve these semantics in disk-usage and concurrency claims. For environment/snapshot extensions, define:
 
 - whether packages and mutable user data are included;
 - copy-on-write/reflink behavior and a safe fallback;

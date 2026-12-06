@@ -79,7 +79,7 @@ These are syscall/path emulations, not complete isolation. In particular, `-0` o
 
 ### PRoot process filtering with QEMU user mode
 
-When PRoot's `--proc-isolated`/process-isolation extension filters `/proc/self/maps`, 32-bit QEMU user-mode cannot reliably reserve a guest address base. In this repository, the Termux runtime rejects `--isolated=proc` and the Android profile for ARMv7/i686 QEMU targets and explains the conflict. Do not bypass the check or claim the combination works. Validate other process-isolation changes with a native or 64-bit QEMU target, then separately verify that 32-bit runtime/package operations still work without process filtering.
+When PRoot's `--proc-isolated`/process-isolation extension filters `/proc/self/maps`, 32-bit QEMU user-mode cannot reliably reserve a guest address base. In this repository, the Termux runtime rejects explicit `--isolated=proc` for ARMv7/i686 QEMU targets; its Android profile keeps other compatibility behaviors and leaves the host process view visible on those targets. Its `--isolated=namespaces` option is a Termux runtime wrapper, not a PRoot core feature: it creates user/mount/PID namespaces, mounts a namespace-local `/proc`, and implies filesystem/minimal-device views. `net` adds a network namespace. Check `termux doctor` before using it because host user-namespace policy may block the request. Keep this policy in the Termux adapter; do not add Termux-specific presets to PRoot itself.
 
 ### Network policy and control-fd
 

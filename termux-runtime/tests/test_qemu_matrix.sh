@@ -4,6 +4,7 @@ set -euo pipefail
 
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 TERMUX_CLI="$REPO_ROOT/termux-runtime/termux"
+TERMUX_PREFIX="/data/data/com.termux/files/usr"
 ARCH="${1:-${TERMUX_QEMU_TEST_ARCH:-}}"
 TMPDIR="${TMPDIR:-/tmp}"
 export TMPDIR
@@ -102,6 +103,11 @@ echo "=== Setting up Termux $ARCH ==="
 "$TERMUX_CLI" setup --arch "$ARCH"
 
 doctor_json="$("$TERMUX_CLI" doctor --arch "$ARCH" --json)"
+printf '%s\n' "$doctor_json" | jq -e \
+    '(.proot_namespaces == 0 or .proot_namespaces == 1) and (.proot_network_namespace == 0 or .proot_network_namespace == 1)' >/dev/null || {
+        printf 'FAIL: doctor did not report namespace capabilities as 0/1: %s\n' "$doctor_json" >&2
+        exit 1
+    }
 if [ "$ARCH" = x86_64 ]; then
     printf '%s\n' "$doctor_json" | jq -e \
         '.target_arch == "x86_64" and .qemu_runtime == 0 and (.selected_backend == "ns" or .selected_backend == "proot")' >/dev/null || {
@@ -225,6 +231,7 @@ else
 fi
 
 echo "=== Testing Android compatibility and stronger isolation ==="
+profile_process_filter=1
 if [ "$ARCH" = armv7 ] || [ "$ARCH" = i686 ]; then
     check_process_isolation_rejected() {
         local label="$1"
@@ -233,40 +240,131 @@ if [ "$ARCH" = armv7 ] || [ "$ARCH" = i686 ]; then
             echo "FAIL: $label unexpectedly enabled process isolation with 32-bit QEMU" >&2
             exit 1
         fi
-        rg -q 'process isolation cannot be combined with 32-bit QEMU' "$FIX/profile-blocked.out" || {
+        rg -q 'PRoot process filtering cannot be combined with 32-bit QEMU' "$FIX/profile-blocked.out" || {
             echo "FAIL: $label rejection did not explain the proc/maps conflict" >&2
             cat "$FIX/profile-blocked.out" >&2
             exit 1
         }
     }
     check_process_isolation_rejected '--isolated=proc' --isolated=proc
-    check_process_isolation_rejected '--profile android' --profile android
-    echo "  ok - 32-bit QEMU reports its PRoot process-isolation incompatibility"
-else
-    permission_dir="$env_root/data/data/com.termux/files/usr/tmp/android-permissions"
-    permission_ok_host="$permission_dir/owner-readable"
-    permission_denied_host="$permission_dir/owner-denied"
-    permission_ok_guest="/data/data/com.termux/files/usr/tmp/android-permissions/owner-readable"
-    permission_denied_guest="/data/data/com.termux/files/usr/tmp/android-permissions/owner-denied"
-    mkdir -p "$permission_dir"
-    printf 'app-owned readable file\n' > "$permission_ok_host"
-    printf 'app-owned denied file\n' > "$permission_denied_host"
-    chmod 600 "$permission_ok_host"
-    chmod 000 "$permission_denied_host"
-    sleep 120 &
-    host_pid=$!
-    android_out="$("$TERMUX_CLI" run --profile android --arch "$ARCH" --env "$ENV_NAME" -- \
-        bash -c 'test "$(id -u)" = 10001 && test "$(stat -c %u "$3")" = 10001 && test -r "$3" && test ! -r "$4" && test ! -e /host-rootfs && test ! -e "$1" && test ! -e "/proc/$2" && ! kill -0 "$2" 2>/dev/null && test -c /dev/null && test ! -e /sys/kernel && printf android-profile-ok' \
-        termux-android-test "$sentinel" "$host_pid" "$permission_ok_guest" "$permission_denied_guest")"
-    kill "$host_pid" 2>/dev/null || true
-    wait "$host_pid" 2>/dev/null || true
-    host_pid=""
-    printf '%s\n' "$android_out" | rg -q 'android-profile-ok' || {
-        echo "FAIL: Android compatibility profile did not enforce its tested view" >&2
+    check_process_isolation_rejected '--profile android with explicit proc' --profile android --isolated=proc
+    profile_process_filter=0
+    echo "  ok - explicit PRoot process filtering is rejected for 32-bit QEMU"
+fi
+
+permission_dir="$env_root/data/data/com.termux/files/usr/tmp/android-permissions"
+permission_ok_host="$permission_dir/owner-readable"
+permission_denied_host="$permission_dir/owner-denied"
+permission_ok_guest="/data/data/com.termux/files/usr/tmp/android-permissions/owner-readable"
+permission_denied_guest="/data/data/com.termux/files/usr/tmp/android-permissions/owner-denied"
+mkdir -p "$permission_dir"
+printf 'app-owned readable file\n' > "$permission_ok_host"
+printf 'app-owned denied file\n' > "$permission_denied_host"
+chmod 600 "$permission_ok_host"
+chmod 000 "$permission_denied_host"
+sleep 120 &
+host_pid=$!
+android_out="$("$TERMUX_CLI" run --profile android --arch "$ARCH" --env "$ENV_NAME" -- \
+    bash -c 'test "$(id -u)" = 10001 && test "$(stat -c %u "$3")" = 10001 && test -r "$3" && test ! -r "$4" && test ! -e /host-rootfs && test ! -e "$1" && test -c /dev/null && test ! -e /sys/kernel || exit 21; if [ "$5" = 1 ]; then test ! -e "/proc/$2" && ! kill -0 "$2" 2>/dev/null || exit 22; else test -e "/proc/$2" || exit 23; fi; printf android-profile-ok' \
+    termux-android-test "$sentinel" "$host_pid" "$permission_ok_guest" "$permission_denied_guest" "$profile_process_filter")"
+kill "$host_pid" 2>/dev/null || true
+wait "$host_pid" 2>/dev/null || true
+host_pid=""
+printf '%s\n' "$android_out" | rg -q 'android-profile-ok' || {
+    echo "FAIL: Android compatibility profile did not enforce its supported view" >&2
+    printf '%s\n' "$android_out" >&2
+    exit 1
+}
+if [ "$profile_process_filter" = 0 ]; then
+    printf '%s\n' "$android_out" | rg -q 'keeps the host process view visible' || {
+        echo "FAIL: partial 32-bit Android profile did not explain visible host processes" >&2
         printf '%s\n' "$android_out" >&2
         exit 1
     }
-    echo "  ok - app UID and file permissions, private filesystem view, process filtering, minimal devices, and hidden sysfs"
+    echo "  ok - partial Android profile keeps app permissions, private filesystem, devices, and kernel controls"
+else
+    echo "  ok - app permissions, private filesystem, process filtering, minimal devices, and hidden sysfs"
+fi
+
+if [ "$ARCH" = x86_64 ]; then
+    echo "=== Testing Android profile kernel syscall behavior ==="
+    gcc -O2 -static -Wall -Wextra -Werror \
+        "$REPO_ROOT/termux-runtime/tests/profile_syscalls.c" \
+        -o "$FIX/profile-syscalls" || {
+            echo "FAIL: could not build the static syscall regression helper" >&2
+            exit 1
+        }
+    syscall_guest="$TERMUX_PREFIX/tmp/profile-syscalls"
+    install -m 755 "$FIX/profile-syscalls" "$env_root$syscall_guest"
+    syscall_out="$("$TERMUX_CLI" run --profile android --arch x86_64 --env "$ENV_NAME" -- "$syscall_guest")"
+    for expected in 'swapon=errno:38' 'swapoff=errno:38' 'bpf=errno:38' \
+        'perf_event_open=errno:2' 'open_by_handle_at=errno:95'; do
+        printf '%s\n' "$syscall_out" | rg -q -F "$expected" || {
+            echo "FAIL: Android profile did not enforce $expected" >&2
+            printf '%s\n' "$syscall_out" >&2
+            exit 1
+        }
+    done
+    echo "  ok - swap, BPF, perf, and file-handle syscalls return the profile's documented errors"
+fi
+
+echo "=== Testing optional Linux namespace isolation ==="
+namespace_doctor="$("$TERMUX_CLI" doctor --arch "$ARCH" --json)"
+if printf '%s\n' "$namespace_doctor" | jq -e '.proot_namespaces == 1' >/dev/null; then
+    sleep 120 &
+    host_pid=$!
+    namespace_args=(--backend proot --arch "$ARCH" --env "$ENV_NAME" --isolated=namespaces)
+    namespace_expect_app_uid=0
+    if [ "$profile_process_filter" = 0 ]; then
+        namespace_args+=(--profile android)
+        namespace_expect_app_uid=1
+    fi
+    namespace_out="$("$TERMUX_CLI" run "${namespace_args[@]}" -- \
+        bash -c 'test -r /proc/self/maps && test ! -e /host-rootfs && test ! -e "/proc/$1" && test ! -e "$2" && { test "$3" = 0 || test "$(id -u)" = 10001; } && printf namespace-isolation-ok' \
+        termux-namespace-test "$host_pid" "$sentinel" "$namespace_expect_app_uid")"
+    kill "$host_pid" 2>/dev/null || true
+    wait "$host_pid" 2>/dev/null || true
+    host_pid=""
+    [ "$namespace_out" = namespace-isolation-ok ] || {
+        echo "FAIL: Linux namespaces did not isolate PID and filesystem views" >&2
+        printf '%s\n' "$namespace_out" >&2
+        exit 1
+    }
+    echo "  ok - user, mount, and PID namespaces contain PRoot and its guest"
+else
+    if "$TERMUX_CLI" run --backend proot --arch "$ARCH" --env "$ENV_NAME" \
+        --isolated=namespaces -- true >"$FIX/namespaces-unavailable.out" 2>&1; then
+        echo "FAIL: unsupported Linux namespaces were silently accepted" >&2
+        exit 1
+    fi
+    rg -q 'Linux user/mount/PID namespaces are unavailable' "$FIX/namespaces-unavailable.out" || {
+        echo "FAIL: unavailable namespace request did not explain the host limitation" >&2
+        cat "$FIX/namespaces-unavailable.out" >&2
+        exit 1
+    }
+    echo "  ok - host namespace restriction is detected and reported without fallback"
+fi
+if printf '%s\n' "$namespace_doctor" | jq -e '.proot_network_namespace == 1' >/dev/null; then
+    host_netns="$(readlink /proc/self/ns/net)"
+    isolated_netns="$("$TERMUX_CLI" run --backend proot --arch "$ARCH" --env "$ENV_NAME" \
+        --isolated=fs,net,namespaces -- readlink /proc/self/ns/net)"
+    [ "$isolated_netns" != "$host_netns" ] || {
+        echo "FAIL: network namespace isolation retained the host network namespace" >&2
+        exit 1
+    }
+    echo "  ok - optional network namespace has a distinct kernel namespace identity"
+else
+    if "$TERMUX_CLI" run --backend proot --arch "$ARCH" --env "$ENV_NAME" \
+        --isolated=net,namespaces -- true >"$FIX/network-namespace-unavailable.out" 2>&1; then
+        echo "FAIL: unsupported network namespace request was silently accepted" >&2
+        exit 1
+    fi
+    rg -q 'Linux user/mount/PID/network namespaces are unavailable' "$FIX/network-namespace-unavailable.out" || {
+        echo "FAIL: unavailable network namespace request did not explain the host limitation" >&2
+        cat "$FIX/network-namespace-unavailable.out" >&2
+        exit 1
+    }
+    echo "  ok - unavailable network namespaces are reported separately"
 fi
 
 resource_out="$(run_env --isolated=resources --cpu-limit 1 -- nproc)"

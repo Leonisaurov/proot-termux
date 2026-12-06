@@ -20,8 +20,10 @@ case "$(uname -m)" in
 esac
 
 ROOTFS="$STORE/rootfs"
+APT_CACHE="$STORE/shared-cache/apt/$ARCH/archives"
 mkdir -p "$ROOTFS/system/bin" "$ROOTFS/data/data/com.termux/files/usr/bin" \
-  "$ROOTFS/data/data/com.termux/files/home" "$ROOTFS/data/data/com.termux/files/usr/var/lib/dpkg"
+  "$ROOTFS/data/data/com.termux/files/home" "$ROOTFS/data/data/com.termux/files/usr/var/lib/dpkg" \
+  "$APT_CACHE"
 cat > "$ROOTFS/system/bin/$LINKER" <<'EOF'
 #!/bin/sh
 exit 0
@@ -29,6 +31,7 @@ EOF
 chmod 755 "$ROOTFS/system/bin/$LINKER"
 printf 'base-content\n' > "$ROOTFS/base-sentinel"
 printf 'base package state\n' > "$ROOTFS/data/data/com.termux/files/usr/var/lib/dpkg/status"
+printf 'shared apt cache fixture\n' > "$APT_CACHE/fixture.deb"
 
 runtime() { TERMUX_RUNTIME_STORE="$STORE" "$TERMUX_CLI" "$@"; }
 env_root() { printf '%s/envs/%s/%s/rootfs\n' "$STORE" "$ARCH" "$1"; }
@@ -85,6 +88,10 @@ if runtime env delete linked --arch "$ARCH" >/dev/null 2>&1; then
   echo "FAIL: delete accepted a symlinked environment path" >&2
   exit 1
 fi
+if runtime env clean linked --arch "$ARCH" >/dev/null 2>&1; then
+  echo "FAIL: clean accepted a symlinked environment path" >&2
+  exit 1
+fi
 [ -f "$OUTSIDE/sentinel" ] || { echo "FAIL: symlink validation removed outside data" >&2; exit 1; }
 rm "$STORE/envs/$ARCH/linked"
 
@@ -99,6 +106,50 @@ runtime env restore alpha baseline --arch "$ARCH"
   echo "FAIL: restoring a retained snapshot did not recreate the deleted environment" >&2
   exit 1
 }
-runtime env delete alpha --arch "$ARCH"
 
-echo "PASS: environments are isolated, snapshots restore/recreate state, and symlink paths are rejected"
+runtime env snapshot alpha disposable --arch "$ARCH"
+ln -s "$OUTSIDE" "$STORE/snapshots/$ARCH/alpha/linked"
+if runtime env snapshot-delete alpha linked --arch "$ARCH" >/dev/null 2>&1; then
+  echo "FAIL: snapshot-delete accepted a symlinked snapshot path" >&2
+  exit 1
+fi
+[ -f "$OUTSIDE/sentinel" ] || { echo "FAIL: snapshot-delete followed an outside symlink" >&2; exit 1; }
+rm "$STORE/snapshots/$ARCH/alpha/linked"
+usage_output="$(runtime env usage alpha --arch "$ARCH")"
+printf '%s\n' "$usage_output" | rg -q '^alpha[[:space:]]+environment[[:space:]]' || {
+  echo "FAIL: environment usage omitted the active rootfs" >&2
+  printf '%s\n' "$usage_output" >&2
+  exit 1
+}
+printf '%s\n' "$usage_output" | rg -q '^alpha/baseline[[:space:]]+snapshot[[:space:]]' || {
+  echo "FAIL: environment usage omitted the retained baseline snapshot" >&2
+  printf '%s\n' "$usage_output" >&2
+  exit 1
+}
+runtime env snapshot-delete alpha disposable --arch "$ARCH"
+[ ! -e "$STORE/snapshots/$ARCH/alpha/disposable" ] || { echo "FAIL: snapshot-delete kept its target" >&2; exit 1; }
+[ -e "$STORE/snapshots/$ARCH/alpha/baseline" ] || { echo "FAIL: snapshot-delete removed a sibling snapshot" >&2; exit 1; }
+
+store_usage="$(runtime env usage --arch "$ARCH")"
+if printf '%s\n' "$store_usage" | rg -q '^beta[[:space:]]+environment[[:space:]]'; then
+  :
+else
+  echo "FAIL: store usage omitted the sibling environment" >&2
+  exit 1
+fi
+printf '%s\n' "$store_usage" | rg -q "^$ARCH/apt-archives[[:space:]]+cache[[:space:]]" || {
+  echo "FAIL: store usage omitted the shared apt cache" >&2
+  exit 1
+}
+runtime env clean alpha --arch "$ARCH"
+[ ! -e "$STORE/envs/$ARCH/alpha" ] && [ ! -e "$STORE/snapshots/$ARCH/alpha" ] || {
+  echo "FAIL: env clean kept an environment or retained snapshots" >&2
+  exit 1
+}
+[ -e "$(env_root beta)/base-sentinel" ] && [ -e "$ROOTFS/base-sentinel" ] || {
+  echo "FAIL: env clean removed a sibling environment or the base rootfs" >&2
+  exit 1
+}
+[ -e "$APT_CACHE/fixture.deb" ] || { echo "FAIL: env clean removed the shared package cache" >&2; exit 1; }
+
+echo "PASS: isolated environments, snapshot restore/delete/clean, usage reporting, and symlink rejection"

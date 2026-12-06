@@ -41,9 +41,10 @@
    Android device.
 6. **The Android profile is a selected compatibility policy, not Android.** It
    applies Termux app UID 10001 and maps file ownership/permission checks to
-   that identity, hides the host workspace and process view,
-   exposes a minimal device set, isolates SysV IPC, and blocks selected kernel
-   interfaces through existing PRoot extensions. It does not implement a
+   that identity, hides the host workspace, exposes a minimal device set,
+   isolates SysV IPC, and blocks selected kernel interfaces through existing
+   PRoot extensions. On 32-bit QEMU the host process view remains visible unless
+   PID namespace isolation is available and requested. It does not implement a
    general Android permission manager, Android framework/API services,
    APK/package installation, or graphical rendering. Those require additional
    runtime adapters and behavior-specific tests.
@@ -52,29 +53,39 @@
    the guest sees a desktop Linux kernel. Packages relying on Android-specific
    behavior need the proot backend's emulation extensions (proc-isolated,
    virtual_net) — these are opt-in, not default.
-8. **PRoot process isolation conflicts with 32-bit QEMU.** Its `/proc/self/maps`
-   filtering hides the host mappings QEMU needs to select a guest address base.
-   The CLI rejects `--isolated=proc` and `--profile android` for ARMv7/i686
-   QEMU targets with an explanation. Those targets still support normal runs,
-   package operations, snapshots, caches, and other PRoot controls.
-9. **Provisioning-time adaptations** (documented in ARCHITECTURE.md): passwd
+8. **PRoot process filtering conflicts with 32-bit QEMU.** Its
+   `/proc/self/maps` filtering hides host mappings QEMU needs to select a guest
+   address base. ARMv7/i686 reject explicit `--isolated=proc`; the Android
+   profile keeps UID/permissions, filesystem/device view, SysV IPC, and syscall
+   restrictions while leaving the host process view visible. When supported,
+   `--isolated=namespaces` provides a PID namespace without filtering maps.
+   These targets still support package operations, snapshots, caches, and
+   other PRoot controls.
+9. **Linux namespace isolation depends on host policy.** The optional PRoot
+   wrapper requires unprivileged user, mount, and PID namespaces plus permission
+   to mount a namespace-local `/proc`; adding `net` also requires a network
+   namespace. The CLI probes these exact operations, reports them in `doctor`,
+   and fails closed when unavailable. PRoot and Linux namespaces still share
+   the host kernel and are not a complete security boundary.
+10. **Provisioning-time adaptations** (documented in ARCHITECTURE.md): passwd
    entries for uid 0/10001, empty `resolv.conf`/`hosts` placeholders, uid shim
    copied into the prefix. These change the *runtime copy* only; genuine
    Termux binaries are never modified.
-10. **listdir variance** in B4 (ns 2.6× host reference) is not yet explained
+11. **listdir variance** in B4 (ns 2.6× host reference) is not yet explained
    with paired measurements; flagged for the CI harness rather than claimed
    as a property.
 
 ## Infrastructure
 
-11. `ghcr.io/leonisaurov/package-builder` image inspection deferred (GHCR
+12. `ghcr.io/leonisaurov/package-builder` image inspection deferred (GHCR
     anonymous manifest API requires auth); the OCI pull path used for
     termux-docker will be reused once credentials are available.
-12. Benchmarks in this v1 harness are single-run medians on a sandbox host;
+13. Benchmarks in this v1 harness are single-run medians on a sandbox host;
     CI will use alternating paired runs (the repo's established methodology)
     and publish raw results.
-13. Environments use reflink copies where supported and independent full copies
+14. Environments use reflink copies where supported and independent full copies
     otherwise; they do not hardlink mutable rootfs files. Snapshots duplicate
     the visible tree via the same reflink-first strategy. The apt `.deb` archive
-    cache is shared per architecture; cache pruning, quotas, and proxy-cache
-    metrics are not implemented.
+    cache is shared per architecture. Per-tree usage reporting and explicit
+    snapshot/environment cleanup are available; automatic cache pruning, disk
+    quotas, and unique physical reflink-extent accounting are not implemented.
