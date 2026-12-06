@@ -375,6 +375,7 @@ run_proot() {
   local PROOT qemu_path qemu_command host_path="$TERMUX_PREFIX/bin:/usr/bin:/bin"
   PROOT="$(find_proot)" || { bad "proot not available; build it with proot/scripts/build-native.sh --skip-package"; return 1; }
   local proxy_env=()
+  local qemu_env=()
   local variable
   for variable in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY \
       http_proxy https_proxy all_proxy no_proxy; do
@@ -388,6 +389,10 @@ run_proot() {
   if [ -n "$QEMU_PROGRAM" ]; then
     qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable"; return 1; }
     qemu_command="$QEMU_PROGRAM -L /"
+    # PRoot may consider a guest ELF native when its machine family overlaps
+    # the host (notably i686 EM_386 on x86_64). This runtime has selected QEMU
+    # explicitly, so every guest ELF must go through that emulator.
+    qemu_env+=(PROOT_FORCE_FOREIGN_BINARY=1)
     host_path="$(dirname "$qemu_path"):$host_path"
     [ "$TARGET_ARCH" = arm ] && qemu_command="$qemu_command -cpu max"
     [ "$PROOT_QEMU_NO_HOST_ROOT" = 1 ] && proot_options+=(--qemu-no-host-root)
@@ -406,7 +411,7 @@ run_proot() {
   else
     binds+=(-w "$TERMUX_HOME")
   fi
-  env -i "${proxy_env[@]}" LD_LIBRARY_PATH="$STORE/runtime/lib" \
+  env -i "${proxy_env[@]}" "${qemu_env[@]}" LD_LIBRARY_PATH="$STORE/runtime/lib" \
       PATH="$host_path" \
       "$PROOT" "${proot_options[@]}" "${binds[@]}" \
       "$TERMUX_PREFIX/bin/bash" -c \
