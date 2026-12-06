@@ -39,8 +39,9 @@
 void shadow_new_pipe(pid_t tracee_pid, int read_fd);
 
 /**
- * Close any shadow fds whose pipe has no more writers (poll POLLHUP).
- * Call this once per event loop iteration; it is non-blocking.
+ * Close any shadow fds whose pipe holds data or has no more writers
+ * (poll POLLIN/POLLHUP).  Call this once per event loop iteration; it
+ * is non-blocking.
  */
 void shadow_pipes_close_eof(void);
 

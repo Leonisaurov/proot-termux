@@ -34,13 +34,18 @@
  * pipe alive so writers do not get EPIPE, without stopping on every
  * close(2).  We do NOT read from the shadow — the data remains in the
  * pipe buffer for any legitimate reader (diff, cat, …).  The shadow is
- * closed when poll(POLLHUP) fires, meaning all write ends are gone.
+ * closed as soon as the pipe holds data (POLLIN) or every write end is
+ * gone (POLLHUP): after the first successful write the buffered data
+ * survives for later readers, and keeping the shadow beyond that turns
+ * `producer | head` into an eternal block because the shadow is a
+ * reader that never reads.
  */
 
 #include <stdio.h>    /* snprintf */
 #include <string.h>   /* strncmp */
 #include <fcntl.h>    /* open, O_RDONLY, O_CLOEXEC */
-#include <unistd.h>   /* readlink, close */
+#include <signal.h>   /* F_SETOWN, SIGIO */
+#include <unistd.h>   /* readlink, close, getpid */
 #include <poll.h>     /* poll, POLLHUP */
 #include <stdbool.h>  /* bool */
 #include <sys/types.h>
@@ -101,8 +106,22 @@ void shadow_new_pipe(pid_t tracee_pid, int read_fd)
 	 * we never read from this fd, we just
 	 * hold it open so the pipe's read-end reference count stays > 0.  */
 	shadow_fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (shadow_fd >= 0)
+	if (shadow_fd >= 0) {
+		/* Wake the event loop when the pipe becomes readable
+		 * (SIGIO) so a blocked writer is released even when no
+		 * other tracee event would iterate the loop.
+		 * Known race: a SIGIO delivered between the poll() in
+		 * shadow_pipes_close_eof() and the waitpid(2) could be
+		 * missed (not reproduced).  A self-pipe/signalfd design
+		 * would close that window.  */
+		fcntl(shadow_fd, F_SETOWN, getpid());
+		{
+			int flags = fcntl(shadow_fd, F_GETFL);
+			if (flags >= 0)
+				fcntl(shadow_fd, F_SETFL, flags | O_ASYNC | O_NONBLOCK);
+		}
 		shadow_fds[i] = shadow_fd;
+	}
 }
 
 void shadow_pipes_close_eof(void)
@@ -121,14 +140,17 @@ void shadow_pipes_close_eof(void)
 		if (shadow_fds[i] < 0)
 			continue;
 
-		/* POLLHUP on a pipe read end fires when all write ends
-		 * are closed (no more writers).  poll with timeout 0 is
-		 * non-blocking.  */
+		/* POLLIN fires once a writer put data in the buffer,
+		 * POLLHUP once every write end is gone.  Either way the
+		 * shadow has done its job: the race it covers is the gap
+		 * between the read end closing and the first write.  A
+		 * full pipe with no reader must be allowed to deliver
+		 * EPIPE, otherwise `producer | head` never ends.  */
 		pfd.fd     = shadow_fds[i];
-		pfd.events = 0; /* interested in POLLHUP only */
+		pfd.events = POLLIN;
 		pfd.revents = 0;
 
-		if (poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLHUP)) {
+		if (poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR))) {
 			close(shadow_fds[i]);
 			shadow_fds[i] = -1;
 		}

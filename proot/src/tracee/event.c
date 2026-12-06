@@ -248,6 +248,13 @@ static void print_talloc_chunk(const void *ptr, int depth, int max_depth UNUSED,
 	fprintf(stderr, "\n");
 }
 
+/* Wake-up handler for the pipe shadow's SIGIO: the real work happens in
+ * shadow_pipes_close_eof() at the top of the next loop iteration.  */
+static void shadow_pipe_signal(int signum, siginfo_t *siginfo UNUSED, void *ucontext UNUSED)
+{
+	(void) signum;
+}
+
 /* Print on stderr the complete talloc hierarchy.  */
 static void print_talloc_hierarchy(int signum, siginfo_t *siginfo UNUSED, void *ucontext UNUSED)
 {
@@ -390,6 +397,16 @@ int event_loop(Tracee *root_tracee)
 	/* Handle all signals.  */
 	for (signum = 0; signum < SIGRTMAX; signum++) {
 		switch (signum) {
+		case SIGIO:
+			/* The pipe shadow sends SIGIO when a shadowed
+			 * pipe becomes readable.  No SA_RESTART: the
+			 * waitpid(2)/poll(2) must return EINTR so the
+			 * loop can close the shadow and let a blocked
+			 * writer get EPIPE.  */
+			signal_action.sa_flags = SA_SIGINFO;
+			signal_action.sa_sigaction = shadow_pipe_signal;
+			break;
+
 		case SIGQUIT:
 		case SIGILL:
 		case SIGABRT:
@@ -596,6 +613,10 @@ int event_loop(Tracee *root_tracee)
 			 * --------------------------------------------------------- */
 			pid = waitpid(-1, &tracee_status, __WALL);
 			if (pid < 0) {
+				/* SIGIO from a shadowed pipe: iterate so
+				 * shadow_pipes_close_eof() can release it. */
+				if (errno == EINTR)
+					continue;
 				if (errno != ECHILD) {
 					note(NULL, ERROR, SYSTEM, "waitpid()");
 					return EXIT_FAILURE;
