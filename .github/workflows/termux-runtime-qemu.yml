@@ -176,13 +176,14 @@ jobs:
           set -uo pipefail
           echo "shell pid=$$"
           store="${TERMUX_RUNTIME_STORE:-$HOME/.termux-runtime}"
-          launcher="$store/runtime/bin/termux-exec-ns"
-          [ -x "$launcher" ] || launcher=./termux-runtime/src/termux-exec-ns
-          if out=$(timeout -k 5 20 "$launcher" "$store/rootfs-arm" --no-host-bind --root-id --pid-ns -- \
-                /data/data/com.termux/files/usr/bin/env PATH=/data/data/com.termux/files/usr/bin \
-                /data/data/com.termux/files/usr/bin/uname -m 2>&1); then
-            echo "AArch32 guest executed: $out"
+          proot_bin="$store/runtime/bin/proot"
+          [ -x "$proot_bin" ] || proot_bin=./proot/src/proot
+          if out=$(timeout -k 5 20 env -i LD_LIBRARY_PATH="$store/runtime/lib" \
+                PROOT_TMP_DIR="$store/rootfs-arm/data/data/com.termux/files/usr/tmp" \
+                PATH=/data/data/com.termux/files/usr/bin:/usr/bin:/bin \
+                "$proot_bin" -R "$store/rootfs-arm" /data/data/com.termux/files/usr/bin/uname -m 2>&1); then
+            echo "32-bit ARM guest executed natively: $out"
           else
-            echo "AArch32 probe failed:"
-            echo "$out" | tail -5
+            echo "32-bit ARM execution without QEMU failed:"
+            echo "$out" | tail -6
           fi
