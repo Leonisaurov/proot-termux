@@ -86,7 +86,12 @@ host's seccomp policy returns `EPERM` for QEMU's required `personality(2)` call,
 so local startup remains blocked here. The direct GitHub-hosted runner matrix
 for ARMv7 and i686 has passed. The expanded workflow now also includes native
 x86_64 and runs environment, apt-cache, snapshot, recovery, and isolation
-regressions; that expanded run is pending for this revision.
+regressions. In its first run, x86_64 and AArch64 passed. ARMv7 and i686 passed
+package lifecycle, shared-cache, snapshot/restore, and dpkg recovery checks,
+then exposed that PRoot's process-filtered `/proc/self/maps` prevents 32-bit
+QEMU from reserving its guest address space. The runtime now rejects
+`--isolated=proc` and `--profile android` for those two targets; the corrected
+matrix rerun is pending.
 
 ## Milestones validated this session
 
@@ -97,7 +102,7 @@ regressions; that expanded run is pending for this revision.
 | M3 package management (apt update/install/lifecycle scripts/alternatives) | **PASS** (x86_64 and AArch64 cover lifecycle and interrupted-transaction recovery) |
 | M4 toolchain: clang+make compile→execute loop inside runtime | **PASS** (`built-by-termux-make`, binary runs in-runtime) |
 | M5 cross-arch | Native x86_64 and AArch64 execution **PASS**; ARMv7/i686 direct-runner smoke matrix **PASS**; this host blocks 32-bit QEMU's `personality(2)` query |
-| M6 isolated mode | x86_64 and AArch64 `fs`, `devices`, process visibility, resource limit, and Android profile checks **PASS**; expanded ARMv7/i686 matrix pending |
+| M6 isolated mode | x86_64 and AArch64 `fs`, `devices`, process visibility, resource limit, and Android profile checks **PASS**; ARMv7/i686 process-isolation incompatibility is explicit and covered by the pending rerun |
 
 ## Environment store and Android compatibility (x86_64 and AArch64 integration PASS)
 
@@ -116,7 +121,9 @@ regressions; that expanded run is pending for this revision.
   devices, SysV IPC isolation, and selected kernel syscall restrictions. It
   does not implement Android framework APIs, APK installation, or graphical
   rendering. These assertions passed under x86_64 PRoot and AArch64 QEMU;
-  expanded ARMv7/i686 coverage is pending.
+  32-bit ARMv7/i686 QEMU cannot use PRoot's process filtering because QEMU
+  needs host `/proc/self/maps`; the runtime rejects that combination. The
+  corrected ARMv7/i686 matrix rerun is pending.
 
 ## Rootless PRoot follow-up
 

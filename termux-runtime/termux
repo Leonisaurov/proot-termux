@@ -840,6 +840,11 @@ cmd_run() {
     [ "$requested_backend" = auto ] && requested_backend=proot
     [ "$requested_backend" = proot ] || { bad "resource isolation and limits require --backend proot"; return 2; }
   fi
+  if [ "$isolate_proc" = 1 ] && [ "$TARGET_ARCH" != "$HOST_ARCH" ] &&
+      { [ "$TARGET_ARCH" = arm ] || [ "$TARGET_ARCH" = i686 ]; }; then
+    bad "process isolation cannot be combined with 32-bit QEMU ($TARGET_ARCH): PRoot filters /proc/self/maps, which QEMU needs to reserve its guest address space"
+    return 2
+  fi
   PROOT_QEMU_NO_HOST_ROOT=0
   if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
     local qemu_path

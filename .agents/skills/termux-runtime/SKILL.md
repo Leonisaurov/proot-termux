@@ -97,6 +97,8 @@ The CLI exposes granular `--isolated=fs,net,proc,devices,resources` capabilities
 
 `--profile android` is a limited PRoot behavior profile: it runs with app UID 10001, hides the host workspace and process view, exposes the minimal device set, isolates SysV IPC, and applies selected syscall restrictions (swap, BPF, perf, and handle). PRoot's ID translation and permission emulation are useful for selected permission behavior, but the profile is not a general Android permission manager. The runtime does not recreate Android framework APIs, APK installation, graphical rendering, the Termux Android application, or Android itself. Before claiming an Android behavior is emulated, verify the current profile implementation and add a test that demonstrates it. Keep Android policy in the runtime adapter; add a PRoot core feature only when it is generic and useful outside Termux too.
 
+PRoot process isolation filters `/proc/self/maps`; 32-bit QEMU needs those host mappings to reserve its guest address space. Therefore `--isolated=proc` and `--profile android` are rejected for ARMv7/i686 QEMU targets with an actionable error. Keep ordinary package/runtime operations and independent isolation controls available for those targets; do not work around the conflict by hiding the QEMU failure.
+
 ## Runtime store and environments
 
 The runtime store contains native and additional architecture rootfs images plus runtime binaries/libraries. Named environments provide create/list/snapshot/snapshots/restore/delete commands:

@@ -107,7 +107,9 @@ executable read-only. `--isolated=devices` provides a minimal device view and
 omits host `/sys`; `--isolated=resources` enables PRoot resource controls.
 `--profile android` combines app UID 10001 and its PRoot ownership/permission
 view, filesystem/process/device visibility controls, SysV IPC isolation, and
-selected syscall restrictions.
+selected syscall restrictions. PRoot process isolation is incompatible with
+32-bit ARMv7/i686 QEMU because QEMU needs host mappings from `/proc/self/maps`;
+the runtime rejects `--isolated=proc` and the Android profile for those targets.
 It does not recreate Android framework APIs, APK installation, or UI. Request
 combinations with `--isolated=fs,net,proc,devices`; these controls reduce
 exposure but do not create a complete security boundary.

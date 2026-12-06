@@ -77,6 +77,10 @@ Useful option groups include:
 
 These are syscall/path emulations, not complete isolation. In particular, `-0` only fakes identity and selected operation results; it does not grant host root or reproduce all of `fakeroot`. Resource flags also have different sides: CPU affinity, nice, and FD limits affect the host PRoot/tracees; memory and process limits are enforced on guest tracees. Read `--help` and the relevant test before promising semantics.
 
+### PRoot process filtering with QEMU user mode
+
+When PRoot's `--proc-isolated`/process-isolation extension filters `/proc/self/maps`, 32-bit QEMU user-mode cannot reliably reserve a guest address base. In this repository, the Termux runtime rejects `--isolated=proc` and the Android profile for ARMv7/i686 QEMU targets and explains the conflict. Do not bypass the check or claim the combination works. Validate other process-isolation changes with a native or 64-bit QEMU target, then separately verify that 32-bit runtime/package operations still work without process filtering.
+
 ### Network policy and control-fd
 
 `--net-policy deny` blocks by default; allow rules cannot override deny rules. Domain rules are resolved by the tracer and fixed for the session. With `--control-fd`, wildcard destinations may be handed to the PRCT harness as unknown decisions, but the harness must still authorize them. Malformed messages, EOF, and timeouts fail closed. A unit test of the codec is not enough: test the live harness while PRoot is running.

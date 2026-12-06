@@ -52,23 +52,28 @@
    the guest sees a desktop Linux kernel. Packages relying on Android-specific
    behavior need the proot backend's emulation extensions (proc-isolated,
    virtual_net) — these are opt-in, not default.
-8. **Provisioning-time adaptations** (documented in ARCHITECTURE.md): passwd
+8. **PRoot process isolation conflicts with 32-bit QEMU.** Its `/proc/self/maps`
+   filtering hides the host mappings QEMU needs to select a guest address base.
+   The CLI rejects `--isolated=proc` and `--profile android` for ARMv7/i686
+   QEMU targets with an explanation. Those targets still support normal runs,
+   package operations, snapshots, caches, and other PRoot controls.
+9. **Provisioning-time adaptations** (documented in ARCHITECTURE.md): passwd
    entries for uid 0/10001, empty `resolv.conf`/`hosts` placeholders, uid shim
    copied into the prefix. These change the *runtime copy* only; genuine
    Termux binaries are never modified.
-9. **listdir variance** in B4 (ns 2.6× host reference) is not yet explained
+10. **listdir variance** in B4 (ns 2.6× host reference) is not yet explained
    with paired measurements; flagged for the CI harness rather than claimed
    as a property.
 
 ## Infrastructure
 
-10. `ghcr.io/leonisaurov/package-builder` image inspection deferred (GHCR
+11. `ghcr.io/leonisaurov/package-builder` image inspection deferred (GHCR
     anonymous manifest API requires auth); the OCI pull path used for
     termux-docker will be reused once credentials are available.
-11. Benchmarks in this v1 harness are single-run medians on a sandbox host;
+12. Benchmarks in this v1 harness are single-run medians on a sandbox host;
     CI will use alternating paired runs (the repo's established methodology)
     and publish raw results.
-12. Environments use reflink copies where supported and independent full copies
+13. Environments use reflink copies where supported and independent full copies
     otherwise; they do not hardlink mutable rootfs files. Snapshots duplicate
     the visible tree via the same reflink-first strategy. The apt `.deb` archive
     cache is shared per architecture; cache pruning, quotas, and proxy-cache

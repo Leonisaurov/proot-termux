@@ -90,7 +90,11 @@ execution working in filesystem-isolated mode without binding host `/tmp`.
 profile combines app UID 10001, filesystem/process/device controls, SysV IPC
 isolation, and selected syscall restrictions (`swap`, `bpf`, `perf`, and
 `handle`). These choices model a limited process environment; they do not
-provide Android framework APIs or a complete kernel/security boundary.
+provide Android framework APIs or a complete kernel/security boundary. PRoot's
+process isolation filters `/proc/self/maps`, which 32-bit QEMU needs when
+reserving a guest address space. The runtime rejects `--isolated=proc` and
+`--profile android` for ARMv7/i686 QEMU targets; the other profile behaviors
+remain available on native x86_64 and AArch64 QEMU.
 
 For a non-native target, the CLI selects the matching Termux OCI platform,
 uses PRoot's `-q` integration to launch the host's QEMU user emulator, and

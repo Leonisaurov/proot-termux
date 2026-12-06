@@ -225,30 +225,45 @@ else
 fi
 
 echo "=== Testing Android compatibility and stronger isolation ==="
-permission_dir="$env_root/data/data/com.termux/files/usr/tmp/android-permissions"
-permission_ok_host="$permission_dir/owner-readable"
-permission_denied_host="$permission_dir/owner-denied"
-permission_ok_guest="/data/data/com.termux/files/usr/tmp/android-permissions/owner-readable"
-permission_denied_guest="/data/data/com.termux/files/usr/tmp/android-permissions/owner-denied"
-mkdir -p "$permission_dir"
-printf 'app-owned readable file\n' > "$permission_ok_host"
-printf 'app-owned denied file\n' > "$permission_denied_host"
-chmod 600 "$permission_ok_host"
-chmod 000 "$permission_denied_host"
-sleep 120 &
-host_pid=$!
-android_out="$("$TERMUX_CLI" run --profile android --arch "$ARCH" --env "$ENV_NAME" -- \
-    bash -c 'test "$(id -u)" = 10001 && test "$(stat -c %u "$3")" = 10001 && test -r "$3" && test ! -r "$4" && test ! -e /host-rootfs && test ! -e "$1" && test ! -e "/proc/$2" && ! kill -0 "$2" 2>/dev/null && test -c /dev/null && test ! -e /sys/kernel && printf android-profile-ok' \
-    termux-android-test "$sentinel" "$host_pid" "$permission_ok_guest" "$permission_denied_guest")"
-kill "$host_pid" 2>/dev/null || true
-wait "$host_pid" 2>/dev/null || true
-host_pid=""
-printf '%s\n' "$android_out" | rg -q 'android-profile-ok' || {
-    echo "FAIL: Android compatibility profile did not enforce its tested view" >&2
-    printf '%s\n' "$android_out" >&2
-    exit 1
-}
-echo "  ok - app UID and file permissions, private filesystem view, process filtering, minimal devices, and hidden sysfs"
+if [ "$ARCH" = armv7 ] || [ "$ARCH" = i686 ]; then
+    for isolation_option in --isolated=proc --profile android; do
+        if "$TERMUX_CLI" run "$isolation_option" --arch "$ARCH" --env "$ENV_NAME" -- true >"$FIX/profile-blocked.out" 2>&1; then
+            echo "FAIL: $isolation_option unexpectedly enabled process isolation with 32-bit QEMU" >&2
+            exit 1
+        fi
+        rg -q 'process isolation cannot be combined with 32-bit QEMU' "$FIX/profile-blocked.out" || {
+            echo "FAIL: $isolation_option rejection did not explain the proc/maps conflict" >&2
+            cat "$FIX/profile-blocked.out" >&2
+            exit 1
+        }
+    done
+    echo "  ok - 32-bit QEMU reports its PRoot process-isolation incompatibility"
+else
+    permission_dir="$env_root/data/data/com.termux/files/usr/tmp/android-permissions"
+    permission_ok_host="$permission_dir/owner-readable"
+    permission_denied_host="$permission_dir/owner-denied"
+    permission_ok_guest="/data/data/com.termux/files/usr/tmp/android-permissions/owner-readable"
+    permission_denied_guest="/data/data/com.termux/files/usr/tmp/android-permissions/owner-denied"
+    mkdir -p "$permission_dir"
+    printf 'app-owned readable file\n' > "$permission_ok_host"
+    printf 'app-owned denied file\n' > "$permission_denied_host"
+    chmod 600 "$permission_ok_host"
+    chmod 000 "$permission_denied_host"
+    sleep 120 &
+    host_pid=$!
+    android_out="$("$TERMUX_CLI" run --profile android --arch "$ARCH" --env "$ENV_NAME" -- \
+        bash -c 'test "$(id -u)" = 10001 && test "$(stat -c %u "$3")" = 10001 && test -r "$3" && test ! -r "$4" && test ! -e /host-rootfs && test ! -e "$1" && test ! -e "/proc/$2" && ! kill -0 "$2" 2>/dev/null && test -c /dev/null && test ! -e /sys/kernel && printf android-profile-ok' \
+        termux-android-test "$sentinel" "$host_pid" "$permission_ok_guest" "$permission_denied_guest")"
+    kill "$host_pid" 2>/dev/null || true
+    wait "$host_pid" 2>/dev/null || true
+    host_pid=""
+    printf '%s\n' "$android_out" | rg -q 'android-profile-ok' || {
+        echo "FAIL: Android compatibility profile did not enforce its tested view" >&2
+        printf '%s\n' "$android_out" >&2
+        exit 1
+    }
+    echo "  ok - app UID and file permissions, private filesystem view, process filtering, minimal devices, and hidden sysfs"
+fi
 
 resource_out="$(run_env --isolated=resources --cpu-limit 1 -- nproc)"
 [ "$resource_out" = 1 ] || { echo "FAIL: CPU limit was not reflected to the guest: $resource_out" >&2; exit 1; }
