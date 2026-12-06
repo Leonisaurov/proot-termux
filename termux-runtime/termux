@@ -982,8 +982,11 @@ ns_env_prep() {
   local APT_CACHE="${TERMUX_NS_APT_CACHE:-}"
   local STORAGE_DIR="${TERMUX_NS_STORAGE_DIR:-}"
   local STORAGE_MODE="${TERMUX_NS_STORAGE_ACCESS:-rw}"
-  mkdir -p "$R/host" "$R/proc" "$R/sys" "$R/dev" "$R/etc"
-  touch "$R/etc/resolv.conf" "$R/etc/hosts"
+  # Keep the mount targets in place without paying a fork per run.
+  [ -d "$R/host" ] && [ -d "$R/proc" ] && [ -d "$R/sys" ] && [ -d "$R/dev" ] && [ -d "$R/etc" ] ||
+    mkdir -p "$R/host" "$R/proc" "$R/sys" "$R/dev" "$R/etc"
+  [ -e "$R/etc/resolv.conf" ] && [ -e "$R/etc/hosts" ] ||
+    touch "$R/etc/resolv.conf" "$R/etc/hosts"
   [ "$HOST_BINDS" = 1 ] && mount --rbind "$(pwd)" "$R/host"
   mount --rbind /proc "$R/proc"
   mount --rbind /sys  "$R/sys"
@@ -1005,17 +1008,46 @@ ns_env_prep() {
       mount -o remount,bind,ro "$R/sdcard" || return 1
     fi
   fi
-  local -a bionic_preload=()
-  if [ -f "$R$TERMUX_PREFIX/lib/libbionic-compat.so" ]; then
-    bionic_preload=("$TERMUX_PREFIX/bin/bash" -c 'export LD_PRELOAD="$1${LD_PRELOAD:+ $LD_PRELOAD}"; shift; exec "$@"' termux-runtime "$TERMUX_PREFIX/lib/libbionic-compat.so")
-  fi
-  env PATH="$TERMUX_PREFIX/bin" HOME="$TERMUX_HOME" TMPDIR="$TERMUX_PREFIX/tmp" \
-      PREFIX="$TERMUX_PREFIX" SHELL="$TERMUX_PREFIX/bin/bash" \
-      TERM="${TERM:-xterm-256color}" LANG="${LANG:-C.UTF-8}" \
-      /usr/sbin/chroot "$R" "${bionic_preload[@]}" "$@"
+  # env is the small guest binary; setting the preload here (instead of on
+  # chroot) keeps the host loader from complaining about a guest path.
+  local -a guest_env=("$TERMUX_PREFIX/bin/env" "PATH=$TERMUX_PREFIX/bin" "HOME=$TERMUX_HOME" "TMPDIR=$TERMUX_PREFIX/tmp" \
+      "PREFIX=$TERMUX_PREFIX" "SHELL=$TERMUX_PREFIX/bin/bash" \
+      "TERM=${TERM:-xterm-256color}" "LANG=${LANG:-C.UTF-8}")
+  [ -f "$R$TERMUX_PREFIX/lib/libbionic-compat.so" ] &&
+    guest_env+=(LD_PRELOAD="$TERMUX_PREFIX/lib/libbionic-compat.so")
+  /usr/sbin/chroot "$R" "${guest_env[@]}" "$@"
+}
+
+find_ns_launcher() {
+  local binary
+  for binary in "$STORE/runtime/bin/termux-exec-ns" "$RUNTIME_DIR/src/termux-exec-ns"; do
+    if [ -x "$binary" ]; then
+      printf '%s\n' "$binary"
+      return 0
+    fi
+  done
+  return 1
 }
 
 run_ns() {
+  local ns_launcher rc=0
+  # Fast path: the C launcher does unshare, mounts, chroot and exec in one
+  # process. It cannot bind storage or the apt cache, so those keep using the
+  # unshare path below.
+  if ns_launcher="$(find_ns_launcher)" && [ -z "$STORAGE_HOST_DIR" ] && [ -z "$APT_CACHE_HOST" ]; then
+    local -a launcher_args=("$ROOTFS")
+    [ "$HOST_BINDS" = 1 ] || launcher_args+=(--no-host-bind)
+    launcher_args+=(--root-id --)
+    local -a guest_env=("$TERMUX_PREFIX/bin/env" "PATH=$TERMUX_PREFIX/bin" "HOME=$TERMUX_HOME" "TMPDIR=$TERMUX_PREFIX/tmp" \
+        "PREFIX=$TERMUX_PREFIX" "SHELL=$TERMUX_PREFIX/bin/bash" \
+        "TERM=${TERM:-xterm-256color}" "LANG=${LANG:-C.UTF-8}")
+    [ -f "$ROOTFS$TERMUX_PREFIX/lib/libbionic-compat.so" ] &&
+      guest_env+=(LD_PRELOAD="$TERMUX_PREFIX/lib/libbionic-compat.so")
+    PATH="$TERMUX_PREFIX/bin" "$ns_launcher" "${launcher_args[@]}" "${guest_env[@]}" "$@" || rc=$?
+    # 125 means the launcher died before exec (e.g. uid_map blocked).
+    [ "$rc" = 125 ] || return "$rc"
+    warn "the namespace launcher was blocked; falling back to unshare"
+  fi
   # shellcheck disable=SC2086
   TERMUX_NS_PREP="$(declare -f ns_env_prep)" \
   TERMUX_NS_ROOTFS="$ROOTFS" \

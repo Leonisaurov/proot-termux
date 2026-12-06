@@ -228,3 +228,31 @@ print `probe-ok` with the shim and fail with `cannot locate symbol
 pending; local runs passed on x86_64 (ns) and AArch64 (proot + QEMU), and the
 ARMv7/i686 shims and probes build cleanly but have no local 32-bit rootfs to
 execute against.
+
+## Namespace launcher fast path (local verification, 2026-12-06)
+
+Per-invocation latency of `termux run ... -- true` on this x86_64 host,
+20 runs per sample, interleaved samples:
+
+| Path | Time |
+|---|---:|
+| `--backend proot` | ~62 ms |
+| `--backend ns` through util-linux `unshare` + bash prep | ~53 ms |
+| `--backend ns` through the C launcher (`termux-exec-ns`) | ~34 ms |
+
+The launcher alone takes ~8 ms vs ~54 ms for the unshare path. It performs
+unshare, uid/gid maps, mounts, chroot and exec in one process instead of
+forking `mount` seven times plus `bash`, `chroot` and `env`.
+
+The launcher had never worked: it read `getuid()` after
+`unshare(CLONE_NEWUSER)`, where the uid is unmapped and reports nobody
+(65534), so the kernel rejected the `uid_map` write. It now captures the host
+ids before unshare, maps guest root with `--root-id` (the default runtime path)
+or the Termux app uid 10001 (the Android-faithful mode), searches PATH, and
+exits 125 on failure so the CLI falls back to the unshare path. Requests that
+need storage binds or the shared apt cache keep using unshare.
+
+The ns prep also skips its per-run `mkdir`/`touch` when the mount targets
+already exist, and the guest bash wrapper became the guest `env`, so the host
+loader no longer reports the guest-only shim path. The full x86_64 matrix
+passed with the fast path.
