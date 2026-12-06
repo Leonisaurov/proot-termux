@@ -226,17 +226,21 @@ fi
 
 echo "=== Testing Android compatibility and stronger isolation ==="
 if [ "$ARCH" = armv7 ] || [ "$ARCH" = i686 ]; then
-    for isolation_option in --isolated=proc --profile android; do
-        if "$TERMUX_CLI" run "$isolation_option" --arch "$ARCH" --env "$ENV_NAME" -- true >"$FIX/profile-blocked.out" 2>&1; then
-            echo "FAIL: $isolation_option unexpectedly enabled process isolation with 32-bit QEMU" >&2
+    check_process_isolation_rejected() {
+        local label="$1"
+        shift
+        if "$TERMUX_CLI" run "$@" --arch "$ARCH" --env "$ENV_NAME" -- true >"$FIX/profile-blocked.out" 2>&1; then
+            echo "FAIL: $label unexpectedly enabled process isolation with 32-bit QEMU" >&2
             exit 1
         fi
         rg -q 'process isolation cannot be combined with 32-bit QEMU' "$FIX/profile-blocked.out" || {
-            echo "FAIL: $isolation_option rejection did not explain the proc/maps conflict" >&2
+            echo "FAIL: $label rejection did not explain the proc/maps conflict" >&2
             cat "$FIX/profile-blocked.out" >&2
             exit 1
         }
-    done
+    }
+    check_process_isolation_rejected '--isolated=proc' --isolated=proc
+    check_process_isolation_rejected '--profile android' --profile android
     echo "  ok - 32-bit QEMU reports its PRoot process-isolation incompatibility"
 else
     permission_dir="$env_root/data/data/com.termux/files/usr/tmp/android-permissions"
