@@ -1164,7 +1164,8 @@ run_native() {
     return 126
   fi
   exec env LD_LIBRARY_PATH="$ROOTFS/system/lib64:$ROOTFS$TERMUX_PREFIX/lib" \
-      PATH="$TERMUX_PREFIX/bin" HOME="$TERMUX_HOME" "$@"
+      PATH="$TERMUX_PREFIX/bin" HOME="$TERMUX_HOME" \
+      TERM="${TERM:-xterm-256color}" "$@"
 }
 
 # ----------------------------------------------------------------------------

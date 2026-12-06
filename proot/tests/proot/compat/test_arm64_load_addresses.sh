@@ -23,8 +23,27 @@ fail() { echo "FAIL: $*" >&2; FAILS=$((FAILS + 1)); }
 pass() { echo "  ok - $*"; }
 
 [ -x "$LAUNCHER" ] || { echo "SKIP: falta $LAUNCHER"; exit 0; }
+# termux-isolated usa rutas fijas de Termux; fuera de Termux no hay proot ahí.
+launcher_prefix=$(sed -n 's/^TERMUX_PREFIX=//p' "$LAUNCHER" | head -1)
+launcher_prefix=${launcher_prefix:-/data/data/com.termux/files/usr}
+[ -x "$launcher_prefix/bin/proot" ] ||
+	{ echo "SKIP: termux-isolated necesita $launcher_prefix/bin/proot"; exit 0; }
 [ -f "$PROBE_SRC" ] || { echo "SKIP: falta $PROBE_SRC"; exit 0; }
 command -v clang >/dev/null 2>&1 || { echo "SKIP: falta clang para el probe de mmap"; exit 0; }
+
+# El launcher es un script con shebang de Termux; en hosts Linux sin ese
+# intérprete se ejecuta con el bash del host.
+launch_launcher() {
+	local interp
+	interp=$(head -1 "$LAUNCHER")
+	interp=${interp#\#!}
+	interp=${interp%% *}
+	if [ -x "$interp" ]; then
+		"$LAUNCHER" "$@"
+	else
+		bash "$LAUNCHER" "$@"
+	fi
+}
 
 FIX=$(mktemp -d "$TMPDIR/proot-addrs.XXXXXX") || exit 1
 cleanup() { [ -n "${FIX:-}" ] && rm -rf -- "$FIX"; }
@@ -43,7 +62,7 @@ if ! "$FIX/big_mmap" >"$FIX/native.txt" 2>&1; then
 fi
 pass "host reserva 256 GiB"
 
-out=$("$LAUNCHER" --termux-paths --rw-dir "$TMPDIR" -- "$FIX/big_mmap" 2>&1)
+out=$(launch_launcher --termux-paths --rw-dir "$TMPDIR" -- "$FIX/big_mmap" 2>&1)
 rc=$?
 if [ "$rc" -ne 0 ] || ! printf '%s' "$out" | grep -q 'OK mmap 256 GiB'; then
 	fail "guest no pudo reservar 256 GiB (rc=$rc): $(printf '%s' "$out" | tail -2)"

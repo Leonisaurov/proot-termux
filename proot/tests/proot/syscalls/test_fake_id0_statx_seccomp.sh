@@ -10,6 +10,10 @@ find_proot() {
 		printf '%s\n' "$PROOT_BIN"
 		return 0
 	fi
+	if [ -n "${PROOT:-}" ] && [ -x "$PROOT" ]; then
+		printf '%s\n' "$PROOT"
+		return 0
+	fi
 	for candidate in "$ROOT/build-host/proot" "$ROOT/src/proot"; do
 		if [ -x "$candidate" ]; then
 			printf '%s\n' "$candidate"

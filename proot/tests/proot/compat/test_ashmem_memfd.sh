@@ -24,6 +24,9 @@ fail() { echo "FAIL: $*" >&2; FAILS=$((FAILS + 1)); }
 pass() { echo "  ok - $*"; }
 
 [ -x "$PROOT" ] || { echo "SKIP: falta $PROOT (ejecuta ./proot/scripts/build-native.sh -i)"; exit 0; }
+# La extensión ashmem_memfd solo se registra en builds Bionic/Android.
+"$PROOT" --help 2>&1 | grep -q -- '--ashmem-memfd' ||
+    { echo "SKIP: $PROOT no incluye --ashmem-memfd (build no-Bionic)"; exit 0; }
 command -v clang >/dev/null 2>&1 || { echo "SKIP: falta clang para el probe de memfd"; exit 0; }
 
 FIX=$(mktemp -d "$TMPDIR/proot-ashmem.XXXXXX") || exit 1
