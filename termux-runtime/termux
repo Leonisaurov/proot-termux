@@ -515,8 +515,20 @@ copy_host_ca_bundle() {
 # The OCI image ships Android 9 system libraries while current Termux packages
 # reference libc symbols that Bionic exports since Android 11.
 install_bionic_compat() {
-  local rootfs="$1" shim="$STORE/runtime/lib/libbionic-compat-$TARGET_ARCH.so" libdir
+  local rootfs="$1" shim="$STORE/runtime/lib/libbionic-compat-$TARGET_ARCH.so"
   [ -f "$shim" ] || return 0
+  _install_bionic_compat_into "$rootfs" "$shim" || return 1
+  # Existing environments copy the rootfs at creation time: refresh them too
+  # so they get the current shim instead of silently running without it.
+  local env_root
+  for env_root in "$STORE/envs/$TARGET_ARCH"/*/rootfs; do
+    [ -d "$env_root" ] || continue
+    _install_bionic_compat_into "$env_root" "$shim" || return 1
+  done
+}
+
+_install_bionic_compat_into() {
+  local rootfs="$1" shim="$2" libdir
   cp -f "$shim" "$rootfs$TERMUX_PREFIX/lib/libbionic-compat.so" 2>/dev/null || return 1
   # A 32-bit guest needs its own uid shim for the ns package path.
   if [ -f "$STORE/runtime/lib/libuidshim-$TARGET_ARCH.so" ]; then
