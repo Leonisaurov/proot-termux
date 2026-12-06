@@ -281,3 +281,23 @@ Verified on this x86_64 host with the i686 rootfs (no QEMU):
 
 The probe runs a real guest binary and the runtime fails with an actionable
 error when it does not work, instead of silently falling back to QEMU.
+
+## Native ABI under PRoot (local verification, 2026-12-06)
+
+PRoot does not emulate instructions; it translates syscalls.  When the kernel
+itself can execute the guest ELF (IA32 on x86_64, AArch32 on aarch64), a 32-bit
+Termux rootfs runs under PRoot at native speed with no QEMU.  Verified here
+with the i686 rootfs inside a PID namespace (32-bit Bionic rejects
+PIDs > 65535, and this host has large PIDs):
+
+- `proot -R rootfs-i686 uname -m` -> `i686`.
+- `proot -i 10001:10001 -R rootfs-i686 apt-get -s install vim` completes.
+
+The runtime now probes this (`doctor` reports `abi_native`) and skips QEMU when
+it works; `termux run|install|apt` use PRoot directly.  The probe is skipped
+immediately when the shell PID already exceeds 65535, and only negative
+results are cached in `$STORE/metadata/native-abi-<arch>` (remove it to
+re-probe).  On GitHub's hosted runners, user namespaces are blocked by the
+Ubuntu AppArmor policy (`uid_map` writes fail), so PRoot plus this probe is the
+best available path for 32-bit targets; ARMv7 on x86_64 still needs QEMU
+because the kernel cannot run ARM code.

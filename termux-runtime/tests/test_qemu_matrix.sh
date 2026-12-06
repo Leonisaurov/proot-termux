@@ -118,14 +118,23 @@ if printf '%s\n' "$doctor_json" | jq -e '.host_arch == .target_arch' >/dev/null;
     BACKEND="$(printf '%s\n' "$doctor_json" | jq -r '.selected_backend')"
     echo "  ok - doctor selects a native execution backend"
 else
-    printf '%s\n' "$doctor_json" | jq -e \
-        '.qemu_runtime == 1 and .selected_backend == "proot+qemu"' >/dev/null || {
-            printf 'FAIL: QEMU preflight did not pass: %s\n' "$doctor_json" >&2
+    if printf '%s\n' "$doctor_json" | jq -e '.abi_native == 1' >/dev/null; then
+        printf '%s\n' "$doctor_json" | jq -e '.selected_backend == "proot"' >/dev/null || {
+            printf 'FAIL: native ABI preflight did not pass: %s\n' "$doctor_json" >&2
             exit 1
         }
+        echo "  ok - doctor selects proot with native $ARCH execution"
+    else
+        printf '%s\n' "$doctor_json" | jq -e \
+            '.qemu_runtime == 1 and .selected_backend == "proot+qemu"' >/dev/null || {
+                printf 'FAIL: QEMU preflight did not pass: %s\n' "$doctor_json" >&2
+                exit 1
+            }
+        echo "  ok - doctor selects proot+qemu"
+    fi
     BACKEND="proot"
-    echo "  ok - doctor selects proot+qemu"
 fi
+ABI_NATIVE="$(printf '%s\n' "$doctor_json" | jq -r '.abi_native // 0')"
 
 "$TERMUX_CLI" env create "$ENV_NAME" --arch "$ARCH"
 env_root="$TERMUX_RUNTIME_STORE/envs/$TARGET_ARCH/$ENV_NAME/rootfs"
@@ -337,7 +346,7 @@ fi
 
 echo "=== Testing Android compatibility and stronger isolation ==="
 profile_process_filter=1
-if [ "$ARCH" = armv7 ] || [ "$ARCH" = i686 ]; then
+if [ "$ABI_NATIVE" = 0 ] && { [ "$ARCH" = armv7 ] || [ "$ARCH" = i686 ]; }; then
     check_process_isolation_rejected() {
         local label="$1"
         shift

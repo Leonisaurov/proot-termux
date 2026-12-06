@@ -126,6 +126,9 @@
     kernel (IA32 on x86_64, AArch32 on aarch64) after an actual probe, and
     fails with an actionable error instead of silently using QEMU. 32-bit
     Bionic refuses PIDs above 65535, so this path runs the guest in a PID
-    namespace where it is PID 1. The QEMU path remains the default (`auto`).
-    Package operations additionally need the per-architecture uid shim built
-    by `scripts/build-bionic-compat.sh` (requires an NDK).
+    namespace where it is PID 1. The PRoot backend also skips QEMU when the
+    kernel can execute the guest ELF natively; `doctor` reports `abi_native`
+    and the probe is skipped when the shell PID already exceeds 65535. The
+    QEMU path remains the default (`auto`) when the probe fails. Package
+    operations additionally need the per-architecture uid shim built by
+    `scripts/build-bionic-compat.sh` (requires an NDK).
