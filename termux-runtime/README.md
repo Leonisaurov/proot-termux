@@ -23,6 +23,7 @@ efficiently as possible.
 ./termux env usage --arch aarch64
 ./termux env clean work --arch aarch64
 ./termux run --profile android -- bash
+./termux run --profile android --android-api-level 35 -- getprop ro.build.version.sdk
 ./termux run --profile android --storage-dir "$HOME/shared-files" -- ls /storage/emulated/0
 ./termux run --isolated=landlock -- ./build-script.sh
 ./termux env export work work.tar.gz
@@ -80,7 +81,8 @@ guest filesystem view but is not a complete security sandbox.
       emulated-storage paths, with read-only access available
 - [x] Optional Landlock host write confinement when supported by the kernel
 - [x] Limited Android compatibility profile for app identity, filesystem and
-      process visibility, devices, SysV IPC, and selected kernel interfaces
+      process visibility, devices, SysV IPC, selected kernel interfaces, and
+      a read-only `getprop` subset
 
 Read `docs/ARCHITECTURE.md` for the evidence-based decision record,
 `docs/EXPERIMENTS.md` for what was actually run, `docs/LIMITATIONS.md` for
@@ -101,6 +103,16 @@ backend runs as the Termux app UID and supports package installs without
 `sudo`. Use `termux install --backend proot <package>` to select it directly.
 Setup copies the host CA bundle into the runtime so HTTPS verification remains
 enabled when accessing repositories through the host's configured proxy.
+
+## Validation
+
+From `termux-runtime/`, run `bash tests/test_env_store.sh` for isolated
+environment, safe archive, snapshot-retention, and cache-pruning checks. Run
+`bash tests/test_qemu_matrix.sh ARCH` for the full runtime and Android-profile
+matrix on `x86_64`, `aarch64`, `armv7`, or `i686`; cross-architecture cases
+need static QEMU user emulators, and package tests need network access to the
+Termux repository. The GitHub workflow builds the helpers and runs this matrix
+on direct Ubuntu runners.
 
 `termux env create NAME` makes a separate mutable rootfs for one architecture.
 Reflink-capable filesystems share unchanged data with copy-on-write; other
@@ -162,8 +174,13 @@ Android profile without PRoot's process filter. In that partial profile the
 host process view stays visible; add `--isolated=namespaces` to isolate it with
 a PID namespace when the host supports it. The Android profile uses PRoot's
 full ptrace path instead of its seccomp fast path so the selected syscall
-results are emulated consistently; this adds syscall overhead.
-It does not recreate Android framework APIs, APK installation, or UI. Request
+results are emulated consistently; this adds syscall overhead. The profile
+also provides a read-only `getprop` catalog for API level, Android release,
+and the selected CPU ABI; `--android-api-level` selects that compatibility
+level (default 35). Unknown properties return empty, and property writes are
+rejected. This is a command-line adapter, not Android's property service.
+It does not recreate Binder, `Build.VERSION`, permission-controller APIs, APK
+installation, or UI. Request
 combinations with `--isolated=fs,net,proc,devices`; these controls reduce
 exposure but do not create a complete security boundary.
 

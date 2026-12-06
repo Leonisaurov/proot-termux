@@ -158,13 +158,25 @@ OpenSSL, SQLite, and Make workloads, then used Termux clang 21 to build and run
 a Bionic executable in the rootfs. A local `.deb` also installed through the
 runtime CLI.
 
-## Additional runtime controls (implementation added; validation pending)
+## Additional runtime controls (local verification, 2026-12-06)
 
-The current worktree adds explicit host-directory storage binds at
-`/storage/emulated/0` and Android's common aliases, read-only storage access,
-an optional Landlock write-confinement helper, environment archive import and
-export, timestamp-based snapshot retention, and soft apt archive cache trimming
-with a per-architecture lock. These are implementation notes, not passing test
-results: the integration matrix and a Landlock-capable host have not yet
-verified these paths. The successful Linux namespace path also remains
-unverified because hosted runners previously denied the required namespaces.
+- `tests/test_env_store.sh` passed on x86_64. It covers snapshot retention,
+  explicit pruning, archive export/import, path-traversal archive rejection,
+  cache trimming by age/size, and refusal to trim while the shared cache lock
+  is held.
+- `tests/test_qemu_matrix.sh x86_64` passed on this Cloud host. It verified the
+  shared directory through `/storage/emulated/0`, `/storage/self/primary`, and
+  `/sdcard`, including read-only enforcement; the Android profile's `getprop`
+  API/release/ABI values and rejected writes; and Landlock's fail-closed result.
+- The runtime helper build completed. `termux doctor` reported Landlock
+  unavailable on this host, so its confinement success path was not exercised
+  locally. The CI matrix now builds the helper and exercises the success path
+  whenever its runner advertises Landlock; otherwise the regression requires
+  the unavailable request to fail closed.
+- Namespace support also remains unavailable here. The matrix checks the
+  fail-closed error path and retains conditional assertions for successful
+  user/mount/PID and network namespace runs on a capable host.
+
+The updated workflow runs the store regressions once and the runtime matrix on
+x86_64, AArch64, ARMv7, and i686. The new cross-architecture property and
+storage assertions will be recorded after that workflow completes.

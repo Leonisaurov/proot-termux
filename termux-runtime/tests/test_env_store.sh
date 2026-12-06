@@ -130,6 +130,59 @@ runtime env snapshot-delete alpha disposable --arch "$ARCH"
 [ ! -e "$STORE/snapshots/$ARCH/alpha/disposable" ] || { echo "FAIL: snapshot-delete kept its target" >&2; exit 1; }
 [ -e "$STORE/snapshots/$ARCH/alpha/baseline" ] || { echo "FAIL: snapshot-delete removed a sibling snapshot" >&2; exit 1; }
 
+echo "=== Testing snapshot retention and environment transfer ==="
+runtime env snapshot beta retain-old --arch "$ARCH"
+runtime env snapshot beta retain-middle --arch "$ARCH"
+runtime env snapshot beta retain-new --keep 2 --arch "$ARCH"
+[ ! -e "$STORE/snapshots/$ARCH/beta/retain-old" ] &&
+  [ -d "$STORE/snapshots/$ARCH/beta/retain-middle/rootfs" ] &&
+  [ -d "$STORE/snapshots/$ARCH/beta/retain-new/rootfs" ] || {
+    echo "FAIL: --keep did not retain the newest two snapshots" >&2
+    exit 1
+  }
+runtime env snapshot-delete beta retain-middle --arch "$ARCH"
+runtime env snapshot-delete beta retain-new --arch "$ARCH"
+runtime env snapshot beta prune-old --arch "$ARCH"
+runtime env snapshot beta prune-newer --arch "$ARCH"
+touch -d '@1000000000' "$STORE/snapshots/$ARCH/beta/prune-old"
+touch -d '@1000000001' "$STORE/snapshots/$ARCH/beta/prune-newer"
+runtime env prune beta --keep 1 --arch "$ARCH"
+[ ! -e "$STORE/snapshots/$ARCH/beta/prune-old" ] &&
+  [ -d "$STORE/snapshots/$ARCH/beta/prune-newer/rootfs" ] || {
+    echo "FAIL: explicit prune did not keep the newest snapshot" >&2
+    exit 1
+  }
+
+archive="$FIX/alpha-export.tar.gz"
+runtime env export alpha "$archive" --arch "$ARCH"
+runtime env import "$archive" imported --arch "$ARCH"
+[ "$(cat "$(env_root imported)/alpha-sentinel")" = alpha-only ] &&
+  [ "$(cat "$STORE/envs/$ARCH/imported/arch")" = "$ARCH" ] &&
+  [ "$(cat "$STORE/envs/$ARCH/imported/base-id")" = "$(cat "$STORE/envs/$ARCH/alpha/base-id")" ] || {
+    echo "FAIL: environment export/import did not preserve rootfs metadata and contents" >&2
+    exit 1
+  }
+bad_archive="$FIX/path-traversal.tar.gz"
+python3 - "$bad_archive" <<'PY'
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1], "w:gz") as archive:
+    member = tarfile.TarInfo("rootfs/../../outside/sentinel")
+    member.size = 4
+    archive.addfile(member, __import__("io").BytesIO(b"evil"))
+PY
+if runtime env import "$bad_archive" rejected --arch "$ARCH" >"$FIX/import-rejected.out" 2>&1; then
+  echo "FAIL: environment import accepted a path-traversal archive" >&2
+  exit 1
+fi
+[ ! -e "$STORE/envs/$ARCH/rejected" ] && [ "$(cat "$OUTSIDE/sentinel")" = 'keep me' ] || {
+  echo "FAIL: rejected environment archive changed the store or outside data" >&2
+  exit 1
+}
+runtime env delete imported --arch "$ARCH"
+echo "  ok - snapshot retention, explicit pruning, safe export/import, traversal rejection"
+
 store_usage="$(runtime env usage --arch "$ARCH")"
 if printf '%s\n' "$store_usage" | rg -q '^beta[[:space:]]+environment[[:space:]]'; then
   :
@@ -152,4 +205,35 @@ runtime env clean alpha --arch "$ARCH"
 }
 [ -e "$APT_CACHE/fixture.deb" ] || { echo "FAIL: env clean removed the shared package cache" >&2; exit 1; }
 
-echo "PASS: isolated environments, snapshot restore/delete/clean, usage reporting, and symlink rejection"
+echo "=== Testing size-bounded apt cache pruning ==="
+rm -- "$APT_CACHE/fixture.deb"
+printf 'old!' > "$APT_CACHE/old.deb"
+printf 'middle' > "$APT_CACHE/middle.deb"
+printf 'newest!' > "$APT_CACHE/newest.deb"
+printf 'keep metadata' > "$APT_CACHE/notes.txt"
+touch -d '@1000000000' "$APT_CACHE/old.deb"
+touch -d '@1000000001' "$APT_CACHE/middle.deb"
+touch -d '@1000000002' "$APT_CACHE/newest.deb"
+runtime cache trim --arch "$ARCH" --max-size 7B
+[ ! -e "$APT_CACHE/old.deb" ] && [ ! -e "$APT_CACHE/middle.deb" ] &&
+  [ -f "$APT_CACHE/newest.deb" ] && [ -f "$APT_CACHE/notes.txt" ] || {
+    echo "FAIL: cache trim did not remove oldest .deb files while preserving the limit and non-package files" >&2
+    exit 1
+  }
+mkdir -p "$STORE/locks/apt/$ARCH"
+printf '%s\n' "$$" > "$STORE/locks/apt/$ARCH/pid"
+if runtime cache trim --arch "$ARCH" --max-size 0 >"$FIX/cache-locked.out" 2>&1; then
+  rm -rf -- "$STORE/locks/apt/$ARCH"
+  echo "FAIL: cache trim ignored an active shared-cache lock" >&2
+  exit 1
+fi
+rg -q 'shared apt cache .* is busy' "$FIX/cache-locked.out" || {
+  rm -rf -- "$STORE/locks/apt/$ARCH"
+  echo "FAIL: cache trim lock refusal did not explain the contention" >&2
+  cat "$FIX/cache-locked.out" >&2
+  exit 1
+}
+rm -rf -- "$STORE/locks/apt/$ARCH"
+runtime env delete beta --arch "$ARCH"
+
+echo "PASS: isolated environments, snapshots, safe transfer, cache pruning, and symlink rejection"

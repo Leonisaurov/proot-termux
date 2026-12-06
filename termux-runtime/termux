@@ -337,6 +337,17 @@ find_env_importer() {
   return 1
 }
 
+find_android_getprop() {
+  local binary
+  for binary in "$STORE/runtime/bin/android-getprop.sh" "$RUNTIME_DIR/src/android-getprop.sh"; do
+    if [ -f "$binary" ] && [ ! -L "$binary" ]; then
+      printf '%s\n' "$binary"
+      return 0
+    fi
+  done
+  return 1
+}
+
 probe_qemu_target() {
   local emulator="$1" guest_bash="$ROOTFS$TERMUX_PREFIX/bin/bash"
   [ -x "$guest_bash" ] || return 1
@@ -501,6 +512,7 @@ cmd_setup() {
     mkdir -p "$STORE/runtime/bin" "$STORE/runtime/lib" || return 1
     [ -x "$here/src/termux-landlock" ] && cp -f "$here/src/termux-landlock" "$STORE/runtime/bin/"
     [ -f "$here/src/import_env_archive.py" ] && cp -f "$here/src/import_env_archive.py" "$STORE/runtime/bin/"
+    [ -f "$here/src/android-getprop.sh" ] && cp -f "$here/src/android-getprop.sh" "$STORE/runtime/bin/"
     [ -x "$here/src/libuidshim.so" ] && cp -f "$here/src/libuidshim.so" "$STORE/runtime/lib/"
     [ -x "$here/src/termux-exec-ns" ] && cp -f "$here/src/termux-exec-ns" "$STORE/runtime/bin/"
     [ -x "$here/src/proot" ] && cp -f "$here/src/proot" "$STORE/runtime/bin/"
@@ -582,6 +594,7 @@ PW
   local here; here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   [ -x "$here/src/termux-landlock" ] && cp -f "$here/src/termux-landlock" "$STORE/runtime/bin/"
   [ -f "$here/src/import_env_archive.py" ] && cp -f "$here/src/import_env_archive.py" "$STORE/runtime/bin/"
+  [ -f "$here/src/android-getprop.sh" ] && cp -f "$here/src/android-getprop.sh" "$STORE/runtime/bin/"
   [ -x "$here/src/libuidshim.so" ] && cp -f "$here/src/libuidshim.so" "$STORE/runtime/lib/"
   [ -x "$here/src/termux-exec-ns" ] && cp -f "$here/src/termux-exec-ns" "$STORE/runtime/bin/"
   [ -x "$here/src/proot" ] && cp -f "$here/src/proot" "$STORE/runtime/bin/"
@@ -1016,6 +1029,8 @@ run_proot() {
   proot_options+=("${PROOT_EXTRA_LIMITS[@]}")
   if [ "$PROOT_ANDROID_PROFILE" = 1 ]; then
     proot_options+=(--sysvipc --swap-isolated --bpf-isolated --perf-isolated --handle-isolated)
+    profile_env+=(TERMUX_RUNTIME_ANDROID_API_LEVEL="$PROOT_ANDROID_API_LEVEL"
+        TERMUX_RUNTIME_ANDROID_CPU_ABI="$PROOT_ANDROID_CPU_ABI")
     # Use the full ptrace path so these syscall emulations run before inherited
     # host seccomp policies can short-circuit them with host-specific errors.
     profile_env+=(PROOT_NO_SECCOMP=1)
@@ -1062,6 +1077,14 @@ run_proot() {
     binds+=(-b "$STORAGE_HOST_DIR:/storage/emulated/0:$bind_mode"
         -b "$STORAGE_HOST_DIR:/storage/self/primary:$bind_mode"
         -b "$STORAGE_HOST_DIR:/sdcard:$bind_mode")
+  fi
+  if [ "$PROOT_ANDROID_PROFILE" = 1 ]; then
+    local android_getprop
+    android_getprop="$(find_android_getprop)" || {
+      bad "Android getprop compatibility shim is unavailable"
+      return 1
+    }
+    binds+=(-b "$android_getprop:$TERMUX_PREFIX/bin/getprop:ro")
   fi
   if [ "$HOST_BINDS" = 1 ]; then
     binds+=(-b "$(pwd):/host" -w /host)
@@ -1150,6 +1173,7 @@ cmd_run() {
   local isolate_fs=0 isolate_net=0 isolate_proc=0 isolate_proc_explicit=0 isolate_devices=0 isolate_resources=0 isolate_namespaces=0 isolate_landlock=0
   local android_profile_proc_partial=0
   local limit_cpu="" limit_mem="" limit_fd="" limit_proc="" android_profile=0
+  local android_api_level=35 android_api_level_explicit=0
   local -a resource_limits=()
   local args=()
   while [ $# -gt 0 ]; do
@@ -1165,6 +1189,8 @@ cmd_run() {
       --storage-access) [ $# -ge 2 ] || { bad "--storage-access needs read-only or read-write"; return 2; }; STORAGE_ACCESS="$2"; shift 2;;
       --storage-access=*) STORAGE_ACCESS="${1#--storage-access=}"; shift;;
       --profile) [ $# -ge 2 ] || { bad "--profile needs a value"; return 2; }; profile="$2"; shift 2;;
+      --android-api-level) [ $# -ge 2 ] || { bad "--android-api-level needs a value"; return 2; }; android_api_level="$2"; android_api_level_explicit=1; shift 2;;
+      --android-api-level=*) android_api_level="${1#--android-api-level=}"; android_api_level_explicit=1; shift;;
       --cpu-limit) [ $# -ge 2 ] || { bad "--cpu-limit needs a number"; return 2; }; limit_cpu="$2"; shift 2;;
       --cpu-limit=*) limit_cpu="${1#--cpu-limit=}"; shift;;
       --mem-limit) [ $# -ge 2 ] || { bad "--mem-limit needs a size"; return 2; }; limit_mem="$2"; shift 2;;
@@ -1203,6 +1229,10 @@ cmd_run() {
   case "$profile" in
     android)
       android_profile=1
+      [[ "$android_api_level" =~ ^([2][4-9]|3[0-6])$ ]] || {
+        bad "Android profile API level must be an integer from 24 through 36"
+        return 2
+      }
       isolate_fs=1
       isolate_proc=1
       isolate_devices=1
@@ -1212,6 +1242,10 @@ cmd_run() {
     "") ;;
     *) bad "unknown profile: $profile"; return 2;;
   esac
+  if [ "$android_api_level_explicit" = 1 ] && [ "$android_profile" = 0 ]; then
+    bad "--android-api-level requires --profile android"
+    return 2
+  fi
   [ -n "$limit_cpu" ] && resource_limits+=(--cpu-limit "$limit_cpu")
   [ -n "$limit_mem" ] && resource_limits+=(--mem-limit "$limit_mem")
   [ -n "$limit_fd" ] && resource_limits+=(--fd-limit "$limit_fd")
@@ -1296,6 +1330,13 @@ cmd_run() {
   PROOT_RESOURCE_ISOLATED=$isolate_resources
   PROOT_EXTRA_LIMITS=("${resource_limits[@]}")
   PROOT_ANDROID_PROFILE=$android_profile
+  PROOT_ANDROID_API_LEVEL=$android_api_level
+  case "$TARGET_ARCH" in
+    x86_64) PROOT_ANDROID_CPU_ABI=x86_64;;
+    aarch64) PROOT_ANDROID_CPU_ABI=arm64-v8a;;
+    arm) PROOT_ANDROID_CPU_ABI=armeabi-v7a;;
+    i686) PROOT_ANDROID_CPU_ABI=x86;;
+  esac
   PROOT_NAMESPACE_ISOLATED=$isolate_namespaces
   PROOT_NAMESPACE_NET=$isolate_net
   PROOT_LANDLOCK_ISOLATED=$isolate_landlock
@@ -1511,6 +1552,7 @@ termux — lightweight Termux compatibility layer for Linux (v0.1.0)
                              landlock adds host-kernel write confinement and implies fs isolation
        --profile android     selected Android identity, filesystem, device, process, and kernel behaviors
                              32-bit QEMU leaves PRoot's process filter off for maps compatibility
+       --android-api-level N select the profile's read-only getprop compatibility level (default: 35)
        --storage-dir PATH   explicitly expose this existing host directory at
                              /storage/emulated/0, /storage/self/primary, and /sdcard
        --storage-access read-only|read-write (default: read-write after explicit directory selection)

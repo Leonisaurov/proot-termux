@@ -102,6 +102,13 @@ jobs:
       - name: Build native PRoot
         run: TMPDIR="$RUNNER_TEMP" bash ./proot/scripts/build-native.sh --skip-package
 
+      - name: Build Termux runtime helpers
+        run: bash ./termux-runtime/build.sh
+
+      - name: Test environment snapshots, imports, and cache pruning
+        if: matrix.arch == 'x86_64'
+        run: bash ./termux-runtime/tests/test_env_store.sh
+
       - name: Test PRoot QEMU host-root handling
         run: bash ./proot/tests/proot/compat/test_qemu_no_host_root.sh
 

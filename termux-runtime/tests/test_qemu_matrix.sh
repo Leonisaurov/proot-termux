@@ -148,6 +148,60 @@ if [ "$isolated_out" != "filesystem-isolation-ok" ]; then
 fi
 echo "  ok - isolated guest does not see /host-rootfs or the host sentinel"
 
+echo "=== Testing explicit shared storage mounts ($ARCH) ==="
+storage_host="$FIX/shared storage"
+mkdir -p "$storage_host"
+printf 'host-provided storage\n' > "$storage_host/external.txt"
+storage_out="$(run_env --isolated=fs --storage-dir "$storage_host" -- \
+    bash -c 'test "$(cat /storage/emulated/0/external.txt)" = "host-provided storage" && test "$(cat /storage/self/primary/external.txt)" = "host-provided storage" && printf "written through sdcard\n" > /sdcard/from-guest.txt && cat /sdcard/from-guest.txt')"
+[ "$storage_out" = 'written through sdcard' ] &&
+    [ "$(cat "$storage_host/from-guest.txt")" = 'written through sdcard' ] || {
+        echo "FAIL: explicit shared storage aliases did not provide a bidirectional host view" >&2
+        exit 1
+    }
+if run_env --isolated=fs --storage-dir "$storage_host" --storage-access read-only -- \
+    bash -c 'printf denied > /storage/emulated/0/should-not-write' >"$FIX/storage-read-only.out" 2>&1; then
+    echo "FAIL: read-only shared storage accepted a guest write" >&2
+    exit 1
+fi
+[ ! -e "$storage_host/should-not-write" ] || { echo "FAIL: read-only shared storage changed host data" >&2; exit 1; }
+echo "  ok - /storage/emulated/0, /storage/self/primary, and /sdcard share one explicit directory with read-only enforcement"
+
+if [ "$ARCH" = x86_64 ]; then
+    landlock_doctor="$(printf '%s\n' "$doctor_json" | jq -r '.landlock_write')"
+    if [ "$landlock_doctor" = 1 ]; then
+        landlock_out="$("$TERMUX_CLI" run --backend proot --arch "$ARCH" --env "$ENV_NAME" \
+            --isolated=landlock --storage-dir "$storage_host" -- \
+            bash -c 'printf "rootfs write\n" > "$PREFIX/tmp/landlock-rootfs" && printf "storage write\n" > /storage/emulated/0/landlock-storage && printf landlock-ok')"
+        [ "$landlock_out" = landlock-ok ] &&
+            [ "$(cat "$env_root/data/data/com.termux/files/usr/tmp/landlock-rootfs")" = 'rootfs write' ] &&
+            [ "$(cat "$storage_host/landlock-storage")" = 'storage write' ] || {
+                echo "FAIL: Landlock did not preserve writes to its rootfs and explicitly allowed storage paths" >&2
+                exit 1
+            }
+        if "$TERMUX_CLI" run --backend proot --arch "$ARCH" --env "$ENV_NAME" \
+            --isolated=landlock --storage-dir "$storage_host" --storage-access read-only -- \
+            bash -c 'printf denied > /storage/emulated/0/landlock-read-only' >"$FIX/landlock-read-only.out" 2>&1; then
+            echo "FAIL: Landlock read-only storage accepted a guest write" >&2
+            exit 1
+        fi
+        [ ! -e "$storage_host/landlock-read-only" ] || { echo "FAIL: Landlock read-only storage changed host data" >&2; exit 1; }
+        echo "  ok - Landlock permits the rootfs and explicit writable storage while retaining read-only storage"
+    else
+        if "$TERMUX_CLI" run --backend proot --arch "$ARCH" --env "$ENV_NAME" \
+            --isolated=landlock -- true >"$FIX/landlock-unavailable.out" 2>&1; then
+            echo "FAIL: unavailable Landlock was silently accepted" >&2
+            exit 1
+        fi
+        rg -q 'Landlock write confinement is unavailable' "$FIX/landlock-unavailable.out" || {
+            echo "FAIL: unavailable Landlock request did not fail closed" >&2
+            cat "$FIX/landlock-unavailable.out" >&2
+            exit 1
+        }
+        echo "  ok - unavailable Landlock is reported without falling back"
+    fi
+fi
+
 echo "=== Testing package lifecycle and snapshots ($ARCH) ==="
 install_env tree
 tree_out="$(run_env --isolated=fs -- tree --version)"
@@ -257,6 +311,12 @@ permission_ok_host="$permission_dir/owner-readable"
 permission_denied_host="$permission_dir/owner-denied"
 permission_ok_guest="/data/data/com.termux/files/usr/tmp/android-permissions/owner-readable"
 permission_denied_guest="/data/data/com.termux/files/usr/tmp/android-permissions/owner-denied"
+case "$ARCH" in
+    x86_64) android_abi=x86_64;;
+    aarch64) android_abi=arm64-v8a;;
+    armv7) android_abi=armeabi-v7a;;
+    i686) android_abi=x86;;
+esac
 mkdir -p "$permission_dir"
 printf 'app-owned readable file\n' > "$permission_ok_host"
 printf 'app-owned denied file\n' > "$permission_denied_host"
@@ -264,9 +324,9 @@ chmod 600 "$permission_ok_host"
 chmod 000 "$permission_denied_host"
 sleep 120 &
 host_pid=$!
-android_out="$("$TERMUX_CLI" run --profile android --arch "$ARCH" --env "$ENV_NAME" -- \
-    bash -c 'test "$(id -u)" = 10001 && test "$(stat -c %u "$3")" = 10001 && test -r "$3" && test ! -r "$4" && test ! -e /host-rootfs && test ! -e "$1" && test -c /dev/null && test ! -e /sys/kernel || exit 21; if [ "$5" = 1 ]; then test ! -e "/proc/$2" && ! kill -0 "$2" 2>/dev/null || exit 22; else test -e "/proc/$2" || exit 23; fi; printf android-profile-ok' \
-    termux-android-test "$sentinel" "$host_pid" "$permission_ok_guest" "$permission_denied_guest" "$profile_process_filter")"
+android_out="$("$TERMUX_CLI" run --profile android --android-api-level 33 --arch "$ARCH" --env "$ENV_NAME" -- \
+    bash -c 'test "$(id -u)" = 10001 && test "$(stat -c %u "$3")" = 10001 && test -r "$3" && test ! -r "$4" && test ! -e /host-rootfs && test ! -e "$1" && test -c /dev/null && test ! -e /sys/kernel || exit 21; if [ "$5" = 1 ]; then test ! -e "/proc/$2" && ! kill -0 "$2" 2>/dev/null || exit 22; else test -e "/proc/$2" || exit 23; fi; test "$(getprop ro.build.version.sdk)" = 33 && test "$(getprop ro.build.version.release)" = 13 && test "$(getprop ro.product.cpu.abi)" = "$6" && test "$(getprop ro.product.cpu.abilist)" = "$6" && test -z "$(getprop ro.build.version.security_patch)" && ! getprop ro.build.version.sdk 35 >/dev/null 2>&1 && getprop | grep -q "\[ro.build.version.sdk\]: \[33\]" || exit 24; printf android-profile-ok' \
+    termux-android-test "$sentinel" "$host_pid" "$permission_ok_guest" "$permission_denied_guest" "$profile_process_filter" "$android_abi")"
 kill "$host_pid" 2>/dev/null || true
 wait "$host_pid" 2>/dev/null || true
 host_pid=""
@@ -275,6 +335,19 @@ printf '%s\n' "$android_out" | rg -q 'android-profile-ok' || {
     printf '%s\n' "$android_out" >&2
     exit 1
 }
+default_api="$("$TERMUX_CLI" run --profile android --arch "$ARCH" --env "$ENV_NAME" -- getprop ro.build.version.sdk | tail -n 1)"
+[ "$default_api" = 35 ] || { echo "FAIL: Android profile's default getprop API level was $default_api, expected 35" >&2; exit 1; }
+if [ "$ARCH" = x86_64 ]; then
+    if "$TERMUX_CLI" run --profile android --android-api-level 23 --arch "$ARCH" --env "$ENV_NAME" -- true >"$FIX/android-api-invalid.out" 2>&1; then
+        echo "FAIL: Android profile accepted an unsupported API level" >&2
+        exit 1
+    fi
+    rg -q 'API level must be an integer from 24 through 36' "$FIX/android-api-invalid.out" || {
+        echo "FAIL: invalid Android API level did not report its supported range" >&2
+        cat "$FIX/android-api-invalid.out" >&2
+        exit 1
+    }
+fi
 if [ "$profile_process_filter" = 0 ]; then
     printf '%s\n' "$android_out" | rg -q 'keeps the host process view visible' || {
         echo "FAIL: partial 32-bit Android profile did not explain visible host processes" >&2

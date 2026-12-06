@@ -47,9 +47,11 @@
    fast path for consistent syscall emulation, which adds overhead. On 32-bit
    QEMU the host process view remains visible unless PID namespace isolation
    is available and requested. It does not implement a
-   general Android permission manager, Android framework/API services,
-   APK/package installation, or graphical rendering. Those require additional
-   runtime adapters and behavior-specific tests.
+   general Android permission manager, Binder or Android framework/API
+   services. A small read-only `getprop` shim reports the selected API level,
+   mapped release, and CPU ABI; it does not provide the Android property
+   service, device-specific values, or `Build.VERSION`. APK/package
+   installation and graphical rendering are outside this runtime.
    Shared storage can be explicitly mapped from a caller-selected host
    directory with read-only or read-write access, but this is a normal
    directory bind, not Android's FUSE implementation or scoped-storage policy.
