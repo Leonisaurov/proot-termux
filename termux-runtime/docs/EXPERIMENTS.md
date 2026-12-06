@@ -157,3 +157,14 @@ isolation options directly. The same fallback completed the Python, Git,
 OpenSSL, SQLite, and Make workloads, then used Termux clang 21 to build and run
 a Bionic executable in the rootfs. A local `.deb` also installed through the
 runtime CLI.
+
+## Additional runtime controls (implementation added; validation pending)
+
+The current worktree adds explicit host-directory storage binds at
+`/storage/emulated/0` and Android's common aliases, read-only storage access,
+an optional Landlock write-confinement helper, environment archive import and
+export, timestamp-based snapshot retention, and soft apt archive cache trimming
+with a per-architecture lock. These are implementation notes, not passing test
+results: the integration matrix and a Landlock-capable host have not yet
+verified these paths. The successful Linux namespace path also remains
+unverified because hosted runners previously denied the required namespaces.

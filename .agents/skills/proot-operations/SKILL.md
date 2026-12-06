@@ -26,7 +26,7 @@ Always label each path as **host** or **guest** before testing.
 | Linux rootfs | `/bin/sh`, `/etc`, `/usr`, `/home` under the selected rootfs | `proot -r ROOTFS /bin/sh` |
 | Host-style translated view | The requested path is translated through bindings | `proot -r ROOTFS -b HOST:GUEST COMMAND` |
 
-Never assume `/bin`, `/etc`, `/usr`, or `/home` are guest paths in Termux-path mode. `/data` and `/storage` are not generic guest paths and `termux-isolated` does not expose storage unless the user opts in.
+Never assume `/bin`, `/etc`, `/usr`, or `/home` are guest paths in Termux-path mode. `/data` and `/storage` are not generic guest paths. `termux-isolated` masks storage by default; `--with-storage` opts into host Android storage, while `--storage-dir HOST_DIR` maps a selected host directory to `/storage/emulated/0` and its usual aliases. `--storage-read-only` makes that binding read-only. This remains an ordinary PRoot binding and does not emulate Android FUSE/scoped-storage behavior; never change host permissions to make a bind work.
 
 ### Rootfs and binding choices
 

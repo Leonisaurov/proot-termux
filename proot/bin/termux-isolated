@@ -18,6 +18,11 @@ uso: termux-isolated [opciones] [comando...]
   --with-storage   Expone el almacenamiento interno en $HOME/storage,
                    /storage/emulated/0 y /sdcard (opt-in; por defecto se
                    ocultan con :mask)
+  --storage-dir <path>
+                   Usa un directorio del host existente como almacenamiento
+                   compartido; se enlaza a /storage/emulated/0 y sus alias
+  --storage-read-only
+                   Expone el almacenamiento compartido sin permitir escrituras
   --no-proc-isolated
                    Desactiva el aislamiento de /proc
   --proc-isolated  Activa el aislamiento estricto de /proc (puede ocultar
@@ -57,6 +62,8 @@ AS_ROOT=0
 VERBOSE=0
 PROC_ISOLATED=0
 WITH_STORAGE=0
+STORAGE_EXTERNAL_HOST=""
+STORAGE_ACCESS="rw"
 # Termux chsh persists the selected shell here.  Prefer that source over the
 # inherited variable: env -i and callers such as fish need not export SHELL.
 CONFIGURED_SHELL=""
@@ -88,6 +95,17 @@ while [ "$#" -gt 0 ]; do
         --)             COMMAND_MODE=1; shift ;;
         --with-sys)     extra="$extra --bind=/sys:/sys"; shift ;;
         --with-storage) WITH_STORAGE=1; shift ;;
+        --storage-dir)
+            shift
+            if [ "$#" -eq 0 ]; then
+                echo "error: --storage-dir requiere un directorio existente del host" >&2
+                exit 2
+            fi
+            STORAGE_EXTERNAL_HOST="$1"
+            WITH_STORAGE=1
+            shift
+            ;;
+        --storage-read-only) STORAGE_ACCESS=ro; shift ;;
         --no-proc-isolated) PROC_ISOLATED=0; shift ;;
         --proc-isolated) PROC_ISOLATED=1; shift ;;
         --as-root)      AS_ROOT=1; extra="$extra --change-id=0:0"; shift ;;
@@ -253,21 +271,52 @@ else
     STORAGE_HOME_GUEST="/home/storage"
 fi
 
-storage_binds=""
+storage_binds=()
 add_storage_bind() {
     local host=$1 guest=$2 mode=${3:-}
     if [ -e "$host" ]; then
-        storage_binds="$storage_binds --bind=$host:$guest${mode:+:$mode}"
+        storage_binds+=("--bind=$host:$guest${mode:+:$mode}")
     elif [ "$WITH_STORAGE" = "1" ]; then
         echo "warning: storage path unavailable, bind skipped: $host" >&2
     fi
 }
 
 if [ "$WITH_STORAGE" = "1" ]; then
-    add_storage_bind "$STORAGE_HOME_HOST" "$STORAGE_HOME_GUEST"
-    add_storage_bind /storage/emulated/0 /storage/emulated/0
-    add_storage_bind /storage/self/primary /storage/self/primary
-    add_storage_bind /storage/emulated/0 /sdcard
+    if [ -n "$RW_DIR" ] && [ "$STORAGE_ACCESS" != ro ]; then
+        echo "warning: --rw-dir makes shared storage read-only to preserve its single-writable-directory rule" >&2
+        STORAGE_ACCESS=ro
+    fi
+    if [ -n "$STORAGE_EXTERNAL_HOST" ]; then
+        if [ ! -d "$STORAGE_EXTERNAL_HOST" ]; then
+            echo "error: --storage-dir must name an existing host directory" >&2
+            exit 2
+        fi
+        STORAGE_EXTERNAL_HOST=$(realpath -e -- "$STORAGE_EXTERNAL_HOST") || exit 2
+        case "$STORAGE_EXTERNAL_HOST" in
+            *:*) echo "error: --storage-dir paths cannot contain ':' (PRoot bind syntax)" >&2; exit 2 ;;
+        esac
+        TERMUX_ROOT_REAL=$(realpath -e -- "$TERMUX_ROOT") || exit 2
+        case "$STORAGE_EXTERNAL_HOST/" in
+            "$TERMUX_ROOT_REAL/"*)
+                echo "error: --storage-dir must be outside Termux's private files directory" >&2
+                exit 2 ;;
+        esac
+        if [ "$TERMUX_PATHS" != "1" ]; then
+            mkdir -p "$TERMUX_ROOT/storage/emulated/0" "$TERMUX_ROOT/storage/self/primary" \
+                "$TERMUX_ROOT/sdcard" || {
+                echo "error: could not create shared-storage mount points in the Termux rootfs" >&2
+                exit 1
+            }
+        fi
+        add_storage_bind "$STORAGE_EXTERNAL_HOST" /storage/emulated/0 "$STORAGE_ACCESS"
+        add_storage_bind "$STORAGE_EXTERNAL_HOST" /storage/self/primary "$STORAGE_ACCESS"
+        add_storage_bind "$STORAGE_EXTERNAL_HOST" /sdcard "$STORAGE_ACCESS"
+    else
+        add_storage_bind "$STORAGE_HOME_HOST" "$STORAGE_HOME_GUEST" "$STORAGE_ACCESS"
+        add_storage_bind /storage/emulated/0 /storage/emulated/0 "$STORAGE_ACCESS"
+        add_storage_bind /storage/self/primary /storage/self/primary "$STORAGE_ACCESS"
+        add_storage_bind /storage/emulated/0 /sdcard "$STORAGE_ACCESS"
+    fi
 else
     add_storage_bind "$STORAGE_HOME_HOST" "$STORAGE_HOME_GUEST" mask
     add_storage_bind /storage/emulated/0 /storage/emulated/0 mask
@@ -587,7 +636,7 @@ exec env \
   --bind=/linkerconfig/ld.config.txt:/linkerconfig/ld.config.txt:ro \
   $runtime_binds \
   $strict_binds \
-  $storage_binds \
+  "${storage_binds[@]}" \
   $passwd_bind \
   --bind=/dev:/dev \
   --bind=/proc:/proc \

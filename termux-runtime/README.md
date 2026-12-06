@@ -23,6 +23,10 @@ efficiently as possible.
 ./termux env usage --arch aarch64
 ./termux env clean work --arch aarch64
 ./termux run --profile android -- bash
+./termux run --profile android --storage-dir "$HOME/shared-files" -- ls /storage/emulated/0
+./termux run --isolated=landlock -- ./build-script.sh
+./termux env export work work.tar.gz
+./termux cache trim --arch aarch64 --max-size 2G
 ```
 
 ## How it works (default backend)
@@ -69,7 +73,12 @@ guest filesystem view but is not a complete security sandbox.
 - [x] Architecture matrix for native x86_64 and QEMU AArch64, ARMv7, and i686
 - [x] Separate environments with reflink-first copies, safe full-copy fallback,
       atomic snapshots/restores, rollback, and per-environment locking
+- [x] Environment archive import/export with path-safe extraction
+- [x] Snapshot retention and bounded shared apt archive cache cleanup
 - [x] Shared per-architecture apt archive cache
+- [x] Explicit host shared-storage directory mapped to Android's conventional
+      emulated-storage paths, with read-only access available
+- [x] Optional Landlock host write confinement when supported by the kernel
 - [x] Limited Android compatibility profile for app identity, filesystem and
       process visibility, devices, SysV IPC, and selected kernel interfaces
 
@@ -80,7 +89,7 @@ what is explicitly not true yet.
 ## Build
 
 ```bash
-bash build.sh          # builds termux-exec-ns + libuidshim.so (gcc, no root)
+bash build.sh          # builds the namespace launcher, uid shim, and Landlock helper
 ./termux setup         # provisions ~/.termux-runtime (49 MB download)
 ./termux doctor
 ```
@@ -106,6 +115,26 @@ per-architecture apt archive cache is shared across these environments.
 `termux env usage` reports the base rootfs, all environments and snapshots, and
 the shared apt cache for the selected architecture. Sizes are per tree and may
 count reflink-shared data more than once.
+`termux env snapshot NAME LABEL --keep N` prunes older snapshots after saving;
+`termux env prune NAME --keep N` applies that retention rule on demand.
+`termux env export NAME FILE` writes a compressed rootfs archive with the
+architecture and base-rootfs identity. `termux env import FILE NAME` validates
+and extracts the archive into a new environment; imports require host Python 3
+and a usable rootfs for the archive architecture.
+`termux cache trim --max-size SIZE` removes the oldest `.deb` archive files
+until the selected architecture's shared apt cache reaches the requested soft
+size limit. Cache usage and trimming share a lock with apt operations; this is
+a cache cap, not a filesystem quota.
+
+Shared storage is opt-in. `termux run --storage-dir HOST_DIR` exposes an
+existing host directory at `/storage/emulated/0`, `/storage/self/primary`, and
+`/sdcard`. `--storage-access read-only` prevents writes through those guest
+bindings. The runtime does not change host ownership or permissions. This is a
+directory bind for normal file operations; it does not implement Android's
+FUSE storage layer, scoped-storage mediation, or permission service. If the
+usual `~/storage/shared` Termux link exists, it resolves through the same
+guest storage view. `proot/bin/termux-isolated` accepts `--storage-dir` and
+`--storage-read-only` as well.
 
 Isolation capabilities are applied by the selected backend. The PRoot backend
 uses its network policy for `net`, switches to the rootfs without PRoot's
@@ -118,6 +147,12 @@ automatically selects the rootfs and minimal device views, and fails with a
 capability error if the host blocks those namespaces. Add `net` to also use a
 network namespace. `termux doctor --json` reports whether these namespace
 combinations passed their real mount/proc probes.
+`--isolated=landlock` implies filesystem isolation and applies kernel Landlock
+rules that allow writes only inside the selected rootfs and directories the
+runtime explicitly exposes as writable. It limits writes but does not hide
+readable host files, isolate networking, constrain signals, or cover every
+device operation. `termux doctor --json` reports helper availability and the
+Landlock ABI version supported by the host.
 `--profile android` combines app UID 10001 and its PRoot ownership/permission
 view, filesystem/process/device visibility controls, SysV IPC isolation, and
 selected syscall restrictions. PRoot process filtering is incompatible with
@@ -131,6 +166,9 @@ results are emulated consistently; this adds syscall overhead.
 It does not recreate Android framework APIs, APK installation, or UI. Request
 combinations with `--isolated=fs,net,proc,devices`; these controls reduce
 exposure but do not create a complete security boundary.
+
+See [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) for the behavior matrix
+and the Android framework APIs that remain outside this runtime.
 
 License: GPL-3.0-or-later for new components (consistent with the termux-packages
 fork); the embedded PRoot remains GPL-2.0. See LICENSE.md at the repo root.

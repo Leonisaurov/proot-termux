@@ -79,6 +79,8 @@ applied.
 | network | no | `--isolated=net` uses `unshare --net` or PRoot's deny policy |
 | uid shim (getuid→10001) | only on sandbox hosts blocking uid_map; Termux-faithful elsewhere | pkg ops only |
 | PRoot extensions (proc-isolated, virtual_net, sysvipc…) | no — isolation/debug features | remain opt-in inside proot backend |
+| shared storage host directory | no — explicit Android-compatible file access | binds only a caller-selected existing directory to `/storage/emulated/0` and aliases; read-only mode is available |
+| Landlock | no — optional host write confinement | PRoot-only; allowlists writes under the rootfs and explicit writable binds; does not hide reads or isolate other kernel interfaces |
 
 When user namespaces are unavailable, the PRoot backend runs with the Termux
 application identity (10001) through PRoot's ID translation. Package files
@@ -109,6 +111,19 @@ mounts a namespace-local `/proc` so QEMU can still read maps, and implies the
 rootfs/minimal-device views. `net` adds a network namespace. `termux doctor`
 probes each combination and the CLI refuses unsupported requests instead of
 silently falling back.
+
+Shared storage is an explicit host integration. The runtime does not expose
+`/storage` by default, does not modify the host directory's ownership or
+permissions, and does not emulate Android's FUSE/scoped-storage service. This
+keeps the selected directory independent from the Termux private prefix while
+allowing ordinary tools to read and write files through the conventional
+Android paths.
+
+Environment archives include the rootfs, target architecture, and base-rootfs
+identity. Imports stage into the runtime store and use a path-safe extractor
+that rejects archive traversal, hardlinks, device nodes, and paths descending
+through symlinks. Snapshot retention and apt archive trimming are soft cleanup
+policies; the runtime does not claim disk quotas or unique reflink accounting.
 
 For a non-native target, the CLI selects the matching Termux OCI platform,
 uses PRoot's `-q` integration to launch the host's QEMU user emulator, and

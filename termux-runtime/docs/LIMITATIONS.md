@@ -50,6 +50,11 @@
    general Android permission manager, Android framework/API services,
    APK/package installation, or graphical rendering. Those require additional
    runtime adapters and behavior-specific tests.
+   Shared storage can be explicitly mapped from a caller-selected host
+   directory with read-only or read-write access, but this is a normal
+   directory bind, not Android's FUSE implementation or scoped-storage policy.
+   Host ownership and mode bits remain in force and are never changed by the
+   runtime.
 7. **Kernel seams differ from Android**: syscalls unavailable on Android
    (reboot via seccomp, accept() on arm64) may succeed in the ns backend since
    the guest sees a desktop Linux kernel. Packages relying on Android-specific
@@ -67,8 +72,10 @@
    wrapper requires unprivileged user, mount, and PID namespaces plus permission
    to mount a namespace-local `/proc`; adding `net` also requires a network
    namespace. The CLI probes these exact operations, reports them in `doctor`,
-   and fails closed when unavailable. PRoot and Linux namespaces still share
-   the host kernel and are not a complete security boundary.
+    and fails closed when unavailable. Hosted CI currently exercises only the
+    fail-closed path; success still needs validation on a host that permits the
+    namespaces. PRoot and Linux namespaces still share the host kernel and are
+    not a complete security boundary.
 10. **Provisioning-time adaptations** (documented in ARCHITECTURE.md): passwd
    entries for uid 0/10001, empty `resolv.conf`/`hosts` placeholders, uid shim
    copied into the prefix. These change the *runtime copy* only; genuine
@@ -88,6 +95,16 @@
 14. Environments use reflink copies where supported and independent full copies
     otherwise; they do not hardlink mutable rootfs files. Snapshots duplicate
     the visible tree via the same reflink-first strategy. The apt `.deb` archive
-    cache is shared per architecture. Per-tree usage reporting and explicit
-    snapshot/environment cleanup are available; automatic cache pruning, disk
-    quotas, and unique physical reflink-extent accounting are not implemented.
+    cache is shared per architecture. Snapshot retention can delete older
+    snapshots, and cache trimming removes oldest `.deb` archives to a requested
+    soft size cap. These are cleanup policies, not filesystem quotas. Per-tree
+    usage may count reflink-shared data more than once; unique physical
+    reflink-extent accounting is not implemented. Environment archives require
+    host Python 3 for safe import and preserve the rootfs, architecture, and
+    base-rootfs identity.
+15. **Landlock is write confinement only.** `--isolated=landlock` can restrict
+    the PRoot process tree's filesystem writes to the selected rootfs and
+    explicitly writable directories when the host kernel provides Landlock.
+    It does not stop reads outside those directories, isolate network/system
+    calls, or replace a kernel sandbox. Verify this helper on each target
+    kernel before relying on it.
