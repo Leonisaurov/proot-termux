@@ -1220,6 +1220,12 @@ run_proot() {
     # host seccomp policies can short-circuit them with host-specific errors.
     profile_env+=(PROOT_NO_SECCOMP=1)
   fi
+  # The seccomp fast path mishandles the 32-bit ABI when the guest runs
+  # natively (e.g. apt-key/gpg fails to verify), so use the full ptrace path
+  # there. Still far cheaper than QEMU.
+  case "$TARGET_ARCH" in
+    i686|arm) [ "$PROOT_QEMU_DISABLED" = 1 ] && profile_env+=(PROOT_NO_SECCOMP=1);;
+  esac
   if [ -n "$QEMU_PROGRAM" ] && [ "$PROOT_QEMU_DISABLED" != 1 ]; then
     qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable"; return 1; }
     qemu_command="$QEMU_PROGRAM -L /"

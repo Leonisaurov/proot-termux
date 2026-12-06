@@ -18,16 +18,6 @@ case "$ARCH" in
     *) echo "usage: $0 x86_64|aarch64|armv7|i686" >&2; exit 2;;
 esac
 
-if [ -n "$QEMU_NAME" ]; then
-    QEMU_BIN="${TERMUX_RUNTIME_STORE:-$HOME/.termux-runtime}/runtime/bin/$QEMU_NAME"
-    if [ ! -x "$QEMU_BIN" ]; then QEMU_BIN="$(command -v "$QEMU_NAME" || true)"; fi
-    [ -n "$QEMU_BIN" ] || { echo "FAIL: $QEMU_NAME is not on PATH" >&2; exit 1; }
-    if readelf -l "$QEMU_BIN" 2>/dev/null | rg -q 'Requesting program interpreter'; then
-        echo "FAIL: filesystem-isolated QEMU needs a static emulator; $QEMU_BIN has PT_INTERP" >&2
-        exit 1
-    fi
-fi
-
 if [ "$ARCH" = armv7 ] || [ "$ARCH" = i686 ]; then
     python3 - <<'PY'
 import ctypes
@@ -125,6 +115,13 @@ else
         }
         echo "  ok - doctor selects proot with native $ARCH execution"
     else
+        QEMU_BIN="${TERMUX_RUNTIME_STORE:-$HOME/.termux-runtime}/runtime/bin/$QEMU_NAME"
+        if [ ! -x "$QEMU_BIN" ]; then QEMU_BIN="$(command -v "$QEMU_NAME" || true)"; fi
+        [ -n "$QEMU_BIN" ] || { echo "FAIL: $QEMU_NAME is not on PATH" >&2; exit 1; }
+        if readelf -l "$QEMU_BIN" 2>/dev/null | rg -q 'Requesting program interpreter'; then
+            echo "FAIL: filesystem-isolated QEMU needs a static emulator; $QEMU_BIN has PT_INTERP" >&2
+            exit 1
+        fi
         printf '%s\n' "$doctor_json" | jq -e \
             '.qemu_runtime == 1 and .selected_backend == "proot+qemu"' >/dev/null || {
                 printf 'FAIL: QEMU preflight did not pass: %s\n' "$doctor_json" >&2
