@@ -56,9 +56,13 @@ what is explicitly not true yet.
 
 ```bash
 bash build.sh          # builds termux-exec-ns + libuidshim.so (gcc, no root)
-termux setup           # provisions ~/.termux-runtime (49 MB download)
-termux doctor
+./termux setup         # provisions ~/.termux-runtime (49 MB download)
+./termux doctor
 ```
+
+On hosts without unprivileged user namespaces, build the PRoot fallback from
+the repository root with `bash proot/scripts/build-native.sh --skip-package`.
+The runtime finds the resulting `proot/src/proot` automatically.
 
 License: GPL-3.0-or-later for new components (consistent with the termux-packages
 fork); the embedded PRoot remains GPL-2.0. See LICENSE.md at the repo root.

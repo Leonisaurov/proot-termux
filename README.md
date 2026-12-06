@@ -8,6 +8,12 @@
 
 The goal is a lean, automated build pipeline that produces a ready-to-install `.pkg.tar.xz` artifact on every push. Proot remains a standalone, multipurpose tool; its capabilities are selected explicitly by the caller.
 
+## Termux Runtime on Linux
+
+[Termux Runtime](termux-runtime/README.md) runs Termux binaries and packages on
+Linux x86_64. It uses Linux namespaces when available and can use this
+repository's native PRoot build as a fallback.
+
 ## Declarative PRoot launcher
 
 Los entrypoints auxiliares están agrupados por función: `proot/bin/appimage-run`

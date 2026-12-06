@@ -49,7 +49,7 @@ ns_run "vim -es -c 'call writefile([exists(\"g:termux_runtime_config_marker\") ?
 
 echo
 echo "=== M1.4: child process execution from vim (:r !cmd) ==="
-ns_run "vim -es -c 'silent !/data/data/com.termux/files/usr/bin/echo child-proc-ok > /host/work/m1/child.out' -c 'qall!'" 
+ns_run "vim -es -c 'silent !/data/data/com.termux/files/usr/bin/echo child-proc-ok > /host/work/m1/child.out' -c 'qall!'"
 [ -f "$OUT/child.out" ] && echo "child output: $(cat "$OUT/child.out")" || echo "child exec MISSING"
 
 echo

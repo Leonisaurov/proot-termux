@@ -22,8 +22,20 @@ TERMUX_HOME="/data/data/com.termux/files/home"
 TERMUX_LINKER="/system/bin/linker64"
 STORE="${TERMUX_RUNTIME_STORE:-$HOME/.termux-runtime}"
 ROOTFS="$STORE/rootfs"
-SHIM_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/src/libuidshim.so"
-NS_LAUNCHER_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/src/termux-exec-ns"
+RUNTIME_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SHIM_SRC="$RUNTIME_DIR/src/libuidshim.so"
+NS_LAUNCHER_SRC="$RUNTIME_DIR/src/termux-exec-ns"
+
+find_proot() {
+  local binary
+  for binary in "$STORE/runtime/bin/proot" "$RUNTIME_DIR/../proot/src/proot" "$RUNTIME_DIR/src/proot"; do
+    if [ -x "$binary" ]; then
+      printf '%s\n' "$binary"
+      return 0
+    fi
+  done
+  return 1
+}
 
 C_BLUE='\033[1;34m'; C_RED='\033[1;31m'; C_GRN='\033[1;32m'; C_YLW='\033[1;33m'; C_OFF='\033[0m'
 say()  { printf '%b\n' "$*"; }
@@ -35,11 +47,11 @@ bad()  { printf '%b\n' "${C_RED}[!!]${C_OFF} $*"; }
 # capability detection (honest: only report what was actually probed)
 # ----------------------------------------------------------------------------
 probe() {  # probe <name> <shell-expr> — returns 0/1, prints nothing
+  local binary
   case "$2" in
     userns)    unshare --user --map-root-user --mount -- true 2>/dev/null ;;
-    ptrace)    command -v "$STORE/runtime/bin/proot" >/dev/null 2>&1 && \
-               LD_LIBRARY_PATH="$STORE/runtime/lib" "$STORE/runtime/bin/proot" /bin/true >/dev/null 2>&1 ;;
-    prootbin)  [ -x "$STORE/runtime/bin/proot" ] ;;
+    ptrace)    binary="$(find_proot)" && \
+               LD_LIBRARY_PATH="$STORE/runtime/lib" "$binary" /bin/true >/dev/null 2>&1 ;;
     rootfs)    [ -x "$ROOTFS$TERMUX_LINKER" ] && [ -d "$ROOTFS$TERMUX_PREFIX" ] ;;
     linker)    [ -e "$TERMUX_LINKER" ] ;;
     network)   curl -fsI --max-time 8 https://packages.termux.org -o /dev/null 2>/dev/null ;;
@@ -96,7 +108,7 @@ cmd_doctor() {
 # ----------------------------------------------------------------------------
 cmd_setup() {
   local ref="${TERMUX_DOCKER_REF:-x86_64}" tmp layers i=0 digest
-  [ -x "$ROOTFS$TERMUX_LINKER" ] && { ok "runtime already provisioned at $ROOTFS"; return 0; }
+  probe x rootfs && { ok "runtime already provisioned at $ROOTFS"; return 0; }
   say "Provisioning genuine Termux runtime from termux/termux-docker:$ref (no Docker required)"
   mkdir -p "$STORE/tmp/layers" "$STORE/runtime/bin" "$STORE/runtime/lib" "$STORE/envs"
   tmp="$STORE/tmp"
@@ -115,8 +127,11 @@ cmd_setup() {
     [ -f "$tmp/layers/layer-$i.done" ] && continue
     say "  layer $i: $digest"
     curl -fL --retry 3 -H "$auth" "https://registry-1.docker.io/v2/termux/termux-docker/blobs/$digest" -o "$tmp/layers/layer-$i.tar.gz" || { bad "blob fetch failed"; return 1; }
-    tar -xzf "$tmp/layers/layer-$i.tar.gz" -C "$tmp/layers"
-    touch "$tmp/layers/layer-$i.done"
+    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { bad "invalid OCI layer digest"; return 1; }
+    printf '%s  %s\n' "${digest#sha256:}" "$tmp/layers/layer-$i.tar.gz" |
+      sha256sum --check --status || { bad "layer $i digest verification failed"; return 1; }
+    tar -xzf "$tmp/layers/layer-$i.tar.gz" -C "$tmp/layers" || return 1
+    touch "$tmp/layers/layer-$i.done" || return 1
   done < "$tmp/layers.txt"
   # assemble rootfs (union of layer dirs) into the store
   mkdir -p "$ROOTFS"
@@ -126,6 +141,21 @@ cmd_setup() {
     cp -al "$d"/* "$ROOTFS/" 2>/dev/null || cp -a "$d"/. "$ROOTFS/" 2>/dev/null || true
   done
   rm -rf "$tmp"
+  # The Docker image places Termux one level up and ships Bionic under opt/aosp.
+  if [ -x "$ROOTFS/data/com.termux/files/usr/bin/bash" ] &&
+     [ -x "$ROOTFS/data/com.termux/files/usr/opt/aosp/bin/linker64" ]; then
+    mkdir -p "$ROOTFS/data/data" || return 1
+    if [ ! -e "$ROOTFS/data/data/com.termux" ]; then
+      ln -s ../com.termux "$ROOTFS/data/data/com.termux" || return 1
+    fi
+    if [ ! -e "$ROOTFS/system" ]; then
+      ln -s data/com.termux/files/usr/opt/aosp "$ROOTFS/system" || return 1
+    fi
+  fi
+  if ! probe x rootfs || [ ! -x "$ROOTFS$TERMUX_PREFIX/bin/bash" ]; then
+    bad "image does not provide the expected Termux prefix and Bionic linker"
+    return 1
+  fi
   # provisioning-time adaptations (documented, idempotent):
   mkdir -p "$ROOTFS$TERMUX_HOME" "$ROOTFS$TERMUX_PREFIX/tmp" "$ROOTFS/etc" "$ROOTFS/host" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev"
   touch "$ROOTFS/etc/resolv.conf" "$ROOTFS/etc/hosts"
@@ -146,7 +176,7 @@ PW
   # install the uid shim into the guest prefix for package operations
   [ -f "$STORE/runtime/lib/libuidshim.so" ] && cp -f "$STORE/runtime/lib/libuidshim.so" "$ROOTFS$TERMUX_PREFIX/lib/" 2>/dev/null
   ok "provisioned: $ROOTFS ($(du -sh "$ROOTFS" 2>/dev/null | cut -f1))"
-  ok "backend 'ns' should now be available — run: termux doctor"
+  ok "run 'termux doctor' to check available backends"
 }
 
 # ----------------------------------------------------------------------------
@@ -191,10 +221,14 @@ run_ns() {
 }
 
 run_proot() {
-  local PROOT="$STORE/runtime/bin/proot"
-  [ -x "$PROOT" ] || { bad "proot not provisioned (needs a native build; see proot-termux)"; return 1; }
+  local PROOT
+  PROOT="$(find_proot)" || { bad "proot not available; build it with proot/scripts/build-native.sh --skip-package"; return 1; }
   local binds=(-0 -R "$ROOTFS" -b /proc -b /dev -b /sys)
-  [ "$HOST_BINDS" = 1 ] && binds+=(-b "$(pwd):/host")
+  if [ "$HOST_BINDS" = 1 ]; then
+    binds+=(-b "$(pwd):/host" -w /host)
+  else
+    binds+=(-w "$TERMUX_HOME")
+  fi
   env -i LD_LIBRARY_PATH="$STORE/runtime/lib" \
       PATH="$TERMUX_PREFIX/bin:/usr/bin:/bin" \
       "$PROOT" "${binds[@]}" \
@@ -236,7 +270,7 @@ cmd_run() {
 
   if [ "$backend" = "auto" ]; then
     if unshare --user --map-root-user --mount -- true 2>/dev/null; then backend="ns"
-    elif [ -x "$STORE/runtime/bin/proot" ]; then backend="proot"
+    elif find_proot >/dev/null; then backend="proot"
     else bad "no compatible backend (userns unavailable, proot missing) — see: termux doctor"; return 126; fi
   fi
   [ -n "$arch" ] && [ "$arch" != "$(uname -m)" ] && warn "cross-arch execution (--arch $arch) requires the QEMU backend (milestone 5, pending)"
