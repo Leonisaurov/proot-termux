@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CI integration test for Termux QEMU execution and filesystem isolation.
+# Cross-arch runtime, environment snapshots, apt lifecycle, and Android profile.
 set -euo pipefail
 
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -9,26 +9,21 @@ TMPDIR="${TMPDIR:-/tmp}"
 export TMPDIR
 
 case "$ARCH" in
-    aarch64|armv7|i686) ;;
-    *) echo "usage: $0 aarch64|armv7|i686" >&2; exit 2;;
+    x86_64) TARGET_ARCH=x86_64; QEMU_NAME="";;
+    aarch64) TARGET_ARCH=aarch64; QEMU_NAME=qemu-aarch64;;
+    armv7) TARGET_ARCH=arm; QEMU_NAME=qemu-arm;;
+    i686) TARGET_ARCH=i686; QEMU_NAME=qemu-i386;;
+    *) echo "usage: $0 x86_64|aarch64|armv7|i686" >&2; exit 2;;
 esac
 
-case "$ARCH" in
-    aarch64) QEMU_NAME=qemu-aarch64;;
-    armv7) QEMU_NAME=qemu-arm;;
-    i686) QEMU_NAME=qemu-i386;;
-esac
-QEMU_BIN="${TERMUX_RUNTIME_STORE:-$HOME/.termux-runtime}/runtime/bin/$QEMU_NAME"
-if [ ! -x "$QEMU_BIN" ]; then
-    QEMU_BIN="$(command -v "$QEMU_NAME" || true)"
-fi
-if [ -z "$QEMU_BIN" ]; then
-    echo "FAIL: $QEMU_NAME is not on PATH" >&2
-    exit 1
-fi
-if readelf -l "$QEMU_BIN" 2>/dev/null | rg -q 'Requesting program interpreter'; then
-    echo "FAIL: filesystem-isolated QEMU needs a static emulator; $QEMU_BIN has PT_INTERP" >&2
-    exit 1
+if [ -n "$QEMU_NAME" ]; then
+    QEMU_BIN="${TERMUX_RUNTIME_STORE:-$HOME/.termux-runtime}/runtime/bin/$QEMU_NAME"
+    if [ ! -x "$QEMU_BIN" ]; then QEMU_BIN="$(command -v "$QEMU_NAME" || true)"; fi
+    [ -n "$QEMU_BIN" ] || { echo "FAIL: $QEMU_NAME is not on PATH" >&2; exit 1; }
+    if readelf -l "$QEMU_BIN" 2>/dev/null | rg -q 'Requesting program interpreter'; then
+        echo "FAIL: filesystem-isolated QEMU needs a static emulator; $QEMU_BIN has PT_INTERP" >&2
+        exit 1
+    fi
 fi
 
 if [ "$ARCH" = armv7 ] || [ "$ARCH" = i686 ]; then
@@ -68,49 +63,196 @@ else
     cleanup_store=0
 fi
 FIX="$(mktemp -d "$TMPDIR/termux-qemu-check.XXXXXX")"
+APT_FIXTURE_DIR=""
+ENV_NAME="ci-${TARGET_ARCH}-$$"
+SIBLING_ENV=""
+host_pid=""
+BACKEND="proot"
 cleanup() {
-    rm -rf -- "$FIX"
-    if [ "$cleanup_store" = 1 ]; then
-        rm -rf -- "$TERMUX_RUNTIME_STORE"
+    if [ -n "$host_pid" ]; then
+        kill "$host_pid" 2>/dev/null || true
+        wait "$host_pid" 2>/dev/null || true
     fi
+    rm -rf -- "$FIX"
+    [ -z "$APT_FIXTURE_DIR" ] || rm -rf -- "$APT_FIXTURE_DIR"
+    "$TERMUX_CLI" env delete "$ENV_NAME" --arch "$ARCH" >/dev/null 2>&1 || true
+    [ -z "$SIBLING_ENV" ] || "$TERMUX_CLI" env delete "$SIBLING_ENV" --arch "$ARCH" >/dev/null 2>&1 || true
+    rm -rf -- "$TERMUX_RUNTIME_STORE/snapshots/$TARGET_ARCH/$ENV_NAME"
+    [ -z "$SIBLING_ENV" ] || rm -rf -- "$TERMUX_RUNTIME_STORE/snapshots/$TARGET_ARCH/$SIBLING_ENV"
+    if [ "$cleanup_store" = 1 ]; then rm -rf -- "$TERMUX_RUNTIME_STORE"; fi
 }
 trap cleanup EXIT INT TERM
+
+run_env() {
+    "$TERMUX_CLI" run --backend "$BACKEND" --arch "$ARCH" --env "$ENV_NAME" "$@"
+}
+apt_env() {
+    "$TERMUX_CLI" apt --backend "$BACKEND" --arch "$ARCH" --env "$ENV_NAME" "$@"
+}
+apt_env_for() {
+    local name="$1"
+    shift
+    "$TERMUX_CLI" apt --backend "$BACKEND" --arch "$ARCH" --env "$name" "$@"
+}
+install_env() {
+    "$TERMUX_CLI" install --backend "$BACKEND" --arch "$ARCH" --env "$ENV_NAME" "$@"
+}
 
 echo "=== Setting up Termux $ARCH ==="
 "$TERMUX_CLI" setup --arch "$ARCH"
 
 doctor_json="$("$TERMUX_CLI" doctor --arch "$ARCH" --json)"
-printf '%s\n' "$doctor_json" | jq -e \
-    '.qemu_runtime == 1 and .selected_backend == "proot+qemu"' >/dev/null || {
-        printf 'FAIL: QEMU preflight did not pass: %s\n' "$doctor_json" >&2
-        exit 1
-    }
-echo "  ok - doctor selects proot+qemu"
+if [ "$ARCH" = x86_64 ]; then
+    printf '%s\n' "$doctor_json" | jq -e \
+        '.target_arch == "x86_64" and .qemu_runtime == 0 and (.selected_backend == "ns" or .selected_backend == "proot")' >/dev/null || {
+            printf 'FAIL: native x86_64 preflight did not pass: %s\n' "$doctor_json" >&2
+            exit 1
+        }
+    BACKEND="$(printf '%s\n' "$doctor_json" | jq -r '.selected_backend')"
+    echo "  ok - doctor selects a native execution backend"
+else
+    printf '%s\n' "$doctor_json" | jq -e \
+        '.qemu_runtime == 1 and .selected_backend == "proot+qemu"' >/dev/null || {
+            printf 'FAIL: QEMU preflight did not pass: %s\n' "$doctor_json" >&2
+            exit 1
+        }
+    BACKEND="proot"
+    echo "  ok - doctor selects proot+qemu"
+fi
 
-uname_out="$("$TERMUX_CLI" run --backend proot --arch "$ARCH" -- uname -m)"
+"$TERMUX_CLI" env create "$ENV_NAME" --arch "$ARCH"
+env_root="$TERMUX_RUNTIME_STORE/envs/$TARGET_ARCH/$ENV_NAME/rootfs"
+[ -d "$env_root" ] || { echo "FAIL: environment rootfs was not created" >&2; exit 1; }
+
+uname_out="$(run_env -- uname -m)"
 case "$ARCH:$uname_out" in
-    aarch64:aarch64|armv7:armv7*|armv7:armv8*|armv7:arm|i686:i[3-6]86)
+    x86_64:x86_64|aarch64:aarch64|armv7:armv7*|armv7:armv8*|armv7:arm|i686:i[3-6]86)
         echo "  ok - guest architecture reports $uname_out";;
     *) echo "FAIL: $ARCH guest reported unexpected uname -m: $uname_out" >&2; exit 1;;
 esac
 
 sentinel="$FIX/host-only-sentinel"
 printf '%s\n' 'host-only' > "$sentinel"
-isolated_out="$("$TERMUX_CLI" run --backend proot --arch "$ARCH" --isolated=fs -- \
+isolated_out="$(run_env --isolated=fs -- \
     bash -c 'test ! -e /host-rootfs && test ! -e "$1" && printf filesystem-isolation-ok' \
-    termux-qemu-test "$sentinel")"
+    termux-runtime-test "$sentinel")"
 if [ "$isolated_out" != "filesystem-isolation-ok" ]; then
     echo "FAIL: isolated guest could see a host-root path or the host sentinel" >&2
     exit 1
 fi
 echo "  ok - isolated guest does not see /host-rootfs or the host sentinel"
 
-echo "=== Installing and running a Termux package ==="
-"$TERMUX_CLI" install --backend proot --arch "$ARCH" tree
-tree_out="$("$TERMUX_CLI" run --backend proot --arch "$ARCH" --isolated=fs -- tree --version)"
+echo "=== Testing package lifecycle and snapshots ($ARCH) ==="
+install_env tree
+tree_out="$(run_env --isolated=fs -- tree --version)"
 printf '%s\n' "$tree_out" | rg -q 'tree' || {
     echo "FAIL: installed tree did not run in the isolated guest" >&2
     printf '%s\n' "$tree_out" >&2
     exit 1
 }
-echo "PASS: $ARCH QEMU, isolated filesystem, and package execution"
+apt_env install --reinstall -y tree
+apt_env upgrade -y
+
+echo "=== Testing shared apt archives ($ARCH) ==="
+apt_env install --download-only --reinstall -y tree
+apt_cache="$TERMUX_RUNTIME_STORE/shared-cache/apt/$TARGET_ARCH/archives"
+cached_deb="$(find "$apt_cache" -maxdepth 1 -type f -name '*.deb' -print -quit)"
+[ -n "$cached_deb" ] || { echo "FAIL: apt did not populate the shared archive cache" >&2; exit 1; }
+SIBLING_ENV="${ENV_NAME}-sibling"
+"$TERMUX_CLI" env create "$SIBLING_ENV" --arch "$ARCH"
+apt_env_for "$SIBLING_ENV" clean
+[ ! -e "$cached_deb" ] || { echo "FAIL: apt clean in a sibling environment did not clear the shared cache" >&2; exit 1; }
+"$TERMUX_CLI" env delete "$SIBLING_ENV" --arch "$ARCH"
+echo "  ok - a sibling environment sees and cleans the shared package archive cache"
+
+"$TERMUX_CLI" env snapshot "$ENV_NAME" post-upgrade --arch "$ARCH"
+apt_env remove -y tree
+if run_env -- tree --version >"$FIX/tree-removed.out" 2>"$FIX/tree-removed.err"; then
+    echo "FAIL: tree still runs after apt remove" >&2
+    exit 1
+fi
+"$TERMUX_CLI" env restore "$ENV_NAME" post-upgrade --arch "$ARCH"
+restored_tree="$(run_env -- tree --version)"
+printf '%s\n' "$restored_tree" | rg -q 'tree' || { echo "FAIL: restoring snapshot did not restore tree" >&2; exit 1; }
+apt_env purge -y tree
+if run_env -- tree --version >"$FIX/tree-purged.out" 2>"$FIX/tree-purged.err"; then
+    echo "FAIL: tree still runs after apt purge" >&2
+    exit 1
+fi
+install_env tree
+run_env -- tree --version | rg -q 'tree' || { echo "FAIL: tree did not reinstall after purge" >&2; exit 1; }
+echo "  ok - apt update/install/reinstall/upgrade/remove/purge and snapshot restore"
+
+if command -v dpkg-deb >/dev/null 2>&1; then
+    echo "=== Testing recovery from a failed maintainer script ==="
+    APT_FIXTURE_DIR="$(mktemp -d "$REPO_ROOT/.termux-runtime-apt.XXXXXX")"
+    mkdir -p "$APT_FIXTURE_DIR/pkg/DEBIAN"
+    chmod 755 "$APT_FIXTURE_DIR/pkg/DEBIAN"
+    cat > "$APT_FIXTURE_DIR/pkg/DEBIAN/control" <<'EOF'
+Package: termux-runtime-regression
+Version: 1.0
+Architecture: all
+Maintainer: Termux Runtime Test <runtime@example.invalid>
+Description: Disposable package for maintainer-script recovery regression
+EOF
+    cat > "$APT_FIXTURE_DIR/pkg/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+    chmod 755 "$APT_FIXTURE_DIR/pkg/DEBIAN/postinst"
+    dpkg-deb --build "$APT_FIXTURE_DIR/pkg" "$APT_FIXTURE_DIR/termux-runtime-regression.deb" >/dev/null
+    if install_env "$APT_FIXTURE_DIR/termux-runtime-regression.deb" >"$FIX/dpkg-failure.out" 2>"$FIX/dpkg-failure.err"; then
+        echo "FAIL: package with a failing postinst unexpectedly configured" >&2
+        exit 1
+    fi
+    status="$(run_env -- dpkg-query -W -f='${Status}' termux-runtime-regression 2>/dev/null || true)"
+    [[ "$status" == 'install ok half-configured' ]] || {
+        echo "FAIL: interrupted package did not remain half-configured: $status" >&2
+        cat "$FIX/dpkg-failure.err" >&2
+        exit 1
+    }
+    postinst="$env_root/data/data/com.termux/files/usr/var/lib/dpkg/info/termux-runtime-regression.postinst"
+    [ -f "$postinst" ] || { echo "FAIL: installed postinst fixture is missing" >&2; exit 1; }
+    printf '#!/bin/sh\nexit 0\n' > "$postinst"
+    chmod 755 "$postinst"
+    run_env -- dpkg --configure -a
+    status="$(run_env -- dpkg-query -W -f='${Status}' termux-runtime-regression)"
+    [ "$status" = 'install ok installed' ] || { echo "FAIL: dpkg recovery did not configure fixture: $status" >&2; exit 1; }
+    apt_env remove -y termux-runtime-regression
+    echo "  ok - dpkg --configure -a recovered the interrupted package"
+else
+    echo "SKIP: dpkg-deb is unavailable for the interrupted-package test"
+fi
+
+echo "=== Testing Android compatibility and stronger isolation ==="
+permission_dir="$env_root/data/data/com.termux/files/usr/tmp/android-permissions"
+permission_ok_host="$permission_dir/owner-readable"
+permission_denied_host="$permission_dir/owner-denied"
+permission_ok_guest="/data/data/com.termux/files/usr/tmp/android-permissions/owner-readable"
+permission_denied_guest="/data/data/com.termux/files/usr/tmp/android-permissions/owner-denied"
+mkdir -p "$permission_dir"
+printf 'app-owned readable file\n' > "$permission_ok_host"
+printf 'app-owned denied file\n' > "$permission_denied_host"
+chmod 600 "$permission_ok_host"
+chmod 000 "$permission_denied_host"
+sleep 120 &
+host_pid=$!
+android_out="$("$TERMUX_CLI" run --profile android --arch "$ARCH" --env "$ENV_NAME" -- \
+    bash -c 'test "$(id -u)" = 10001 && test "$(stat -c %u "$3")" = 10001 && test -r "$3" && test ! -r "$4" && test ! -e /host-rootfs && test ! -e "$1" && test ! -e "/proc/$2" && ! kill -0 "$2" 2>/dev/null && test -c /dev/null && test ! -e /sys/kernel && printf android-profile-ok' \
+    termux-android-test "$sentinel" "$host_pid" "$permission_ok_guest" "$permission_denied_guest")"
+kill "$host_pid" 2>/dev/null || true
+wait "$host_pid" 2>/dev/null || true
+host_pid=""
+printf '%s\n' "$android_out" | rg -q 'android-profile-ok' || {
+    echo "FAIL: Android compatibility profile did not enforce its tested view" >&2
+    printf '%s\n' "$android_out" >&2
+    exit 1
+}
+echo "  ok - app UID and file permissions, private filesystem view, process filtering, minimal devices, and hidden sysfs"
+
+resource_out="$(run_env --isolated=resources --cpu-limit 1 -- nproc)"
+[ "$resource_out" = 1 ] || { echo "FAIL: CPU limit was not reflected to the guest: $resource_out" >&2; exit 1; }
+echo "  ok - configurable PRoot resource profile reports one CPU"
+
+"$TERMUX_CLI" env delete "$ENV_NAME" --arch "$ARCH"
+echo "PASS: $ARCH Termux runtime, package lifecycle, shared apt cache, and snapshots"

@@ -1,4 +1,4 @@
-name: Termux runtime QEMU matrix
+name: Termux runtime architecture matrix
 
 on:
   push:
@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [aarch64, armv7, i686]
+        arch: [x86_64, aarch64, armv7, i686]
     env:
       TERMUX_QEMU_TEST_ARCH: ${{ matrix.arch }}
     steps:

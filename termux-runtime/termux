@@ -19,10 +19,153 @@ set -uo pipefail
 TERMUX_RUNTIME_VERSION="0.1.0"
 TERMUX_PREFIX="/data/data/com.termux/files/usr"
 TERMUX_HOME="/data/data/com.termux/files/home"
+TERMUX_APT_ARCHIVES="/data/com.termux/cache/apt/archives"
 STORE="${TERMUX_RUNTIME_STORE:-$HOME/.termux-runtime}"
 RUNTIME_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SHIM_SRC="$RUNTIME_DIR/src/libuidshim.so"
 NS_LAUNCHER_SRC="$RUNTIME_DIR/src/termux-exec-ns"
+ACTIVE_ENV=""
+APT_CACHE_HOST=""
+PROOT_RESOURCE_ISOLATED=0
+PROOT_EXTRA_LIMITS=()
+ENV_LOCK_DIR=""
+ENV_TMP_DIR=""
+
+cleanup_env_transaction() {
+  [ -z "$ENV_TMP_DIR" ] || rm -rf -- "$ENV_TMP_DIR"
+  if [ -n "$ENV_LOCK_DIR" ]; then
+    rm -f -- "$ENV_LOCK_DIR/pid"
+    rmdir "$ENV_LOCK_DIR" 2>/dev/null || true
+  fi
+  ENV_TMP_DIR=""
+  ENV_LOCK_DIR=""
+}
+trap cleanup_env_transaction EXIT
+trap 'cleanup_env_transaction; exit 130' INT TERM
+
+valid_store_name() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] && [ "$1" != "." ] && [ "$1" != ".." ]
+}
+
+env_dir_for() {
+  printf '%s/envs/%s/%s\n' "$STORE" "$1" "$2"
+}
+
+snapshot_dir_for() {
+  printf '%s/snapshots/%s/%s/%s\n' "$STORE" "$1" "$2" "$3"
+}
+
+store_child_has_symlink() {
+  local current="$STORE" component
+  local -a components=()
+  IFS=/ read -r -a components <<< "$1"
+  for component in "${components[@]}"; do
+    [ -n "$component" ] || continue
+    current="$current/$component"
+    [ ! -L "$current" ] || return 0
+  done
+  return 1
+}
+
+rootfs_identity() {
+  local metadata="$STORE/metadata/rootfs-$TARGET_ARCH"
+  if [ -r "$metadata" ]; then
+    cat "$metadata"
+  elif [ -r "$ROOTFS$TERMUX_LINKER" ]; then
+    sha256sum "$ROOTFS$TERMUX_LINKER" | cut -d' ' -f1
+  else
+    printf 'unidentified\n'
+  fi
+}
+
+prepare_shared_apt_cache() {
+  store_child_has_symlink "shared-cache/apt/$TARGET_ARCH/archives" && {
+    bad "shared apt cache path contains a symlink"
+    return 1
+  }
+  APT_CACHE_HOST="$STORE/shared-cache/apt/$TARGET_ARCH/archives"
+  mkdir -p "$APT_CACHE_HOST" "$ROOTFS$TERMUX_APT_ARCHIVES"
+}
+
+copy_tree_cow() {
+  local source="$1" destination="$2"
+  mkdir -p "$destination" || return 1
+  if cp -a --reflink=auto "$source"/. "$destination"/ 2>/dev/null; then
+    return 0
+  fi
+  rm -rf -- "$destination"
+  mkdir -p "$destination" || return 1
+  cp -a "$source"/. "$destination"/
+}
+
+select_env_rootfs() {
+  local name="${1:-}" env_dir env_arch
+  ACTIVE_ENV="$name"
+  [ -n "$name" ] || return 0
+  valid_store_name "$name" || { bad "invalid environment name: $name"; return 2; }
+  env_dir="$(env_dir_for "$TARGET_ARCH" "$name")"
+  if store_child_has_symlink "envs/$TARGET_ARCH/$name"; then
+    bad "environment path contains a symlink"
+    return 2
+  fi
+  acquire_env_lock "$TARGET_ARCH" "$name" || return 1
+  recover_env_dir "$TARGET_ARCH" "$name" || return $?
+  [ ! -L "$env_dir" ] || { bad "environment path must not be a symlink"; return 2; }
+  [ -d "$env_dir/rootfs" ] && [ ! -L "$env_dir/rootfs" ] &&
+    [ -f "$env_dir/arch" ] && [ ! -L "$env_dir/arch" ] || {
+    bad "environment '$name' for $TARGET_ARCH does not exist; create it with 'termux env create $name --arch $TARGET_ARCH'"
+    return 1
+  }
+  env_arch="$(cat "$env_dir/arch")"
+  [ "$env_arch" = "$TARGET_ARCH" ] || {
+    bad "environment '$name' belongs to $env_arch, not $TARGET_ARCH"
+    return 2
+  }
+  ROOTFS="$env_dir/rootfs"
+}
+
+recover_env_dir() {
+  local arch="$1" name="$2" env_dir backup temp
+  env_dir="$(env_dir_for "$arch" "$name")"
+  backup="${env_dir%/*}/.${name}.previous"
+  if [ ! -e "$env_dir" ] && [ -d "$backup" ]; then
+    mv "$backup" "$env_dir" || return 1
+  elif [ -e "$env_dir" ] && [ -e "$backup" ]; then
+    rm -rf -- "$backup"
+  fi
+  for temp in "${env_dir%/*}/.${name}.tmp."* "${env_dir%/*}/.${name}.restore."* \
+      "$STORE/snapshots/$arch/$name/."*.tmp.*; do
+    [ ! -e "$temp" ] && [ ! -L "$temp" ] || rm -rf -- "$temp"
+  done
+  return 0
+}
+
+acquire_env_lock() {
+  local arch="$1" name="$2"
+  local lock_parent="$STORE/locks/envs" lock_path
+  store_child_has_symlink "locks/envs/$arch-$name" && { bad "environment lock path must not contain symlinks"; return 1; }
+  mkdir -p "$lock_parent" || return 1
+  lock_path="$lock_parent/$arch-$name"
+  if ! mkdir "$lock_path" 2>/dev/null; then
+    local owner stale_lock
+    owner="$(cat "$lock_path/pid" 2>/dev/null || true)"
+    if [[ "$owner" =~ ^[0-9]+$ ]] && ! kill -0 "$owner" 2>/dev/null; then
+      stale_lock="$lock_parent/.reap-$arch-$name-$$-$RANDOM"
+      if mv "$lock_path" "$stale_lock" 2>/dev/null; then
+        rm -rf -- "$stale_lock"
+        mkdir "$lock_path" 2>/dev/null || { bad "environment '$name' for $arch is busy"; return 1; }
+      else
+        bad "environment '$name' for $arch is busy"
+        return 1
+      fi
+    else
+      bad "environment '$name' for $arch is busy"
+      return 1
+    fi
+  fi
+  ENV_LOCK_DIR="$lock_path"
+  printf '%s\n' "$$" > "$lock_path/pid" || { rmdir "$lock_path" 2>/dev/null || true; ENV_LOCK_DIR=""; return 1; }
+}
 
 normalize_arch() {
   case "$1" in
@@ -143,16 +286,19 @@ probe() {  # probe <name> <shell-expr> — returns 0/1, prints nothing
 }
 
 cmd_doctor() {
-  local json=0 requested_arch="$HOST_ARCH"
+  local json=0 requested_arch="$HOST_ARCH" env_name=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) json=1; shift;;
       --arch) [ $# -ge 2 ] || { bad "usage: termux doctor [--json] [--arch ARCH]"; return 2; }; requested_arch="$2"; shift 2;;
       --arch=*) requested_arch="${1#--arch=}"; shift;;
-      *) bad "usage: termux doctor [--json] [--arch ARCH]"; return 2;;
+      --env) [ $# -ge 2 ] || { bad "--env needs a name"; return 2; }; env_name="$2"; shift 2;;
+      --env=*) env_name="${1#--env=}"; shift;;
+      *) bad "usage: termux doctor [--json] [--arch ARCH] [--env NAME]"; return 2;;
     esac
   done
   configure_arch "$requested_arch" || { bad "unsupported architecture: $requested_arch"; return 2; }
+  select_env_rootfs "$env_name" || return $?
   local hostarch="$HOST_ARCH" userns ptrace rootfs linker network backend qemu=0 qemu_runtime=0 blockers=()
   userns=0; probe x userns && userns=1
   find_qemu "$TARGET_ARCH" >/dev/null && qemu=1
@@ -184,8 +330,8 @@ cmd_doctor() {
   [ "$TARGET_ARCH" = "$HOST_ARCH" ] && [ "$linker" = 1 ] && warn "host has $TERMUX_LINKER — direct native exec may be possible (--backend native)"
 
   if [ "$json" = 1 ]; then
-    printf '{"version":"%s","host_arch":"%s","target_arch":"%s","userns":%s,"ptrace":%s,"qemu":%s,"qemu_runtime":%s,"rootfs":%s,"native_linker":%s,"network":%s,"selected_backend":"%s","blockers":[' \
-      "$TERMUX_RUNTIME_VERSION" "$hostarch" "$TARGET_ARCH" "$userns" "$ptrace" "$qemu" "$qemu_runtime" "$rootfs" "$linker" "$network" "$backend"
+    printf '{"version":"%s","host_arch":"%s","target_arch":"%s","environment":"%s","userns":%s,"ptrace":%s,"qemu":%s,"qemu_runtime":%s,"rootfs":%s,"native_linker":%s,"network":%s,"selected_backend":"%s","blockers":[' \
+      "$TERMUX_RUNTIME_VERSION" "$hostarch" "$TARGET_ARCH" "${env_name:-base}" "$userns" "$ptrace" "$qemu" "$qemu_runtime" "$rootfs" "$linker" "$network" "$backend"
     local first=1 b
     for b in "${blockers[@]:-}"; do [ -n "$b" ] && { [ $first = 1 ] || printf ','; printf '"%s"' "$b"; first=0; }; done
     printf ']}\n'
@@ -245,6 +391,10 @@ cmd_setup() {
   ref="${TERMUX_DOCKER_REF:-$TARGET_ARCH}"
   oci_arch="$(oci_arch_for_arch "$TARGET_ARCH")"
   if probe x rootfs; then
+    mkdir -p "$STORE/metadata" || return 1
+    if [ ! -s "$STORE/metadata/rootfs-$TARGET_ARCH" ]; then
+      sha256sum "$ROOTFS$TERMUX_LINKER" | cut -d' ' -f1 > "$STORE/metadata/rootfs-$TARGET_ARCH" || return 1
+    fi
     copy_host_ca_bundle || { bad "could not update the runtime CA bundle"; return 1; }
     ok "Termux $TARGET_ARCH runtime already provisioned at $ROOTFS"
     return 0
@@ -323,8 +473,136 @@ PW
   [ -x "$here/src/proot" ] && cp -f "$here/src/proot" "$STORE/runtime/bin/"
   # install the uid shim into the guest prefix for package operations
   [ -f "$STORE/runtime/lib/libuidshim.so" ] && cp -f "$STORE/runtime/lib/libuidshim.so" "$ROOTFS$TERMUX_PREFIX/lib/" 2>/dev/null
+  mkdir -p "$STORE/metadata" || return 1
+  printf '%s\n' "$digest" > "$STORE/metadata/rootfs-$TARGET_ARCH" || return 1
   ok "provisioned Termux $TARGET_ARCH: $ROOTFS ($(du -sh "$ROOTFS" 2>/dev/null | cut -f1))"
   ok "run 'termux doctor' to check available backends"
+}
+
+cmd_env() {
+  local action="${1:-}" arch="$HOST_ARCH" arch_filter="" name label env_dir snap_dir temp_dir base_id
+  local backup positionals=() item item_arch
+  [ -n "$action" ] || { bad "usage: termux env create|list|snapshot|snapshots|restore|delete ..."; return 2; }
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --arch) [ $# -ge 2 ] || { bad "--arch needs an architecture"; return 2; }; arch="$2"; arch_filter="$2"; shift 2;;
+      --arch=*) arch="${1#--arch=}"; arch_filter="$arch"; shift;;
+      --) shift; positionals+=("$@"); break;;
+      *) positionals+=("$1"); shift;;
+    esac
+  done
+  configure_arch "$arch" || { bad "unsupported architecture: $arch"; return 2; }
+
+  case "$action" in
+    create)
+      [ ${#positionals[@]} -eq 1 ] || { bad "usage: termux env create NAME [--arch ARCH]"; return 2; }
+      name="${positionals[0]}"
+      valid_store_name "$name" || { bad "invalid environment name: $name"; return 2; }
+      probe x rootfs || { bad "Termux $TARGET_ARCH rootfs is not provisioned; run 'termux setup --arch $TARGET_ARCH' first"; return 1; }
+      store_child_has_symlink "envs/$TARGET_ARCH/$name" && { bad "environment path contains a symlink"; return 2; }
+      env_dir="$(env_dir_for "$TARGET_ARCH" "$name")"
+      mkdir -p "${env_dir%/*}" || return 1
+      acquire_env_lock "$TARGET_ARCH" "$name" || return 1
+      recover_env_dir "$TARGET_ARCH" "$name" || return 1
+      if [ -e "$env_dir" ]; then bad "environment '$name' already exists for $TARGET_ARCH"; return 1; fi
+      temp_dir="$(mktemp -d "${env_dir%/*}/.${name}.tmp.XXXXXX")" || return 1
+      ENV_TMP_DIR="$temp_dir"
+      copy_tree_cow "$ROOTFS" "$temp_dir/rootfs" || { bad "could not copy the base rootfs"; return 1; }
+      base_id="$(rootfs_identity)"
+      printf '%s\n' "$TARGET_ARCH" > "$temp_dir/arch"
+      printf '%s\n' "$base_id" > "$temp_dir/base-id"
+      mv "$temp_dir" "$env_dir" || return 1
+      ENV_TMP_DIR=""
+      ok "created $TARGET_ARCH environment '$name' from the Termux rootfs"
+      ;;
+    list)
+      if [ ${#positionals[@]} -gt 0 ]; then bad "usage: termux env list [--arch ARCH]"; return 2; fi
+      printf 'NAME\tARCH\tROOTFS SIZE\n'
+      if [ -n "${STORE:-}" ] && [ -d "$STORE/envs" ]; then
+        for item in "$STORE"/envs/*/*; do
+          [ ! -L "$item" ] && [ ! -L "$item/rootfs" ] && [ ! -L "$item/arch" ] &&
+            [ -d "$item/rootfs" ] && [ -f "$item/arch" ] || continue
+          item_arch="$(cat "$item/arch")"
+          [ -z "$arch_filter" ] || [ "$item_arch" = "$TARGET_ARCH" ] || continue
+          printf '%s\t%s\t%s\n' "${item##*/}" "$item_arch" "$(du -sh "$item/rootfs" 2>/dev/null | cut -f1)"
+        done
+      fi
+      ;;
+    snapshots)
+      [ ${#positionals[@]} -eq 1 ] || { bad "usage: termux env snapshots NAME [--arch ARCH]"; return 2; }
+      name="${positionals[0]}"
+      valid_store_name "$name" || { bad "invalid environment name: $name"; return 2; }
+      store_child_has_symlink "snapshots/$TARGET_ARCH/$name" && { bad "snapshot path contains a symlink"; return 2; }
+      printf 'SNAPSHOT\tCREATED\tROOTFS SIZE\n'
+      for item in "$STORE/snapshots/$TARGET_ARCH/$name"/*; do
+        [ ! -L "$item" ] && [ ! -L "$item/rootfs" ] && [ -d "$item/rootfs" ] || continue
+        printf '%s\t%s\t%s\n' "${item##*/}" "$(date -u -r "$item" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf unknown)" "$(du -sh "$item/rootfs" 2>/dev/null | cut -f1)"
+      done
+      ;;
+    snapshot)
+      [ ${#positionals[@]} -ge 1 ] && [ ${#positionals[@]} -le 2 ] || { bad "usage: termux env snapshot NAME [LABEL] [--arch ARCH]"; return 2; }
+      name="${positionals[0]}"
+      label="${positionals[1]:-$(date -u '+%Y%m%dT%H%M%SZ')}"
+      valid_store_name "$name" && valid_store_name "$label" || { bad "invalid environment name or snapshot label"; return 2; }
+      store_child_has_symlink "envs/$TARGET_ARCH/$name" && { bad "environment path contains a symlink"; return 2; }
+      store_child_has_symlink "snapshots/$TARGET_ARCH/$name/$label" && { bad "snapshot path contains a symlink"; return 2; }
+      env_dir="$(env_dir_for "$TARGET_ARCH" "$name")"
+      acquire_env_lock "$TARGET_ARCH" "$name" || return 1
+      recover_env_dir "$TARGET_ARCH" "$name" || return 1
+      [ -d "$env_dir/rootfs" ] && [ ! -L "$env_dir/rootfs" ] || { bad "environment '$name' for $TARGET_ARCH does not exist"; return 1; }
+      snap_dir="$(snapshot_dir_for "$TARGET_ARCH" "$name" "$label")"
+      mkdir -p "${snap_dir%/*}" || return 1
+      [ ! -e "$snap_dir" ] || { bad "snapshot '$label' already exists for '$name'"; return 1; }
+      temp_dir="$(mktemp -d "${snap_dir%/*}/.${label}.tmp.XXXXXX")" || return 1
+      ENV_TMP_DIR="$temp_dir"
+      copy_tree_cow "$env_dir/rootfs" "$temp_dir/rootfs" || { bad "could not copy environment rootfs"; return 1; }
+      cp "$env_dir/arch" "$temp_dir/arch" || return 1
+      [ ! -f "$env_dir/base-id" ] || cp "$env_dir/base-id" "$temp_dir/base-id" || return 1
+      mv "$temp_dir" "$snap_dir" || return 1
+      ENV_TMP_DIR=""
+      ok "saved snapshot '$label' for '$name' ($TARGET_ARCH)"
+      ;;
+    restore)
+      [ ${#positionals[@]} -eq 2 ] || { bad "usage: termux env restore NAME LABEL [--arch ARCH]"; return 2; }
+      name="${positionals[0]}"; label="${positionals[1]}"
+      valid_store_name "$name" && valid_store_name "$label" || { bad "invalid environment name or snapshot label"; return 2; }
+      store_child_has_symlink "envs/$TARGET_ARCH/$name" && { bad "environment path contains a symlink"; return 2; }
+      store_child_has_symlink "snapshots/$TARGET_ARCH/$name/$label" && { bad "snapshot path contains a symlink"; return 2; }
+      env_dir="$(env_dir_for "$TARGET_ARCH" "$name")"
+      snap_dir="$(snapshot_dir_for "$TARGET_ARCH" "$name" "$label")"
+      acquire_env_lock "$TARGET_ARCH" "$name" || return 1
+      recover_env_dir "$TARGET_ARCH" "$name" || return 1
+      [ -d "$snap_dir/rootfs" ] && [ ! -L "$snap_dir/rootfs" ] && [ ! -L "$snap_dir/arch" ] || { bad "snapshot '$label' for '$name' does not exist"; return 1; }
+      [ "$(cat "$snap_dir/arch" 2>/dev/null)" = "$TARGET_ARCH" ] || { bad "snapshot architecture does not match $TARGET_ARCH"; return 1; }
+      mkdir -p "${env_dir%/*}" || return 1
+      temp_dir="$(mktemp -d "${env_dir%/*}/.${name}.restore.XXXXXX")" || return 1
+      ENV_TMP_DIR="$temp_dir"
+      cp -a "$snap_dir"/. "$temp_dir"/ || { bad "could not stage snapshot restore"; return 1; }
+      backup="${env_dir%/*}/.${name}.previous"
+      if [ -e "$env_dir" ] || [ -L "$env_dir" ]; then mv "$env_dir" "$backup" || return 1; fi
+      if ! mv "$temp_dir" "$env_dir"; then
+        [ ! -e "$backup" ] || mv "$backup" "$env_dir" || bad "restore failed and automatic rollback could not recover '$name'"
+        return 1
+      fi
+      ENV_TMP_DIR=""
+      rm -rf -- "$backup"
+      ok "restored '$name' from snapshot '$label' ($TARGET_ARCH)"
+      ;;
+    delete)
+      [ ${#positionals[@]} -eq 1 ] || { bad "usage: termux env delete NAME [--arch ARCH]"; return 2; }
+      name="${positionals[0]}"
+      valid_store_name "$name" || { bad "invalid environment name: $name"; return 2; }
+      store_child_has_symlink "envs/$TARGET_ARCH/$name" && { bad "environment path contains a symlink"; return 2; }
+      env_dir="$(env_dir_for "$TARGET_ARCH" "$name")"
+      acquire_env_lock "$TARGET_ARCH" "$name" || return 1
+      recover_env_dir "$TARGET_ARCH" "$name" || return 1
+      [ -d "$env_dir" ] && [ ! -L "$env_dir" ] || { bad "environment '$name' for $TARGET_ARCH does not exist"; return 1; }
+      rm -rf -- "$env_dir" || return 1
+      ok "deleted environment '$name' ($TARGET_ARCH); its snapshots remain available"
+      ;;
+    *) bad "unknown environment operation: $action"; return 2;;
+  esac
 }
 
 # ----------------------------------------------------------------------------
@@ -334,7 +612,9 @@ NS_EXTRA_UNSHARE_OPTS=""   # e.g. --net for network isolation
 HOST_BINDS=1               # 0 = filesystem isolation (no /host bind)
 PROOT_NET_ISOLATED=0
 PROOT_PROC_ISOLATED=0
+PROOT_DEVICES_ISOLATED=0
 PROOT_QEMU_NO_HOST_ROOT=0
+PROOT_ANDROID_PROFILE=0
 
 ns_env_prep() {
   # executed INSIDE the new mount namespace, as ns-root, before chroot
@@ -342,6 +622,7 @@ ns_env_prep() {
   local TERMUX_PREFIX="/data/data/com.termux/files/usr"
   local TERMUX_HOME="/data/data/com.termux/files/home"
   local R="$ROOTFS"
+  local APT_CACHE="${TERMUX_NS_APT_CACHE:-}"
   mkdir -p "$R/host" "$R/proc" "$R/sys" "$R/dev" "$R/etc"
   touch "$R/etc/resolv.conf" "$R/etc/hosts"
   [ "$HOST_BINDS" = 1 ] && mount --rbind "$(pwd)" "$R/host"
@@ -350,6 +631,10 @@ ns_env_prep() {
   mount --rbind /dev  "$R/dev"
   mount --bind /etc/resolv.conf "$R/etc/resolv.conf" 2>/dev/null || cp /etc/resolv.conf "$R/etc/resolv.conf"
   mount --bind /etc/hosts "$R/etc/hosts" 2>/dev/null || true
+  if [ -n "$APT_CACHE" ]; then
+    mkdir -p "$R$TERMUX_APT_ARCHIVES"
+    mount --bind "$APT_CACHE" "$R$TERMUX_APT_ARCHIVES" || return 1
+  fi
   env PATH="$TERMUX_PREFIX/bin" HOME="$TERMUX_HOME" TMPDIR="$TERMUX_PREFIX/tmp" \
       PREFIX="$TERMUX_PREFIX" SHELL="$TERMUX_PREFIX/bin/bash" \
       TERM="${TERM:-xterm-256color}" LANG="${LANG:-C.UTF-8}" \
@@ -361,6 +646,7 @@ run_ns() {
   TERMUX_NS_PREP="$(declare -f ns_env_prep)" \
   TERMUX_NS_ROOTFS="$ROOTFS" \
   TERMUX_NS_HOST_BINDS="$HOST_BINDS" \
+  TERMUX_NS_APT_CACHE="$APT_CACHE_HOST" \
   TERMUX_NS_ARGS="$(printf '%q ' "$@")" \
   unshare --user --map-root-user --mount $NS_EXTRA_UNSHARE_OPTS -- bash -c '
     set -u
@@ -373,7 +659,9 @@ run_ns() {
 
 run_proot() {
   local PROOT qemu_path qemu_command host_path="$TERMUX_PREFIX/bin:/usr/bin:/bin"
+  local proot_tmp_dir="$ROOTFS$TERMUX_PREFIX/tmp"
   PROOT="$(find_proot)" || { bad "proot not available; build it with proot/scripts/build-native.sh --skip-package"; return 1; }
+  mkdir -p "$proot_tmp_dir" || { bad "could not prepare private PRoot temporary storage"; return 1; }
   local proxy_env=()
   local qemu_env=()
   local variable
@@ -385,7 +673,12 @@ run_proot() {
   done
   local proot_options=(-i 10001:10001)
   [ "$PROOT_NET_ISOLATED" = 1 ] && proot_options+=(--net-policy deny)
-  [ "$PROOT_PROC_ISOLATED" = 1 ] && proot_options+=(--proc-isolated)
+  [ "$PROOT_PROC_ISOLATED" = 1 ] && proot_options+=(--proc-isolation)
+  [ "$PROOT_RESOURCE_ISOLATED" = 1 ] && proot_options+=(--resource-isolated)
+  proot_options+=("${PROOT_EXTRA_LIMITS[@]}")
+  if [ "$PROOT_ANDROID_PROFILE" = 1 ]; then
+    proot_options+=(--sysvipc --swap-isolated --bpf-isolated --perf-isolated --handle-isolated)
+  fi
   if [ -n "$QEMU_PROGRAM" ]; then
     qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable"; return 1; }
     qemu_command="$QEMU_PROGRAM -L /"
@@ -405,13 +698,29 @@ run_proot() {
     # pseudo-filesystem binds below.
     rootfs_options=(-r "$ROOTFS")
   fi
-  local binds=("${rootfs_options[@]}" -b /proc -b /dev -b /sys)
+  local binds=("${rootfs_options[@]}" -b /proc)
+  if [ "$PROOT_DEVICES_ISOLATED" = 1 ]; then
+    mkdir -p "$ROOTFS/dev/pts" || return 1
+    local device
+    for device in null zero full random urandom tty; do
+      [ -e "$ROOTFS/dev/$device" ] || : > "$ROOTFS/dev/$device" || return 1
+      binds+=(-b "/dev/$device")
+    done
+    binds+=(-b /dev/pts)
+  else
+    binds+=(-b /dev -b /sys)
+  fi
+  if [ -n "$APT_CACHE_HOST" ]; then
+    mkdir -p "$ROOTFS$TERMUX_APT_ARCHIVES" || return 1
+    binds+=(-b "$APT_CACHE_HOST:$TERMUX_APT_ARCHIVES")
+  fi
   if [ "$HOST_BINDS" = 1 ]; then
     binds+=(-b "$(pwd):/host" -w /host)
   else
     binds+=(-w "$TERMUX_HOME")
   fi
   env -i "${proxy_env[@]}" "${qemu_env[@]}" LD_LIBRARY_PATH="$STORE/runtime/lib" \
+      PROOT_TMP_DIR="$proot_tmp_dir" \
       PATH="$host_path" \
       "$PROOT" "${proot_options[@]}" "${binds[@]}" \
       "$TERMUX_PREFIX/bin/bash" -c \
@@ -463,8 +772,10 @@ run_selected_backend() {
 }
 
 cmd_run() {
-  local requested_backend=auto backend arch="$HOST_ARCH" profile="" isolated=""
-  local isolate_fs=0 isolate_net=0 isolate_proc=0
+  local requested_backend=auto backend arch="$HOST_ARCH" profile="" isolated="" env_name=""
+  local isolate_fs=0 isolate_net=0 isolate_proc=0 isolate_devices=0 isolate_resources=0
+  local limit_cpu="" limit_mem="" limit_fd="" limit_proc="" android_profile=0
+  local -a resource_limits=()
   local args=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -472,7 +783,17 @@ cmd_run() {
       --backend=*) requested_backend="${1#--backend=}"; shift;;
       --arch) [ $# -ge 2 ] || { bad "usage: termux run [opts] -- cmd [args...]"; return 2; }; arch="$2"; shift 2;;
       --arch=*) arch="${1#--arch=}"; shift;;
-      --profile) profile="$2"; shift 2;;
+      --env) [ $# -ge 2 ] || { bad "--env needs a name"; return 2; }; env_name="$2"; shift 2;;
+      --env=*) env_name="${1#--env=}"; shift;;
+      --profile) [ $# -ge 2 ] || { bad "--profile needs a value"; return 2; }; profile="$2"; shift 2;;
+      --cpu-limit) [ $# -ge 2 ] || { bad "--cpu-limit needs a number"; return 2; }; limit_cpu="$2"; shift 2;;
+      --cpu-limit=*) limit_cpu="${1#--cpu-limit=}"; shift;;
+      --mem-limit) [ $# -ge 2 ] || { bad "--mem-limit needs a size"; return 2; }; limit_mem="$2"; shift 2;;
+      --mem-limit=*) limit_mem="${1#--mem-limit=}"; shift;;
+      --fd-limit) [ $# -ge 2 ] || { bad "--fd-limit needs a number"; return 2; }; limit_fd="$2"; shift 2;;
+      --fd-limit=*) limit_fd="${1#--fd-limit=}"; shift;;
+      --proc-limit) [ $# -ge 2 ] || { bad "--proc-limit needs a number"; return 2; }; limit_proc="$2"; shift 2;;
+      --proc-limit=*) limit_proc="${1#--proc-limit=}"; shift;;
       --isolated=*) isolated="${1#--isolated=}"; shift;;
       --) shift; args=("$@"); break;;
       *) args+=("$1"); shift;;
@@ -480,6 +801,7 @@ cmd_run() {
   done
   [ ${#args[@]} -eq 0 ] && { bad "usage: termux run [opts] -- cmd [args...]"; return 2; }
   configure_arch "$arch" || { bad "unsupported architecture: $arch"; return 2; }
+  select_env_rootfs "$env_name" || return $?
   [ -x "$ROOTFS$TERMUX_LINKER" ] || { bad "Termux $TARGET_ARCH runtime not provisioned — run: termux setup --arch $TARGET_ARCH"; return 1; }
   if [ -n "$isolated" ]; then
     local -a isolation_modes=()
@@ -490,9 +812,33 @@ cmd_run() {
         fs) isolate_fs=1;;
         net) isolate_net=1;;
         proc) isolate_proc=1;;
-        *) bad "unknown isolation capability: $capability (supported: fs,net,proc)"; return 2;;
+        devices) isolate_devices=1;;
+        resources) isolate_resources=1;;
+        *) bad "unknown isolation capability: $capability (supported: fs,net,proc,devices,resources)"; return 2;;
       esac
     done
+  fi
+  case "$profile" in
+    android)
+      android_profile=1
+      isolate_fs=1
+      isolate_proc=1
+      isolate_devices=1
+      [ "$requested_backend" = auto ] && requested_backend=proot
+      [ "$requested_backend" = proot ] || { bad "the Android compatibility profile requires --backend proot"; return 2; }
+      warn "Android profile applies app UID 10001, hides host workspace/processes, exposes a minimal device set, isolates SysV IPC, and restricts selected kernel interfaces; it does not emulate Android framework services."
+      ;;
+    "") ;;
+    *) bad "unknown profile: $profile"; return 2;;
+  esac
+  [ -n "$limit_cpu" ] && resource_limits+=(--cpu-limit "$limit_cpu")
+  [ -n "$limit_mem" ] && resource_limits+=(--mem-limit "$limit_mem")
+  [ -n "$limit_fd" ] && resource_limits+=(--fd-limit "$limit_fd")
+  [ -n "$limit_proc" ] && resource_limits+=(--proc-limit "$limit_proc")
+  if [ "$isolate_resources" = 1 ] || [ ${#resource_limits[@]} -gt 0 ]; then
+    isolate_resources=1
+    [ "$requested_backend" = auto ] && requested_backend=proot
+    [ "$requested_backend" = proot ] || { bad "resource isolation and limits require --backend proot"; return 2; }
   fi
   PROOT_QEMU_NO_HOST_ROOT=0
   if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
@@ -503,11 +849,15 @@ cmd_run() {
     [ "$requested_backend" = auto ] && requested_backend=proot
     [ "$requested_backend" = proot ] || { bad "cross-architecture execution requires --backend proot (QEMU user mode)"; return 2; }
   fi
-  backend="$(resolve_backend "$requested_backend" "$isolate_proc")" || {
+  backend="$(resolve_backend "$requested_backend" "$((isolate_proc || isolate_devices || isolate_resources || android_profile))")" || {
     bad "no compatible backend for the requested capabilities"; return 126;
   }
   if [ "$isolate_proc" = 1 ] && [ "$backend" != proot ]; then
     bad "proc isolation requires the PRoot backend"
+    return 2
+  fi
+  if [ "$isolate_devices" = 1 ] && [ "$backend" != proot ]; then
+    bad "device isolation requires the PRoot backend"
     return 2
   fi
   if [ "$backend" = native ] && { [ "$isolate_fs" = 1 ] || [ "$isolate_net" = 1 ]; }; then
@@ -518,14 +868,13 @@ cmd_run() {
   NS_EXTRA_UNSHARE_OPTS=""
   PROOT_NET_ISOLATED=$isolate_net
   PROOT_PROC_ISOLATED=$isolate_proc
+  PROOT_DEVICES_ISOLATED=$isolate_devices
+  PROOT_RESOURCE_ISOLATED=$isolate_resources
+  PROOT_EXTRA_LIMITS=("${resource_limits[@]}")
+  PROOT_ANDROID_PROFILE=$android_profile
   if [ "$backend" = ns ] && [ "$isolate_net" = 1 ]; then
     NS_EXTRA_UNSHARE_OPTS="--net"
   fi
-  case "$profile" in
-    android) warn "android fidelity profile: v1 validates and reports only; seccomp/fs restriction emulation is on the roadmap.";;
-    "") ;;
-    *) bad "unknown profile: $profile"; return 2;;
-  esac
   run_selected_backend "$backend" "${args[@]}"
 }
 
@@ -534,19 +883,22 @@ cmd_shell() {
 }
 
 cmd_install() {
-  local requested_backend=auto requested_arch="$HOST_ARCH"
+  local requested_backend=auto requested_arch="$HOST_ARCH" env_name=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --backend) requested_backend="$2"; shift 2;;
       --backend=*) requested_backend="${1#--backend=}"; shift;;
       --arch) [ $# -ge 2 ] || { bad "usage: termux install [--arch ARCH] [--backend auto|ns|proot] <pkg...|file.deb>"; return 2; }; requested_arch="$2"; shift 2;;
       --arch=*) requested_arch="${1#--arch=}"; shift;;
+      --env) [ $# -ge 2 ] || { bad "--env needs a name"; return 2; }; env_name="$2"; shift 2;;
+      --env=*) env_name="${1#--env=}"; shift;;
       --) shift; break;;
       *) break;;
     esac
   done
   [ $# -eq 0 ] && { bad "usage: termux install [--backend auto|ns|proot] <pkg...|file.deb>"; return 2; }
   configure_arch "$requested_arch" || { bad "unsupported architecture: $requested_arch"; return 2; }
+  select_env_rootfs "$env_name" || return $?
   [ -x "$ROOTFS$TERMUX_LINKER" ] || { bad "Termux $TARGET_ARCH runtime not provisioned — run: termux setup --arch $TARGET_ARCH"; return 1; }
   if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
     local qemu_path
@@ -585,11 +937,46 @@ cmd_install() {
       ;;
     *)
       local -a apt_env=(env DEBIAN_FRONTEND=noninteractive)
+      prepare_shared_apt_cache || { bad "could not prepare the shared apt cache"; return 1; }
       [ "$selected_backend" = ns ] && apt_env+=(LD_PRELOAD="$ldp")
       run_selected_backend "$selected_backend" "${apt_env[@]}" apt-get update &&
         run_selected_backend "$selected_backend" "${apt_env[@]}" apt-get install -y "$@"
       ;;
   esac
+}
+
+cmd_apt() {
+  local requested_backend=auto requested_arch="$HOST_ARCH" env_name="" selected_backend
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --backend) [ $# -ge 2 ] || { bad "--backend needs a value"; return 2; }; requested_backend="$2"; shift 2;;
+      --backend=*) requested_backend="${1#--backend=}"; shift;;
+      --arch) [ $# -ge 2 ] || { bad "--arch needs a value"; return 2; }; requested_arch="$2"; shift 2;;
+      --arch=*) requested_arch="${1#--arch=}"; shift;;
+      --env) [ $# -ge 2 ] || { bad "--env needs a name"; return 2; }; env_name="$2"; shift 2;;
+      --env=*) env_name="${1#--env=}"; shift;;
+      --) shift; break;;
+      *) break;;
+    esac
+  done
+  [ $# -gt 0 ] || { bad "usage: termux apt [--arch ARCH] [--backend auto|ns|proot] [--env NAME] APT-GET-ARGS..."; return 2; }
+  configure_arch "$requested_arch" || { bad "unsupported architecture: $requested_arch"; return 2; }
+  select_env_rootfs "$env_name" || return $?
+  [ -x "$ROOTFS$TERMUX_LINKER" ] || { bad "Termux $TARGET_ARCH runtime not provisioned — run: termux setup --arch $TARGET_ARCH"; return 1; }
+  if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
+    local qemu_path
+    qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable; install qemu-user or add its emulator to PATH"; return 126; }
+    probe_qemu_target "$qemu_path" 2>/dev/null || { bad "QEMU cannot start Termux $TARGET_ARCH binaries; the host kernel or seccomp policy may block required syscalls"; return 126; }
+    [ "$requested_backend" = auto ] && requested_backend=proot
+    [ "$requested_backend" = proot ] || { bad "cross-architecture apt operations require --backend proot (QEMU user mode)"; return 2; }
+  fi
+  selected_backend="$(resolve_backend "$requested_backend" 0)" || { bad "no compatible backend for package management"; return 126; }
+  case "$selected_backend" in ns|proot) ;; *) bad "apt requires the ns or proot backend"; return 2;; esac
+  local ldp=""; local -a apt_env=(env DEBIAN_FRONTEND=noninteractive)
+  prepare_shared_apt_cache || { bad "could not prepare the shared apt cache"; return 1; }
+  [ -f "$ROOTFS$TERMUX_PREFIX/lib/libuidshim.so" ] && ldp="$TERMUX_PREFIX/lib/libuidshim.so"
+  [ "$selected_backend" = ns ] && apt_env+=(LD_PRELOAD="$ldp")
+  run_selected_backend "$selected_backend" "${apt_env[@]}" apt-get "$@"
 }
 
 usage() {
@@ -599,29 +986,41 @@ termux — lightweight Termux compatibility layer for Linux (v0.1.0)
   termux doctor [--json] [--arch ARCH]
                              capability audit + backend selection
   termux setup [--arch ARCH] provision genuine Termux rootfs (from termux-docker OCI, no Docker)
+  termux env create|list|snapshot|snapshots|restore|delete
+                             manage isolated rootfs environments and snapshots
   termux shell               interactive shell in the runtime (lightweight by default)
   termux run  [opts] -- CMD  run a command with genuine Termux semantics
        --backend auto|ns|proot|native
-       --isolated=fs,net     granular isolation capabilities
-       --profile android     Android fidelity profile (v1: validate+report)
+       --env NAME            use a separate environment instead of the base rootfs
+       --isolated=fs,net,proc,devices,resources
+       --profile android     selected Android identity, filesystem, device, process, and kernel behaviors
        --arch ARCH           select x86_64, aarch64, arm/armv7, or i686
-  termux install [--arch ARCH] [--backend auto|ns|proot] PKG|DEB
+       --cpu-limit N --mem-limit SIZE --fd-limit N --proc-limit N
+  termux install [--arch ARCH] [--backend auto|ns|proot] [--env NAME] PKG|DEB
                               package operations (genuine apt/dpkg)
+  termux apt [runtime opts] APT-GET-ARGS...
+                             run apt-get operations in the selected rootfs
 
 Examples:
   termux run vim main.c
   termux run clang main.c -o main
   termux run --isolated=net -- ./tests
   termux run --backend proot -- pkg upgrade
+  termux env create clean --arch aarch64
+  termux install --env clean ripgrep
+  termux env snapshot clean before-upgrade
+  termux env restore clean before-upgrade
 EOF
 }
 
 case "${1:-}" in
   doctor) shift; cmd_doctor "$@";;
   setup)  shift; cmd_setup "$@";;
+  env)    shift; cmd_env "$@";;
   shell)  shift; cmd_shell "$@";;
   run)    shift; cmd_run "$@";;
   install) shift; cmd_install "$@";;
+  apt)    shift; cmd_apt "$@";;
   ""|-h|--help) usage;;
   *) bad "unknown command: $1"; usage; exit 2;;
 esac

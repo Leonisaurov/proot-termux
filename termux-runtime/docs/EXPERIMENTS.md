@@ -76,15 +76,17 @@ the emulator itself read-only at `/host-qemu` and switches the runtime to an
 explicit rootfs without PRoot's recommended host path binds.
 
 Runtime validation used `termux run --arch ARCH -- uname -m` for native x86_64
-and AArch64. Both passed on this x86_64 Cloud host. An AArch64 `tree` package
-was installed from the target's Termux apt repository and ran under QEMU. The
+and AArch64 under QEMU. The expanded x86_64 and AArch64 PRoot integration runs
+both pass on this x86_64 Cloud host. An AArch64 `tree` package was installed
+from the target's Termux apt repository and ran under QEMU. The
 AArch64 `--isolated=fs` run also passed, including checks for `/host-rootfs`
 and a host-only sentinel file.
-ARMv7 and i686 rootfs provisioning and manifest selection passed, but their
-QEMU startup probes fail here: the Cloud seccomp policy returns `EPERM` for
-the `personality(2)` query, which 32-bit QEMU requires. The runtime matrix
-workflow now checks on direct GitHub-hosted runners; this Cloud environment
-cannot validate those targets.
+ARMv7 and i686 rootfs provisioning and manifest selection passed. This Cloud
+host's seccomp policy returns `EPERM` for QEMU's required `personality(2)` call,
+so local startup remains blocked here. The direct GitHub-hosted runner matrix
+for ARMv7 and i686 has passed. The expanded workflow now also includes native
+x86_64 and runs environment, apt-cache, snapshot, recovery, and isolation
+regressions; that expanded run is pending for this revision.
 
 ## Milestones validated this session
 
@@ -92,10 +94,29 @@ cannot validate those targets.
 |---|---|
 | M1 vim (interactive PTY, resize SIGWINCH, vimrc sourcing, child procs, host-file edit, ELF identity) | **PASS** (6/6 checks) |
 | M2 bash/coreutils/git/curl/openssl/sqlite/python + make workload | **PASS** (git commit, python compute+IO, openssl sha256, sqlite sum) |
-| M3 package management (apt update/install/lifecycle scripts/alternatives) | **PASS** (groundwork; interrupted-transaction tests pending) |
+| M3 package management (apt update/install/lifecycle scripts/alternatives) | **PASS** (x86_64 and AArch64 cover lifecycle and interrupted-transaction recovery) |
 | M4 toolchain: clang+make compile→execute loop inside runtime | **PASS** (`built-by-termux-make`, binary runs in-runtime) |
-| M5 cross-arch | AArch64 run + apt install **PASS**; ARMv7/i686 validation is delegated to direct-runner CI because this host blocks the `personality(2)` query |
-| M6 isolated mode | AArch64 QEMU `fs` isolation **PASS**; ARMv7/i686 awaits direct-runner CI; `net` uses the selected backend and `proc` selects PRoot process isolation |
+| M5 cross-arch | Native x86_64 and AArch64 execution **PASS**; ARMv7/i686 direct-runner smoke matrix **PASS**; this host blocks 32-bit QEMU's `personality(2)` query |
+| M6 isolated mode | x86_64 and AArch64 `fs`, `devices`, process visibility, resource limit, and Android profile checks **PASS**; expanded ARMv7/i686 matrix pending |
+
+## Environment store and Android compatibility (x86_64 and AArch64 integration PASS)
+
+- `termux env create` creates an architecture-scoped independent rootfs using
+  reflinks when available and full copies otherwise. Base and sibling
+  environments remain unchanged when one environment is modified.
+- `snapshot` includes the complete rootfs and dpkg state. `restore` stages and
+  atomically swaps the tree with rollback; retained snapshots can recreate a
+  deleted environment. Named environment runs and package operations hold a
+  lock for their lifetime.
+- `apt` and `install` bind a shared `.deb` archive cache scoped by target
+  architecture. The CI regression downloads an archive in one environment and
+  checks that `apt clean` from a sibling clears that same cache.
+- `--profile android` is a limited PRoot behavior profile: app UID 10001,
+  app-owned file visibility/mode checks, hidden workspace/processes, minimal
+  devices, SysV IPC isolation, and selected kernel syscall restrictions. It
+  does not implement Android framework APIs, APK installation, or graphical
+  rendering. These assertions passed under x86_64 PRoot and AArch64 QEMU;
+  expanded ARMv7/i686 coverage is pending.
 
 ## Rootless PRoot follow-up
 

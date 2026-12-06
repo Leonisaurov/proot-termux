@@ -45,8 +45,20 @@ runtime store (~/.termux-runtime/)
   rootfs-ARCH  additional Termux target rootfs (aarch64, arm, i686, etc.)
   runtime/bin  termux-exec-ns, proot
   runtime/lib  libtalloc, libuidshim.so (Bionic-compatible uid interposer)
-  envs/        hardlink-copied (CoW) per-environment overrides (isolated mode)
+  envs/        reflink-first independent environments, scoped by architecture
+  snapshots/   atomic rootfs + package-state snapshots, retained after deletion
+  shared-cache/apt/ARCH/archives  apt archive cache shared by that architecture
+  locks/envs/  per-environment create/run/package/snapshot/restore locks
 ```
+
+Environment and snapshot copies use `cp -a --reflink=auto`: supported filesystems
+share unchanged blocks with copy-on-write; filesystems without reflink support
+fall back to full independent copies. The runtime never hardlinks mutable rootfs
+files. Restore stages the snapshot beside the destination, renames the previous
+environment to a rollback path, then atomically renames the staged tree into
+place. A later command recovers an interrupted rename. Each use of a named
+environment holds its lock until the guest process exits, so package operations,
+snapshots, restores, and deletion cannot race against an active run.
 
 ### Mandatory vs optional mechanisms (granular capabilities)
 
@@ -66,10 +78,19 @@ When user namespaces are unavailable, the PRoot backend runs with the Termux
 application identity (10001) through PRoot's ID translation. Package files
 remain owned by the unprivileged host user. The runtime uses the host CA bundle
 for HTTPS traffic through configured host proxies and leaves certificate
-verification enabled.
+verification enabled. PRoot's temporary loader files live under the selected
+rootfs's `$PREFIX/tmp` via `PROOT_TMP_DIR`; this keeps same-architecture Bionic
+execution working in filesystem-isolated mode without binding host `/tmp`.
 
-`--isolated=proc` selects PRoot so its process isolation option can filter
-process visibility.
+`--isolated=proc` selects PRoot's combined process/ptrace isolation. The
+`devices` capability omits host `/sys` and binds only `/dev/null`, `/dev/zero`,
+`/dev/full`, `/dev/random`, `/dev/urandom`, `/dev/tty`, and `/dev/pts`.
+`resources` and explicit `--cpu-limit`, `--mem-limit`, `--fd-limit`, and
+`--proc-limit` options use PRoot's existing resource extension. The Android
+profile combines app UID 10001, filesystem/process/device controls, SysV IPC
+isolation, and selected syscall restrictions (`swap`, `bpf`, `perf`, and
+`handle`). These choices model a limited process environment; they do not
+provide Android framework APIs or a complete kernel/security boundary.
 
 For a non-native target, the CLI selects the matching Termux OCI platform,
 uses PRoot's `-q` integration to launch the host's QEMU user emulator, and

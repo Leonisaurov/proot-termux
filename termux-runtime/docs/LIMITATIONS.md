@@ -26,20 +26,27 @@
    loader-free emulator). Dynamic emulators are rejected for filesystem-isolated
    cross-arch runs. This limits
    the guest filesystem view but is not a complete security sandbox. 32-bit
-   ARM and i686 also need the host to permit QEMU's `personality(2)` calls. This
-   Cloud host's seccomp policy denies them, so `termux doctor --arch armv7` and
-   `termux doctor --arch i686` report QEMU as blocked. Those targets need a
-   host/container policy that permits those calls.
+   ARMv7 and i686 also need the host to permit QEMU's `personality(2)` calls.
+   This Cloud host's seccomp policy denies them, so local runs here report QEMU
+   as blocked. The direct hosted-runner workflow checks native x86_64 plus the
+   AArch64, ARMv7, and i686 QEMU targets without that container restriction.
 
 ## Fidelity / semantics
 
-5. **Lite mode is not a security sandbox.** It exposes the host kernel, host
-   devices (`/dev` rbind), and (unless `--isolated=fs`) the working directory
-   tree. Spec §11 distinction: successful execution here does NOT prove a
-   package works on an Android device.
-6. **Android fidelity profile is validate-and-report only** in v0.1. Seccomp
-   restriction emulation, Android permission semantics, and API-level behavior
-   are roadmap items; nothing pretends to emulate them yet.
+5. **Lite mode is not a security sandbox.** It exposes the host kernel and,
+   unless `--isolated=devices` is selected, host `/dev` and `/sys`; unless
+   `--isolated=fs` is selected, it also exposes the working directory tree.
+   PRoot isolation limits guest visibility but does not isolate hostile code
+   from the host kernel. A successful run does not prove a package works on an
+   Android device.
+6. **The Android profile is a selected compatibility policy, not Android.** It
+   applies Termux app UID 10001 and maps file ownership/permission checks to
+   that identity, hides the host workspace and process view,
+   exposes a minimal device set, isolates SysV IPC, and blocks selected kernel
+   interfaces through existing PRoot extensions. It does not implement a
+   general Android permission manager, Android framework/API services,
+   APK/package installation, or graphical rendering. Those require additional
+   runtime adapters and behavior-specific tests.
 7. **Kernel seams differ from Android**: syscalls unavailable on Android
    (reboot via seccomp, accept() on arm64) may succeed in the ns backend since
    the guest sees a desktop Linux kernel. Packages relying on Android-specific
@@ -61,6 +68,8 @@
 11. Benchmarks in this v1 harness are single-run medians on a sandbox host;
     CI will use alternating paired runs (the repo's established methodology)
     and publish raw results.
-12. apt caching/proxying (spec §15 resource efficiency: shared download caches,
-    hardlink/reflink sharing across environments) is designed into the store
-    layout (`envs/` CoW) but not yet implemented.
+12. Environments use reflink copies where supported and independent full copies
+    otherwise; they do not hardlink mutable rootfs files. Snapshots duplicate
+    the visible tree via the same reflink-first strategy. The apt `.deb` archive
+    cache is shared per architecture; cache pruning, quotas, and proxy-cache
+    metrics are not implemented.

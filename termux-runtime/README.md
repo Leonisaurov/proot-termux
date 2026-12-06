@@ -17,6 +17,10 @@ efficiently as possible.
 ./termux run --arch armv7 -- uname -m  run the 32-bit ARM Termux userspace
 ./termux install ripgrep        genuine apt against the real Termux repos
 ./termux shell --isolated=net   granular isolation capabilities
+./termux env create work        separate rootfs with reflink/copy fallback
+./termux env snapshot work pre-upgrade
+./termux env restore work pre-upgrade
+./termux run --profile android -- bash
 ```
 
 ## How it works (default backend)
@@ -37,10 +41,10 @@ Backends: `ns` (default, native) · `proot` (no-userns hosts; full isolation
 extension set from proot-termux) · `native` (root-only direct exec) · PRoot
 `-q` with QEMU user-mode for a non-native Termux target.
 
-Cross-architecture mode supports the Termux OCI targets `x86_64`, `aarch64`,
-`arm` (including the `armv7` alias), and `i686`. It uses the host's QEMU user
-emulator (`qemu-x86_64`, `qemu-aarch64`, `qemu-arm`, or `qemu-i386`) and the
-PRoot binary. Install `qemu-user` on Linux or place the matching emulator in
+The runtime supports Termux OCI targets `x86_64`, `aarch64`, `arm` (including
+`armv7`), and `i686`. A matching host architecture runs natively; otherwise it
+uses the host's QEMU user emulator (`qemu-x86_64`, `qemu-aarch64`, `qemu-arm`,
+or `qemu-i386`) and the PRoot binary. Install `qemu-user` on Linux or place the matching emulator in
 `$TERMUX_RUNTIME_STORE/runtime/bin`. Run `termux setup --arch ARCH`, then
 `termux run --arch ARCH -- COMMAND`; `termux install --arch ARCH PACKAGE`
 performs apt operations inside that target. `termux doctor --arch ARCH` checks
@@ -51,7 +55,7 @@ does not need QEMU. PRoot's legacy `-q` mode exposes the host at
 `PT_INTERP` or `DT_NEEDED` entries; PRoot rejects dynamic emulators for this mode. This limits the
 guest filesystem view but is not a complete security sandbox.
 
-## Status (v0.1 vertical slice — all claims measured)
+## Status (v0.1 vertical slice)
 
 - [x] Genuine Termux vim 9.2: interactive PTY + SIGWINCH resize + vimrc + child
       processes + host-file editing (Milestone 1, 6/6 checks)
@@ -60,10 +64,12 @@ guest filesystem view but is not a complete security sandbox.
 - [x] Termux clang 21 + make compile→execute loop inside the runtime (Milestone 4 groundwork)
 - [x] Cross-backend benchmarks (namespace vs PRoot vs native) with raw CSV
 - [x] Host capability detection with exact blocker reporting (no fabricated success)
-- [x] Cross-architecture rootfs selection and QEMU user-mode integration for
-      AArch64, ARMv7, and i686 targets (AArch64 verified; see host seccomp note)
-- [ ] Android fidelity profile (validate+report only in v0.1)
-- [ ] Snapshot/restore, shared caches, reflink envs (store layout prepared)
+- [x] Architecture matrix for native x86_64 and QEMU AArch64, ARMv7, and i686
+- [x] Separate environments with reflink-first copies, safe full-copy fallback,
+      atomic snapshots/restores, rollback, and per-environment locking
+- [x] Shared per-architecture apt archive cache
+- [x] Limited Android compatibility profile for app identity, filesystem and
+      process visibility, devices, SysV IPC, and selected kernel interfaces
 
 Read `docs/ARCHITECTURE.md` for the evidence-based decision record,
 `docs/EXPERIMENTS.md` for what was actually run, `docs/LIMITATIONS.md` for
@@ -85,13 +91,26 @@ backend runs as the Termux app UID and supports package installs without
 Setup copies the host CA bundle into the runtime so HTTPS verification remains
 enabled when accessing repositories through the host's configured proxy.
 
+`termux env create NAME` makes a separate mutable rootfs for one architecture.
+Reflink-capable filesystems share unchanged data with copy-on-write; other
+filesystems receive independent copies. `termux env snapshot NAME LABEL` saves
+the rootfs and package database, and `restore` can recreate a deleted
+environment from a retained snapshot. Environment runs and package operations
+hold a per-environment lock so a restore cannot replace a rootfs in use. A
+per-architecture apt archive cache is shared across these environments.
+
 Isolation capabilities are applied by the selected backend. The PRoot backend
 uses its network policy for `net`, switches to the rootfs without PRoot's
 recommended host path binds for `fs`, and enables PRoot's process isolation
 for `proc`. Cross-architecture `fs` mode also binds only the static QEMU
-executable read-only; `/proc`, `/dev`, and `/sys` still reflect the host.
-Request combinations with
-`--isolated=fs,net,proc`; process isolation selects PRoot automatically.
+executable read-only. `--isolated=devices` provides a minimal device view and
+omits host `/sys`; `--isolated=resources` enables PRoot resource controls.
+`--profile android` combines app UID 10001 and its PRoot ownership/permission
+view, filesystem/process/device visibility controls, SysV IPC isolation, and
+selected syscall restrictions.
+It does not recreate Android framework APIs, APK installation, or UI. Request
+combinations with `--isolated=fs,net,proc,devices`; these controls reduce
+exposure but do not create a complete security boundary.
 
 License: GPL-3.0-or-later for new components (consistent with the termux-packages
 fork); the embedded PRoot remains GPL-2.0. See LICENSE.md at the repo root.
