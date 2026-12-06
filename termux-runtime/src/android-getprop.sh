@@ -20,6 +20,7 @@ release_for_api() {
         34) printf '14\n';;
         35) printf '15\n';;
         36) printf '16\n';;
+        37) printf '17\n';;
         *) return 1;;
     esac
 }

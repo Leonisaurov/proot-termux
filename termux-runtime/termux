@@ -494,6 +494,25 @@ copy_host_ca_bundle() {
   fi
 }
 
+# Install the Bionic LIBC_R compatibility shim into a provisioned rootfs.
+# The OCI image ships Android 9 system libraries while current Termux packages
+# reference libc symbols that Bionic exports since Android 11.
+install_bionic_compat() {
+  local rootfs="$1" shim="$STORE/runtime/lib/libbionic-compat-$TARGET_ARCH.so" libdir
+  [ -f "$shim" ] || return 0
+  cp -f "$shim" "$rootfs$TERMUX_PREFIX/lib/" 2>/dev/null || return 1
+  # Julia's loader resolves system libm next to its own libraries, and the old
+  # linker cannot satisfy that lookup through RTLD_NOLOAD.
+  case "$TERMUX_LINKER" in
+    */linker64) libdir=lib64;;
+    *) libdir=lib;;
+  esac
+  if [ -e "$rootfs/system/$libdir/libm.so" ]; then
+    mkdir -p "$rootfs$TERMUX_PREFIX/lib/julia" || return 1
+    ln -sf "/system/$libdir/libm.so" "$rootfs$TERMUX_PREFIX/lib/julia/libm.so" || return 1
+  fi
+}
+
 cmd_setup() {
   local requested_arch="$HOST_ARCH" ref tmp layers i=0 digest oci_arch manifest
   while [ $# -gt 0 ]; do
@@ -514,12 +533,14 @@ cmd_setup() {
     [ -f "$here/src/import_env_archive.py" ] && cp -f "$here/src/import_env_archive.py" "$STORE/runtime/bin/"
     [ -f "$here/src/android-getprop.sh" ] && cp -f "$here/src/android-getprop.sh" "$STORE/runtime/bin/"
     [ -x "$here/src/libuidshim.so" ] && cp -f "$here/src/libuidshim.so" "$STORE/runtime/lib/"
+    [ -f "$here/src/libbionic-compat-$TARGET_ARCH.so" ] && cp -f "$here/src/libbionic-compat-$TARGET_ARCH.so" "$STORE/runtime/lib/libbionic-compat-$TARGET_ARCH.so"
     [ -x "$here/src/termux-exec-ns" ] && cp -f "$here/src/termux-exec-ns" "$STORE/runtime/bin/"
     [ -x "$here/src/proot" ] && cp -f "$here/src/proot" "$STORE/runtime/bin/"
     if [ ! -s "$STORE/metadata/rootfs-$TARGET_ARCH" ]; then
       sha256sum "$ROOTFS$TERMUX_LINKER" | cut -d' ' -f1 > "$STORE/metadata/rootfs-$TARGET_ARCH" || return 1
     fi
     copy_host_ca_bundle || { bad "could not update the runtime CA bundle"; return 1; }
+    install_bionic_compat "$ROOTFS" || { bad "could not install the Bionic compatibility shim"; return 1; }
     ok "Termux $TARGET_ARCH runtime already provisioned at $ROOTFS"
     return 0
   fi
@@ -596,10 +617,12 @@ PW
   [ -f "$here/src/import_env_archive.py" ] && cp -f "$here/src/import_env_archive.py" "$STORE/runtime/bin/"
   [ -f "$here/src/android-getprop.sh" ] && cp -f "$here/src/android-getprop.sh" "$STORE/runtime/bin/"
   [ -x "$here/src/libuidshim.so" ] && cp -f "$here/src/libuidshim.so" "$STORE/runtime/lib/"
+  [ -f "$here/src/libbionic-compat-$TARGET_ARCH.so" ] && cp -f "$here/src/libbionic-compat-$TARGET_ARCH.so" "$STORE/runtime/lib/libbionic-compat-$TARGET_ARCH.so"
   [ -x "$here/src/termux-exec-ns" ] && cp -f "$here/src/termux-exec-ns" "$STORE/runtime/bin/"
   [ -x "$here/src/proot" ] && cp -f "$here/src/proot" "$STORE/runtime/bin/"
   # install the uid shim into the guest prefix for package operations
   [ -f "$STORE/runtime/lib/libuidshim.so" ] && cp -f "$STORE/runtime/lib/libuidshim.so" "$ROOTFS$TERMUX_PREFIX/lib/" 2>/dev/null
+  install_bionic_compat "$ROOTFS" || { bad "could not install the Bionic compatibility shim"; return 1; }
   mkdir -p "$STORE/metadata" || return 1
   printf '%s\n' "$digest" > "$STORE/metadata/rootfs-$TARGET_ARCH" || return 1
   ok "provisioned Termux $TARGET_ARCH: $ROOTFS ($(du -sh "$ROOTFS" 2>/dev/null | cut -f1))"
@@ -954,6 +977,7 @@ ns_env_prep() {
   # self-contained constants: this body is re-declared inside a fresh shell
   local TERMUX_PREFIX="/data/data/com.termux/files/usr"
   local TERMUX_HOME="/data/data/com.termux/files/home"
+  local TERMUX_APT_ARCHIVES="/data/com.termux/cache/apt/archives"
   local R="$ROOTFS"
   local APT_CACHE="${TERMUX_NS_APT_CACHE:-}"
   local STORAGE_DIR="${TERMUX_NS_STORAGE_DIR:-}"
@@ -981,10 +1005,14 @@ ns_env_prep() {
       mount -o remount,bind,ro "$R/sdcard" || return 1
     fi
   fi
+  local -a bionic_preload=()
+  if [ -f "$R$TERMUX_PREFIX/lib/libbionic-compat.so" ]; then
+    bionic_preload=("$TERMUX_PREFIX/bin/bash" -c 'export LD_PRELOAD="$1${LD_PRELOAD:+ $LD_PRELOAD}"; shift; exec "$@"' termux-runtime "$TERMUX_PREFIX/lib/libbionic-compat.so")
+  fi
   env PATH="$TERMUX_PREFIX/bin" HOME="$TERMUX_HOME" TMPDIR="$TERMUX_PREFIX/tmp" \
       PREFIX="$TERMUX_PREFIX" SHELL="$TERMUX_PREFIX/bin/bash" \
       TERM="${TERM:-xterm-256color}" LANG="${LANG:-C.UTF-8}" \
-      /usr/sbin/chroot "$R" "$@"
+      /usr/sbin/chroot "$R" "${bionic_preload[@]}" "$@"
 }
 
 run_ns() {
@@ -1096,7 +1124,7 @@ run_proot() {
       PATH="$host_path" \
       "$PROOT" "${proot_options[@]}" "${binds[@]}" \
       "$TERMUX_PREFIX/bin/bash" -c \
-      'unset PROOT_NO_SECCOMP; export PREFIX="$1" HOME="$2" TMPDIR="$3" PATH="$1/bin" TERM="${TERM:-xterm-256color}"; shift 3; exec "$@"' \
+      'unset PROOT_NO_SECCOMP; export PREFIX="$1" HOME="$2" TMPDIR="$3" PATH="$1/bin" TERM="${TERM:-xterm-256color}"; [ -f "$1/lib/libbionic-compat.so" ] && export LD_PRELOAD="$1/lib/libbionic-compat.so${LD_PRELOAD:+ $LD_PRELOAD}"; shift 3; exec "$@"' \
       termux-runtime "$TERMUX_PREFIX" "$TERMUX_HOME" "$TERMUX_PREFIX/tmp" "$@")
   if [ "$PROOT_LANDLOCK_ISOLATED" = 1 ]; then
     local landlock_binary
@@ -1229,8 +1257,8 @@ cmd_run() {
   case "$profile" in
     android)
       android_profile=1
-      [[ "$android_api_level" =~ ^([2][4-9]|3[0-6])$ ]] || {
-        bad "Android profile API level must be an integer from 24 through 36"
+      [[ "$android_api_level" =~ ^([2][4-9]|3[0-7])$ ]] || {
+        bad "Android profile API level must be an integer from 24 through 37"
         return 2
       }
       isolate_fs=1
@@ -1383,8 +1411,9 @@ cmd_install() {
     ns|proot) ;;
     *) bad "package installation requires the ns or proot backend"; return 2;;
   esac
-  local ldp=""
+  local ldp="" bionic_ldp=""
   [ -f "$ROOTFS$TERMUX_PREFIX/lib/libuidshim.so" ] && ldp="$TERMUX_PREFIX/lib/libuidshim.so"
+  [ -f "$ROOTFS$TERMUX_PREFIX/lib/libbionic-compat.so" ] && bionic_ldp="$TERMUX_PREFIX/lib/libbionic-compat.so"
   case "${1:-}" in
     *.deb)
       local host_cwd deb_path
@@ -1406,7 +1435,7 @@ cmd_install() {
     *)
       local -a apt_env=(env DEBIAN_FRONTEND=noninteractive)
       prepare_shared_apt_cache || { bad "could not prepare the shared apt cache"; return 1; }
-      [ "$selected_backend" = ns ] && apt_env+=(LD_PRELOAD="$ldp")
+      [ "$selected_backend" = ns ] && apt_env+=(LD_PRELOAD="${bionic_ldp:+$bionic_ldp }$ldp")
       run_selected_backend "$selected_backend" "${apt_env[@]}" apt-get update &&
         run_selected_backend "$selected_backend" "${apt_env[@]}" apt-get install -y "$@"
       ;;
@@ -1440,10 +1469,11 @@ cmd_apt() {
   fi
   selected_backend="$(resolve_backend "$requested_backend" 0)" || { bad "no compatible backend for package management"; return 126; }
   case "$selected_backend" in ns|proot) ;; *) bad "apt requires the ns or proot backend"; return 2;; esac
-  local ldp=""; local -a apt_env=(env DEBIAN_FRONTEND=noninteractive)
+  local ldp="" bionic_ldp=""; local -a apt_env=(env DEBIAN_FRONTEND=noninteractive)
   prepare_shared_apt_cache || { bad "could not prepare the shared apt cache"; return 1; }
   [ -f "$ROOTFS$TERMUX_PREFIX/lib/libuidshim.so" ] && ldp="$TERMUX_PREFIX/lib/libuidshim.so"
-  [ "$selected_backend" = ns ] && apt_env+=(LD_PRELOAD="$ldp")
+  [ -f "$ROOTFS$TERMUX_PREFIX/lib/libbionic-compat.so" ] && bionic_ldp="$TERMUX_PREFIX/lib/libbionic-compat.so"
+  [ "$selected_backend" = ns ] && apt_env+=(LD_PRELOAD="${bionic_ldp:+$bionic_ldp }$ldp")
   run_selected_backend "$selected_backend" "${apt_env[@]}" apt-get "$@"
 }
 

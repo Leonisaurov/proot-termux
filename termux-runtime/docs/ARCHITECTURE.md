@@ -44,7 +44,9 @@ runtime store (~/.termux-runtime/)
   rootfs/      native-architecture Termux rootfs (termux-docker OCI layers)
   rootfs-ARCH  additional Termux target rootfs (aarch64, arm, i686, etc.)
   runtime/bin  termux-exec-ns, proot
-  runtime/lib  libtalloc, libuidshim.so (Bionic-compatible uid interposer)
+  runtime/lib  libtalloc, libuidshim.so (Bionic-compatible uid interposer),
+               libbionic-compat.so (LIBC_R unwinder/memfd shim for the old
+               Android 9 system libraries shipped by the OCI rootfs)
   envs/        reflink-first independent environments, scoped by architecture
   snapshots/   atomic rootfs + package-state snapshots, retained after deletion
   shared-cache/apt/ARCH/archives  apt archive cache shared by that architecture

@@ -105,6 +105,17 @@ jobs:
       - name: Build Termux runtime helpers
         run: bash ./termux-runtime/build.sh
 
+      - name: Build the Bionic compatibility shims and LIBC_R probes
+        run: |
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+            ndk="$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/ndk/* 2>/dev/null | tail -1 || true)"
+            if [ -n "$ndk" ]; then
+              echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+              export ANDROID_NDK_HOME="$ndk"
+            fi
+          fi
+          TMPDIR="$RUNNER_TEMP" bash ./termux-runtime/scripts/build-bionic-compat.sh
+
       - name: Test environment snapshots, imports, and cache pruning
         if: matrix.arch == 'x86_64'
         run: bash ./termux-runtime/tests/test_env_store.sh

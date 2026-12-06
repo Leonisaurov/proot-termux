@@ -184,3 +184,47 @@ storage aliases and read-only enforcement, Android API/release/ABI properties,
 package and snapshot lifecycle, and Landlock on x86_64. All four hosted runners
 still reject user/mount/PID/network namespaces, so only their fail-closed path
 is verified.
+
+## Bionic LIBC_R compatibility (local verification, 2026-12-06)
+
+The Termux OCI rootfs ships Android 9 Bionic (`LIBC_N/O/P` version nodes only),
+while current Termux packages reference libc symbols that Bionic exports under
+`LIBC_R` since Android 11. Installing `julia_1.12.6_aarch64.deb` into the
+AArch64 rootfs failed to load:
+
+```
+CANNOT LINK EXECUTABLE "julia": cannot locate symbol "_Unwind_GetRegionStart"
+```
+
+`readelf` showed the references across the installed packages: the five
+`_Unwind_*` entry points, `__register_frame`, `__deregister_frame`, and
+`memfd_create`, all at `LIBC_R`. `scripts/build-bionic-compat.sh` builds
+`src/libbionic-compat-<arch>.so` from the NDK's LLVM libunwind (`--whole-archive`
+with hidden symbols renamed to `__bcompat_*`) plus a syscall-based
+`memfd_create`, exported through `src/bionic-compat.map`. `termux setup`
+installs it in the prefix and the runtime preloads it for guest commands.
+
+Verified on this host:
+
+- `termux run --arch aarch64 -- julia --version` -> `julia version 1.12.6`
+  (proot + QEMU, automatic preload).
+- `termux run --arch aarch64 -- julia -e 'println(sum(1:10)); try error("boom")
+  catch e; println("caught: ", e) end'` -> `55`, `caught: ErrorException("boom")`
+  (the unwinder is functional, not a stub).
+- A probe linked against the API 30 libc stub with an undefined
+  `_Unwind_GetRegionStart@LIBC_R` and `-z now` printed `probe-ok` under the
+  x86_64 ns backend, and the same probe fails to load without the shim.
+- `bash`, `apt-get`, and `dpkg` behaved normally with the shim preloaded.
+
+Julia's loader also resolves system `libm.so` next to its own libraries; the
+old linker cannot satisfy that lookup through `RTLD_NOLOAD`, so
+`termux setup` links `$PREFIX/lib/julia/libm.so` to the rootfs `libm.so`.
+
+CI coverage: the workflow builds the four shims plus a LIBC_R probe per
+architecture with the runner's NDK, and `tests/test_qemu_matrix.sh` runs the
+probe inside each matrix guest (x86_64, AArch64, ARMv7, i686). The probe must
+print `probe-ok` with the shim and fail with `cannot locate symbol
+"_Unwind_GetRegionStart"` when the shim is moved away. The GitHub run is
+pending; local runs passed on x86_64 (ns) and AArch64 (proot + QEMU), and the
+ARMv7/i686 shims and probes build cleanly but have no local 32-bit rootfs to
+execute against.

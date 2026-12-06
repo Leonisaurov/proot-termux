@@ -1,2 +1,4 @@
 /src/libuidshim.so
 /src/termux-exec-ns
+/src/libbionic-compat-*.so
+/src/bionic-probe-*

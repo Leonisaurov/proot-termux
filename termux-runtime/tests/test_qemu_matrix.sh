@@ -137,6 +137,42 @@ case "$ARCH:$uname_out" in
     *) echo "FAIL: $ARCH guest reported unexpected uname -m: $uname_out" >&2; exit 1;;
 esac
 
+bionic_state="$(run_env -- bash -c 'if [ -f "$PREFIX/lib/libbionic-compat.so" ]; then case "${LD_PRELOAD:-}" in *libbionic-compat.so*) printf shim-preloaded;; *) printf shim-missing-preload;; esac; else printf shim-absent; fi')"
+case "$bionic_state" in
+    shim-preloaded) echo "  ok - Bionic LIBC_R compatibility shim is installed and preloaded";;
+    shim-absent) echo "  ok - Bionic LIBC_R compatibility shim not built for this run (skipped)";;
+    *) echo "FAIL: Bionic compatibility shim is installed but not preloaded" >&2; exit 1;;
+esac
+
+probe_src="$REPO_ROOT/termux-runtime/src/bionic-probe-$TARGET_ARCH"
+if [ -f "$probe_src" ] && [ -f "$env_root$TERMUX_PREFIX/lib/libbionic-compat.so" ]; then
+    cp "$probe_src" "$env_root$TERMUX_PREFIX/tmp/bionic-probe"
+    chmod +x "$env_root$TERMUX_PREFIX/tmp/bionic-probe"
+    if ! probe_out="$(run_env -- "$TERMUX_PREFIX/tmp/bionic-probe" | tail -n 1)"; then
+        echo "FAIL: LIBC_R probe failed to load with the Bionic compatibility shim" >&2
+        exit 1
+    fi
+    [ "$probe_out" = probe-ok ] || {
+        echo "FAIL: LIBC_R probe printed '$probe_out' instead of probe-ok" >&2
+        exit 1
+    }
+    mv "$env_root$TERMUX_PREFIX/lib/libbionic-compat.so" "$FIX/libbionic-compat.so.bak"
+    if run_env -- "$TERMUX_PREFIX/tmp/bionic-probe" >"$FIX/bionic-probe-negative.out" 2>&1; then
+        mv "$FIX/libbionic-compat.so.bak" "$env_root$TERMUX_PREFIX/lib/libbionic-compat.so"
+        echo "FAIL: LIBC_R probe loaded without the Bionic compatibility shim" >&2
+        exit 1
+    fi
+    mv "$FIX/libbionic-compat.so.bak" "$env_root$TERMUX_PREFIX/lib/libbionic-compat.so"
+    rg -q 'cannot locate symbol "_Unwind_GetRegionStart"' "$FIX/bionic-probe-negative.out" || {
+        echo "FAIL: the shim-less probe did not fail on _Unwind_GetRegionStart" >&2
+        cat "$FIX/bionic-probe-negative.out" >&2
+        exit 1
+    }
+    echo "  ok - LIBC_R probe resolves through the shim and fails without it"
+else
+    echo "  ok - LIBC_R probe not built for this run (skipped)"
+fi
+
 sentinel="$FIX/host-only-sentinel"
 printf '%s\n' 'host-only' > "$sentinel"
 isolated_out="$(run_env --isolated=fs -- \
@@ -337,12 +373,14 @@ printf '%s\n' "$android_out" | rg -q 'android-profile-ok' || {
 }
 default_api="$("$TERMUX_CLI" run --profile android --arch "$ARCH" --env "$ENV_NAME" -- getprop ro.build.version.sdk | tail -n 1)"
 [ "$default_api" = 35 ] || { echo "FAIL: Android profile's default getprop API level was $default_api, expected 35" >&2; exit 1; }
+latest_api="$("$TERMUX_CLI" run --profile android --android-api-level 37 --arch "$ARCH" --env "$ENV_NAME" -- bash -c 'test "$(getprop ro.build.version.sdk)" = 37 && test "$(getprop ro.build.version.release)" = 17 && printf api-37-ok' | tail -n 1)"
+[ "$latest_api" = api-37-ok ] || { echo "FAIL: Android profile did not report API level 37 as Android 17" >&2; exit 1; }
 if [ "$ARCH" = x86_64 ]; then
     if "$TERMUX_CLI" run --profile android --android-api-level 23 --arch "$ARCH" --env "$ENV_NAME" -- true >"$FIX/android-api-invalid.out" 2>&1; then
         echo "FAIL: Android profile accepted an unsupported API level" >&2
         exit 1
     fi
-    rg -q 'API level must be an integer from 24 through 36' "$FIX/android-api-invalid.out" || {
+    rg -q 'API level must be an integer from 24 through 37' "$FIX/android-api-invalid.out" || {
         echo "FAIL: invalid Android API level did not report its supported range" >&2
         cat "$FIX/android-api-invalid.out" >&2
         exit 1

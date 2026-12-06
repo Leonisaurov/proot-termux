@@ -92,9 +92,14 @@ what is explicitly not true yet.
 
 ```bash
 bash build.sh          # builds the namespace launcher, uid shim, and Landlock helper
+./scripts/build-bionic-compat.sh   # optional: per-arch LIBC_R shims (needs an Android NDK)
 ./termux setup         # provisions ~/.termux-runtime (49 MB download)
 ./termux doctor
 ```
+
+The Bionic compatibility shims let current Termux packages load against the
+Android 9 system libraries in the OCI rootfs; without an NDK the runtime simply
+skips them. `termux setup` installs whatever shims were built into the rootfs.
 
 On hosts without unprivileged user namespaces, build the PRoot fallback from
 the repository root with `bash proot/scripts/build-native.sh --skip-package`.

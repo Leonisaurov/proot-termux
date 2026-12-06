@@ -110,3 +110,14 @@
     It does not stop reads outside those directories, isolate network/system
     calls, or replace a kernel sandbox. Verify this helper on each target
     kernel before relying on it.
+16. **The Bionic compatibility shim is a targeted LIBC_R bridge, not a newer
+    Android.** The OCI rootfs ships Android 9 system libraries. `termux setup`
+    installs `libbionic-compat.so`, which re-exports the `LIBC_R` unwinder
+    entry points, `__register_frame`, `__deregister_frame`, and
+    `memfd_create` from the NDK's LLVM libunwind, and links `libm.so` where
+    Julia's loader expects it. Packages that need other Android 11+ libc
+    symbols, newer kernel-facing behavior, or a newer linker still fail; the
+    rootfs Bionic itself is not upgraded. On ARM the frame-registration entry
+    points are no-ops because the EHABI unwinder uses `.ARM.exidx`. Existing
+    environments and snapshots keep their own rootfs copy: those created
+    before the shim was installed simply run without the preload.
