@@ -90,8 +90,11 @@ regressions. In its first run, x86_64 and AArch64 passed. ARMv7 and i686 passed
 package lifecycle, shared-cache, snapshot/restore, and dpkg recovery checks,
 then exposed that PRoot's process-filtered `/proc/self/maps` prevents 32-bit
 QEMU from reserving its guest address space. The runtime now rejects
-`--isolated=proc` and `--profile android` for those two targets; the corrected
-matrix rerun is pending.
+`--isolated=proc` and `--profile android` for those two targets. The corrected
+matrix (CI run 47611278418) passed all four architectures. Its ARMv7/i686 rows
+verified both clear rejections and also passed the package lifecycle,
+shared-cache, snapshots, dpkg recovery, filesystem isolation, and resource
+limit checks.
 
 ## Milestones validated this session
 
@@ -102,7 +105,7 @@ matrix rerun is pending.
 | M3 package management (apt update/install/lifecycle scripts/alternatives) | **PASS** (x86_64 and AArch64 cover lifecycle and interrupted-transaction recovery) |
 | M4 toolchain: clang+make compile→execute loop inside runtime | **PASS** (`built-by-termux-make`, binary runs in-runtime) |
 | M5 cross-arch | Native x86_64 and AArch64 execution **PASS**; ARMv7/i686 direct-runner smoke matrix **PASS**; this host blocks 32-bit QEMU's `personality(2)` query |
-| M6 isolated mode | x86_64 and AArch64 `fs`, `devices`, process visibility, resource limit, and Android profile checks **PASS**; ARMv7/i686 process-isolation incompatibility is explicit and covered by the pending rerun |
+| M6 isolated mode | x86_64 and AArch64 `fs`, `devices`, process visibility, resource limit, and Android profile checks **PASS**; ARMv7/i686 reject process isolation explicitly and pass the remaining isolation checks |
 
 ## Environment store and Android compatibility (x86_64 and AArch64 integration PASS)
 
@@ -123,7 +126,8 @@ matrix rerun is pending.
   rendering. These assertions passed under x86_64 PRoot and AArch64 QEMU;
   32-bit ARMv7/i686 QEMU cannot use PRoot's process filtering because QEMU
   needs host `/proc/self/maps`; the runtime rejects that combination. The
-  corrected ARMv7/i686 matrix rerun is pending.
+  ARMv7/i686 CI rows verified the rejection while package, snapshot, cache,
+  recovery, filesystem, and resource checks passed.
 
 ## Rootless PRoot follow-up
 
