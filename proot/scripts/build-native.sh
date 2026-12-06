@@ -148,13 +148,25 @@ _build() {
     echo "    LDFLAGS=$LDFLAGS"
     echo ""
 
+    # The 32-bit loader needs a toolchain that can target 32 bits.  Skip it
+    # when it cannot (for example gcc on an aarch64 Linux host without the
+    # 32-bit multilib); 64-bit guests keep working.
+    local -a make_args=()
+    if ! printf 'int main(void) { return 0; }\n' |
+            $CC -m32 -x c -c - -o "$TMPDIR/.proot-m32-check" >/dev/null 2>&1; then
+        make_args+=(HAS_LOADER_32BIT=)
+        echo ">>> Toolchain cannot build the 32-bit loader; skipping loader32"
+        echo ""
+    fi
+    rm -f "$TMPDIR/.proot-m32-check"
+
     # Memory check before build
     local mem_avail
     mem_avail=$(free -m | awk '/^Mem:/ {print $7}')
     echo "    Memory available: ${mem_avail}MB"
     echo ""
 
-    make -j"$JOBS" V=1
+    make -j"$JOBS" V=1 "${make_args[@]}"
 
     echo ""
     echo ">>> Build complete!"
