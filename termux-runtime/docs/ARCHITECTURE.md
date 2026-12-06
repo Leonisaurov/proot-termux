@@ -36,7 +36,7 @@ termux CLI (bash)                     user-facing commands: doctor/setup/shell/r
   │    │                      → mounts → chroot → setresuid → execve   (normal hosts)
   │    └─ util-linux fallback unshare --map-root-user (+ uid shim for pkg tools)
   │                            (hosts whose seccomp blocks uid_map writes, e.g. this CI sandbox)
-  ├─ backend proot           Leonisaurov/proot-termux build (ptrace translation; no userns needed)
+  ├─ backend proot           Leonisaurov/proot-termux build (ptrace translation; no userns or sudo needed)
   ├─ backend native          direct exec; requires host /system/bin/linker64 (root variant)
   └─ backend qemu            AArch64 Termux on x86_64 (milestone 5, pending)
 
@@ -56,9 +56,18 @@ runtime store (~/.termux-runtime/)
 | passwd entries for uid 0/10001 (Android-fidelity adapter) | yes for vim/`getpwuid` | provisioned at setup |
 | resolv.conf/hosts bind | yes for network ops | per-namespace |
 | workspace rbind (`/host`) | no — Lite-mode host integration | `--isolated=fs` disables |
-| network | no | `--isolated=net` adds `unshare --net` |
+| network | no | `--isolated=net` uses `unshare --net` or PRoot's deny policy |
 | uid shim (getuid→10001) | only on sandbox hosts blocking uid_map; Termux-faithful elsewhere | pkg ops only |
 | PRoot extensions (proc-isolated, virtual_net, sysvipc…) | no — isolation/debug features | remain opt-in inside proot backend |
+
+When user namespaces are unavailable, the PRoot backend runs with the Termux
+application identity (10001) through PRoot's ID translation. Package files
+remain owned by the unprivileged host user. The runtime uses the host CA bundle
+for HTTPS traffic through configured host proxies and leaves certificate
+verification enabled.
+
+`--isolated=proc` selects PRoot so its process isolation option can filter
+process visibility.
 
 ## 4. Non-goals kept non-goals (spec §2 compliance)
 

@@ -76,4 +76,17 @@ install, no prebuilt binary fetched. Milestone 5 remains pending; backend hook
 | M3 package management (apt update/install/lifecycle scripts/alternatives) | **PASS** (groundwork; interrupted-transaction tests pending) |
 | M4 toolchain: clang+make compile→execute loop inside runtime | **PASS** (`built-by-termux-make`, binary runs in-runtime) |
 | M5 cross-arch | pending (QEMU) |
-| M6 isolated mode | partial: `--isolated=net`, `--isolated=fs` implemented; proc isolation rides on proot backend extensions |
+| M6 isolated mode | `fs` and `net` use the selected backend; `proc` selects PRoot process isolation |
+
+## Rootless PRoot follow-up
+
+On a sandbox host with unprivileged user namespaces disabled and no sudo,
+`termux doctor --json` selected the PRoot backend. Running as the Termux UID
+(`10001`) through PRoot allowed apt to update its signed package index and
+install Vim 9.2 without host root privileges. The HTTPS proxy presented a CA
+not present in the OCI rootfs, so runtime setup imports the host CA bundle and
+keeps TLS verification enabled. PRoot handles the `fs`, `net`, and `proc`
+isolation options directly. The same fallback completed the Python, Git,
+OpenSSL, SQLite, and Make workloads, then used Termux clang 21 to build and run
+a Bionic executable in the rootfs. A local `.deb` also installed through the
+runtime CLI.

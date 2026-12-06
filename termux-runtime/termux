@@ -74,7 +74,7 @@ cmd_doctor() {
   elif [ "$rootfs" = 1 ]; then backend="none"; blockers+=("no execution mechanism: user namespaces unavailable and proot missing/unusable")
   else backend="none"; blockers+=("runtime not provisioned: run 'termux setup'")
   fi
-  [ "$userns" = 0 ] && blockers+=("unprivileged user namespaces disabled (kernel.unprivileged_userns_clone)")
+  [ "$userns" = 0 ] && blockers+=("unprivileged user namespaces unavailable (kernel or container policy)")
   [ "$linker" = 1 ] && warn "host has $TERMUX_LINKER — direct native exec may be possible (--backend native)"
 
   if [ "$json" = "--json" ]; then
@@ -106,9 +106,30 @@ cmd_doctor() {
 # ----------------------------------------------------------------------------
 # provisioning (Experiment F outcome: termux-docker OCI rootfs as the runtime store)
 # ----------------------------------------------------------------------------
+copy_host_ca_bundle() {
+  local host_ca=""
+  local candidate_ca
+  for candidate_ca in "${SSL_CERT_FILE:-}" "${REQUESTS_CA_BUNDLE:-}" \
+      /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem \
+      /etc/pki/tls/certs/ca-bundle.crt "${CODEX_PROXY_CERT:-}"; do
+    if [ -n "$candidate_ca" ] && [ -f "$candidate_ca" ] && [ -r "$candidate_ca" ]; then
+      host_ca="$candidate_ca"
+      break
+    fi
+  done
+  if [ -n "$host_ca" ] && [ -f "$ROOTFS$TERMUX_PREFIX/etc/tls/cert.pem" ]; then
+    cp "$host_ca" "$ROOTFS$TERMUX_PREFIX/etc/tls/cert.pem.tmp.$$" &&
+      mv "$ROOTFS$TERMUX_PREFIX/etc/tls/cert.pem.tmp.$$" "$ROOTFS$TERMUX_PREFIX/etc/tls/cert.pem"
+  fi
+}
+
 cmd_setup() {
   local ref="${TERMUX_DOCKER_REF:-x86_64}" tmp layers i=0 digest
-  probe x rootfs && { ok "runtime already provisioned at $ROOTFS"; return 0; }
+  if probe x rootfs; then
+    copy_host_ca_bundle || { bad "could not update the runtime CA bundle"; return 1; }
+    ok "runtime already provisioned at $ROOTFS"
+    return 0
+  fi
   say "Provisioning genuine Termux runtime from termux/termux-docker:$ref (no Docker required)"
   mkdir -p "$STORE/tmp/layers" "$STORE/runtime/bin" "$STORE/runtime/lib" "$STORE/envs"
   tmp="$STORE/tmp"
@@ -156,6 +177,7 @@ cmd_setup() {
     bad "image does not provide the expected Termux prefix and Bionic linker"
     return 1
   fi
+  copy_host_ca_bundle || { bad "could not install the host CA bundle"; return 1; }
   # provisioning-time adaptations (documented, idempotent):
   mkdir -p "$ROOTFS$TERMUX_HOME" "$ROOTFS$TERMUX_PREFIX/tmp" "$ROOTFS/etc" "$ROOTFS/host" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev"
   touch "$ROOTFS/etc/resolv.conf" "$ROOTFS/etc/hosts"
@@ -184,6 +206,8 @@ PW
 # ----------------------------------------------------------------------------
 NS_EXTRA_UNSHARE_OPTS=""   # e.g. --net for network isolation
 HOST_BINDS=1               # 0 = filesystem isolation (no /host bind)
+PROOT_NET_ISOLATED=0
+PROOT_PROC_ISOLATED=0
 
 ns_env_prep() {
   # executed INSIDE the new mount namespace, as ns-root, before chroot
@@ -223,17 +247,29 @@ run_ns() {
 run_proot() {
   local PROOT
   PROOT="$(find_proot)" || { bad "proot not available; build it with proot/scripts/build-native.sh --skip-package"; return 1; }
-  local binds=(-0 -R "$ROOTFS" -b /proc -b /dev -b /sys)
+  local proxy_env=()
+  local variable
+  for variable in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY \
+      http_proxy https_proxy all_proxy no_proxy; do
+    if [[ -v $variable ]]; then
+      proxy_env+=("$variable=${!variable}")
+    fi
+  done
+  local proot_options=(-i 10001:10001)
+  [ "$PROOT_NET_ISOLATED" = 1 ] && proot_options+=(--net-policy deny)
+  [ "$PROOT_PROC_ISOLATED" = 1 ] && proot_options+=(--proc-isolated)
+  local binds=(-R "$ROOTFS" -b /proc -b /dev -b /sys)
   if [ "$HOST_BINDS" = 1 ]; then
     binds+=(-b "$(pwd):/host" -w /host)
   else
     binds+=(-w "$TERMUX_HOME")
   fi
-  env -i LD_LIBRARY_PATH="$STORE/runtime/lib" \
+  env -i "${proxy_env[@]}" LD_LIBRARY_PATH="$STORE/runtime/lib" \
       PATH="$TERMUX_PREFIX/bin:/usr/bin:/bin" \
-      "$PROOT" "${binds[@]}" \
-      $TERMUX_PREFIX/bin/bash -c \
-      "export PATH=$TERMUX_PREFIX/bin HOME=$TERMUX_HOME TMPDIR=$TERMUX_PREFIX/tmp PREFIX=$TERMUX_PREFIX TERM=\${TERM:-xterm-256color}; exec $(printf '%q ' "$@")"
+      "$PROOT" "${proot_options[@]}" "${binds[@]}" \
+      "$TERMUX_PREFIX/bin/bash" -c \
+      'export PREFIX="$1" HOME="$2" TMPDIR="$3" PATH="$1/bin" TERM="${TERM:-xterm-256color}"; shift 3; exec "$@"' \
+      termux-runtime "$TERMUX_PREFIX" "$TERMUX_HOME" "$TERMUX_PREFIX/tmp" "$@"
 }
 
 run_native() {
@@ -252,12 +288,40 @@ run_native() {
 # ----------------------------------------------------------------------------
 # high-level commands
 # ----------------------------------------------------------------------------
+resolve_backend() {
+  local requested="$1" needs_proc="$2"
+  if [ "$requested" = auto ]; then
+    if [ "$needs_proc" = 1 ]; then
+      find_proot >/dev/null || return 1
+      requested=proot
+    elif unshare --user --map-root-user --mount -- true 2>/dev/null; then
+      requested=ns
+    elif find_proot >/dev/null; then
+      requested=proot
+    else
+      return 1
+    fi
+  fi
+  case "$requested" in ns|proot|native) printf '%s\n' "$requested";; *) return 2;; esac
+}
+
+run_selected_backend() {
+  local backend="$1"
+  shift
+  case "$backend" in
+    ns) run_ns "$@";;
+    proot) run_proot "$@";;
+    native) run_native "$@";;
+  esac
+}
+
 cmd_run() {
-  local backend="auto" arch="" profile="" isolated=""
+  local requested_backend=auto backend arch="" profile="" isolated=""
+  local isolate_fs=0 isolate_net=0 isolate_proc=0
   local args=()
   while [ $# -gt 0 ]; do
     case "$1" in
-      --backend) backend="$2"; shift 2;;
+      --backend) requested_backend="$2"; shift 2;;
       --arch) arch="$2"; shift 2;;
       --profile) profile="$2"; shift 2;;
       --isolated=*) isolated="${1#--isolated=}"; shift;;
@@ -267,11 +331,36 @@ cmd_run() {
   done
   [ ${#args[@]} -eq 0 ] && { bad "usage: termux run [opts] -- cmd [args...]"; return 2; }
   [ -x "$ROOTFS$TERMUX_LINKER" ] || { bad "runtime not provisioned — run: termux setup"; return 1; }
-
-  if [ "$backend" = "auto" ]; then
-    if unshare --user --map-root-user --mount -- true 2>/dev/null; then backend="ns"
-    elif find_proot >/dev/null; then backend="proot"
-    else bad "no compatible backend (userns unavailable, proot missing) — see: termux doctor"; return 126; fi
+  if [ -n "$isolated" ]; then
+    local -a isolation_modes=()
+    local capability
+    IFS=, read -r -a isolation_modes <<< "$isolated"
+    for capability in "${isolation_modes[@]}"; do
+      case "$capability" in
+        fs) isolate_fs=1;;
+        net) isolate_net=1;;
+        proc) isolate_proc=1;;
+        *) bad "unknown isolation capability: $capability (supported: fs,net,proc)"; return 2;;
+      esac
+    done
+  fi
+  backend="$(resolve_backend "$requested_backend" "$isolate_proc")" || {
+    bad "no compatible backend for the requested capabilities"; return 126;
+  }
+  if [ "$isolate_proc" = 1 ] && [ "$backend" != proot ]; then
+    bad "proc isolation requires the PRoot backend"
+    return 2
+  fi
+  if [ "$backend" = native ] && { [ "$isolate_fs" = 1 ] || [ "$isolate_net" = 1 ]; }; then
+    bad "the native backend cannot enforce filesystem or network isolation"
+    return 2
+  fi
+  HOST_BINDS=$((1 - isolate_fs))
+  NS_EXTRA_UNSHARE_OPTS=""
+  PROOT_NET_ISOLATED=$isolate_net
+  PROOT_PROC_ISOLATED=$isolate_proc
+  if [ "$backend" = ns ] && [ "$isolate_net" = 1 ]; then
+    NS_EXTRA_UNSHARE_OPTS="--net"
   fi
   [ -n "$arch" ] && [ "$arch" != "$(uname -m)" ] && warn "cross-arch execution (--arch $arch) requires the QEMU backend (milestone 5, pending)"
   case "$profile" in
@@ -279,34 +368,59 @@ cmd_run() {
     "") ;;
     *) bad "unknown profile: $profile"; return 2;;
   esac
-  case "$isolated" in
-    *fs*) HOST_BINDS=0;;
-    *net*) NS_EXTRA_UNSHARE_OPTS="--net"; warn "network isolation on: guest has no connectivity";;
-    ""|proc) : ;;
-    *) bad "unknown isolation capability: $isolated (supported: fs,net,proc)"; return 2;;
-  esac
-
-  case "$backend" in
-    ns)    run_ns "${args[@]}";;
-    proot) run_proot "${args[@]}";;
-    native) run_native "${args[@]}";;
-    *) bad "unknown backend: $backend"; return 2;;
-  esac
+  run_selected_backend "$backend" "${args[@]}"
 }
 
 cmd_shell() {
-  local rest=()
-  [ "${1:-}" = "--isolated" ] && { HOST_BINDS=0; shift; }
-  cmd_run --backend auto -- "$TERMUX_PREFIX/bin/bash" -i
+  cmd_run "$@" -- "$TERMUX_PREFIX/bin/bash" -i
 }
 
 cmd_install() {
-  [ $# -eq 0 ] && { bad "usage: termux install <pkg...|file.deb>"; return 2; }
+  [ -x "$ROOTFS$TERMUX_LINKER" ] || { bad "runtime not provisioned — run: termux setup"; return 1; }
+  local requested_backend=auto
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --backend) requested_backend="$2"; shift 2;;
+      --backend=*) requested_backend="${1#--backend=}"; shift;;
+      --) shift; break;;
+      *) break;;
+    esac
+  done
+  [ $# -eq 0 ] && { bad "usage: termux install [--backend auto|ns|proot] <pkg...|file.deb>"; return 2; }
+  local selected_backend
+  selected_backend="$(resolve_backend "$requested_backend" 0)" || {
+    bad "no compatible backend for package installation"; return 126;
+  }
+  case "$selected_backend" in
+    ns|proot) ;;
+    *) bad "package installation requires the ns or proot backend"; return 2;;
+  esac
   local ldp=""
   [ -f "$ROOTFS$TERMUX_PREFIX/lib/libuidshim.so" ] && ldp="$TERMUX_PREFIX/lib/libuidshim.so"
   case "${1:-}" in
-    *.deb) run_ns bash -c "dpkg -i $(printf '%q ' "$@")";;
-    *) run_ns env LD_PRELOAD="$ldp" DEBIAN_FRONTEND=noninteractive apt-get install -y "$@";;
+    *.deb)
+      local host_cwd deb_path
+      local -a deb_files=()
+      host_cwd="$(pwd -P)"
+      for deb_path in "$@"; do
+        if [ -f "$deb_path" ]; then
+          deb_path="$(realpath -e -- "$deb_path")" || return 1
+          case "$deb_path" in
+            "$host_cwd"/*) deb_files+=("/host/${deb_path#"$host_cwd"/}");;
+            *) bad "local .deb files must be under the current workspace"; return 2;;
+          esac
+        else
+          deb_files+=("$deb_path")
+        fi
+      done
+      run_selected_backend "$selected_backend" dpkg -i "${deb_files[@]}"
+      ;;
+    *)
+      local -a apt_env=(env DEBIAN_FRONTEND=noninteractive)
+      [ "$selected_backend" = ns ] && apt_env+=(LD_PRELOAD="$ldp")
+      run_selected_backend "$selected_backend" "${apt_env[@]}" apt-get update &&
+        run_selected_backend "$selected_backend" "${apt_env[@]}" apt-get install -y "$@"
+      ;;
   esac
 }
 
@@ -322,7 +436,8 @@ termux — lightweight Termux compatibility layer for Linux (v0.1.0)
        --isolated=fs,net     granular isolation capabilities
        --profile android     Android fidelity profile (v1: validate+report)
        --arch aarch64        cross-arch (QEMU backend pending)
-  termux install PKG|DEB     package operations (genuine apt/dpkg)
+  termux install [--backend auto|ns|proot] PKG|DEB
+                              package operations (genuine apt/dpkg)
 
 Examples:
   termux run vim main.c

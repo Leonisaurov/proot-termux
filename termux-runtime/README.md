@@ -9,12 +9,12 @@ for compatibility, and let applications use the host system as directly and
 efficiently as possible.
 
 ```
-termux doctor                 capability audit + backend selection (JSON available)
-termux setup                  provision genuine Termux rootfs (OCI pull, no Docker)
-termux run -- vim main.c      genuine Termux vim editing host files
-termux run -- clang a.c -o a  genuine Termux toolchain build
-termux install ripgrep        genuine apt against the real Termux repos
-termux shell --isolated=net   granular isolation capabilities
+./termux doctor                 capability audit + backend selection (JSON available)
+./termux setup                  provision genuine Termux rootfs (OCI pull, no Docker)
+./termux run -- vim main.c      genuine Termux vim editing host files
+./termux run -- clang a.c -o a  genuine Termux toolchain build
+./termux install ripgrep        genuine apt against the real Termux repos
+./termux shell --isolated=net   granular isolation capabilities
 ```
 
 ## How it works (default backend)
@@ -62,7 +62,16 @@ bash build.sh          # builds termux-exec-ns + libuidshim.so (gcc, no root)
 
 On hosts without unprivileged user namespaces, build the PRoot fallback from
 the repository root with `bash proot/scripts/build-native.sh --skip-package`.
-The runtime finds the resulting `proot/src/proot` automatically.
+The runtime finds the resulting `proot/src/proot` automatically. The PRoot
+backend runs as the Termux app UID and supports package installs without
+`sudo`. Use `termux install --backend proot <package>` to select it directly.
+Setup copies the host CA bundle into the runtime so HTTPS verification remains
+enabled when accessing repositories through the host's configured proxy.
+
+Isolation capabilities are applied by the selected backend. The PRoot backend
+uses its network policy for `net`, hides the host workspace bind for `fs`,
+and enables PRoot's process isolation for `proc`. Request combinations with
+`--isolated=fs,net,proc`; process isolation selects PRoot automatically.
 
 License: GPL-3.0-or-later for new components (consistent with the termux-packages
 fork); the embedded PRoot remains GPL-2.0. See LICENSE.md at the repo root.

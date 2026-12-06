@@ -10,7 +10,8 @@
 2. **ns backend** requires `kernel.unprivileged_userns_clone`/`max_user_namespaces`
    to permit unprivileged user namespaces. On hosts where they are disabled,
    the proot backend is selected automatically (with its measured per-syscall
-   cost — never silently, `termux doctor --json` reports the selection).
+   cost — `termux doctor --json` reports the selection). The PRoot path can
+   run Termux apt as uid 10001 without sudo.
 3. **Sandbox hosts that block `uid_map` writes** (e.g. this CI environment's
    seccomp): the C launcher reports `map-write-failed` (exit 126) and the CLI
    falls back to `unshare --map-root-user`; the guest then runs as ns-root, and
