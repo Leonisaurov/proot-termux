@@ -249,8 +249,9 @@ The launcher had never worked: it read `getuid()` after
 (65534), so the kernel rejected the `uid_map` write. It now captures the host
 ids before unshare, maps guest root with `--root-id` (the default runtime path)
 or the Termux app uid 10001 (the Android-faithful mode), searches PATH, and
-exits 125 on failure so the CLI falls back to the unshare path. Requests that
-need storage binds or the shared apt cache keep using unshare.
+exits 125 on failure so the CLI falls back to the unshare path. Storage binds
+and the shared apt cache are handled by the launcher too; unshare remains only
+as the fallback when the launcher is blocked.
 
 The ns prep also skips its per-run `mkdir`/`touch` when the mount targets
 already exist, and the guest bash wrapper became the guest `env`, so the host

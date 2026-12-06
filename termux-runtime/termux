@@ -21,7 +21,11 @@ TERMUX_PREFIX="/data/data/com.termux/files/usr"
 TERMUX_HOME="/data/data/com.termux/files/home"
 TERMUX_APT_ARCHIVES="/data/com.termux/cache/apt/archives"
 STORE="${TERMUX_RUNTIME_STORE:-$HOME/.termux-runtime}"
-RUNTIME_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Parameter expansion instead of dirname(1): one fork less on every command.
+runtime_src="${BASH_SOURCE[0]}"
+runtime_dir="${runtime_src%/*}"
+[ "$runtime_dir" = "$runtime_src" ] && runtime_dir=.
+RUNTIME_DIR="$(cd "$runtime_dir" && pwd)"
 SHIM_SRC="$RUNTIME_DIR/src/libuidshim.so"
 NS_LAUNCHER_SRC="$RUNTIME_DIR/src/termux-exec-ns"
 ACTIVE_ENV=""
@@ -288,9 +292,22 @@ configure_arch() {
   fi
 }
 
-HOST_ARCH="$(normalize_arch "$(uname -m)")" || HOST_ARCH="$(uname -m)"
+# One uname fork, then pure case matching (no subshells per command).
+host_machine="$(uname -m)"
+case "$host_machine" in
+  x86_64|amd64) HOST_ARCH=x86_64;;
+  aarch64|arm64|armv8|armv8l) HOST_ARCH=aarch64;;
+  arm|armv7|armv7a|armv7l|armv7h|armv7hl|armv7hf|armhf) HOST_ARCH=arm;;
+  x86|i386|i486|i586|i686|386) HOST_ARCH=i686;;
+  *) HOST_ARCH="$host_machine";;
+esac
+unset host_machine
 TARGET_ARCH="$HOST_ARCH"
-TERMUX_LINKER="$(linker_for_arch "$HOST_ARCH" 2>/dev/null || printf '%s' /system/bin/linker64)"
+case "$HOST_ARCH" in
+  x86_64|aarch64) TERMUX_LINKER=/system/bin/linker64;;
+  arm|i686) TERMUX_LINKER=/system/bin/linker;;
+  *) TERMUX_LINKER=/system/bin/linker64;;
+esac
 ROOTFS="$STORE/rootfs"
 QEMU_PROGRAM=""
 
@@ -545,6 +562,10 @@ cmd_setup() {
     return 0
   fi
   say "Provisioning genuine Termux $TARGET_ARCH runtime from termux/termux-docker:$ref (no Docker required)"
+  command -v jq >/dev/null 2>&1 || {
+    bad "jq is required to read the OCI manifest (install jq, e.g. apt install jq or pkg install jq)"
+    return 1
+  }
   tmp="$STORE/tmp/$TARGET_ARCH"
   mkdir -p "$tmp/layers" "$STORE/runtime/bin" "$STORE/runtime/lib" "$STORE/envs"
   local token auth accept
@@ -1032,11 +1053,15 @@ find_ns_launcher() {
 run_ns() {
   local ns_launcher rc=0
   # Fast path: the C launcher does unshare, mounts, chroot and exec in one
-  # process. It cannot bind storage or the apt cache, so those keep using the
-  # unshare path below.
-  if ns_launcher="$(find_ns_launcher)" && [ -z "$STORAGE_HOST_DIR" ] && [ -z "$APT_CACHE_HOST" ]; then
+  # process.
+  if ns_launcher="$(find_ns_launcher)"; then
     local -a launcher_args=("$ROOTFS")
     [ "$HOST_BINDS" = 1 ] || launcher_args+=(--no-host-bind)
+    [ -n "$STORAGE_HOST_DIR" ] && launcher_args+=(--storage-dir "$STORAGE_HOST_DIR")
+    if [ -n "$STORAGE_HOST_DIR" ] && [ "$STORAGE_ACCESS" = ro ]; then
+      launcher_args+=(--storage-read-only)
+    fi
+    [ -n "$APT_CACHE_HOST" ] && launcher_args+=(--apt-cache "$APT_CACHE_HOST")
     launcher_args+=(--root-id --)
     local -a guest_env=("$TERMUX_PREFIX/bin/env" "PATH=$TERMUX_PREFIX/bin" "HOME=$TERMUX_HOME" "TMPDIR=$TERMUX_PREFIX/tmp" \
         "PREFIX=$TERMUX_PREFIX" "SHELL=$TERMUX_PREFIX/bin/bash" \
