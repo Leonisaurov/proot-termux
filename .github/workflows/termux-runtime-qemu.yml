@@ -185,5 +185,5 @@ jobs:
             echo "32-bit ARM guest executed natively: $out"
           else
             echo "32-bit ARM execution without QEMU failed:"
-            echo "$out" | tail -6
+            echo "$out"
           fi
