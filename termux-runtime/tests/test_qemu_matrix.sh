@@ -18,7 +18,10 @@ case "$ARCH" in
     *) echo "usage: $0 x86_64|aarch64|armv7|i686" >&2; exit 2;;
 esac
 
-if [ "$ARCH" = armv7 ] || [ "$ARCH" = i686 ]; then
+# 32-bit QEMU needs PER_LINUX32; only check it when QEMU will actually run.
+check_32bit_personality() {
+    # The PER_LINUX32 preflight is an x86_64 concern for 32-bit x86 QEMU.
+    [ "$(uname -m)" = x86_64 ] || return 0
     python3 - <<'PY'
 import ctypes
 import os
@@ -40,7 +43,7 @@ finally:
         error = ctypes.get_errno()
         raise SystemExit(f"ERROR: could not restore host personality: {os.strerror(error)}")
 PY
-fi
+}
 
 if [ ! -x "$REPO_ROOT/proot/src/proot" ]; then
     echo "FAIL: build PRoot with proot/scripts/build-native.sh first" >&2
@@ -115,6 +118,9 @@ else
         }
         echo "  ok - doctor selects proot with native $ARCH execution"
     else
+        if [ "$ARCH" = armv7 ] || [ "$ARCH" = i686 ]; then
+            check_32bit_personality
+        fi
         QEMU_BIN="${TERMUX_RUNTIME_STORE:-$HOME/.termux-runtime}/runtime/bin/$QEMU_NAME"
         if [ ! -x "$QEMU_BIN" ]; then QEMU_BIN="$(command -v "$QEMU_NAME" || true)"; fi
         [ -n "$QEMU_BIN" ] || { echo "FAIL: $QEMU_NAME is not on PATH" >&2; exit 1; }

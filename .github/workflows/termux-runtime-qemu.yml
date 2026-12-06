@@ -41,7 +41,7 @@ jobs:
           - arch: aarch64
             runner: ubuntu-24.04-arm
           - arch: armv7
-            runner: ubuntu-24.04
+            runner: ubuntu-24.04-arm
           - arch: i686
             runner: ubuntu-24.04
     env:
@@ -171,11 +171,10 @@ jobs:
           fi
 
       - name: Probe native 32-bit execution (armv7 on arm64)
-        if: matrix.arch == 'aarch64'
+        if: matrix.arch == 'armv7'
         run: |
           set -uo pipefail
-          ./termux-runtime/termux setup --arch arm
-          if out=$(./termux-runtime/termux run --arch arm --backend ns -- uname -m 2>&1); then
+          if out=$(./termux-runtime/termux run --arch arm --backend proot -- uname -m 2>&1); then
             echo "native AArch32 execution works: $out"
             case "$out" in
               armv*|arm) ;;
