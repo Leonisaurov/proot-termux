@@ -28,12 +28,22 @@ jobs:
   qemu:
     # Deliberately run directly on the hosted VM, not in a job container:
     # Docker's default seccomp profile denies personality(2) on some hosts.
-    runs-on: ubuntu-24.04
+    # aarch64 runs on the arm64 runner so the guest executes natively
+    # (ns backend) instead of through QEMU.
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, aarch64, armv7, i686]
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+          - arch: armv7
+            runner: ubuntu-24.04
+          - arch: i686
+            runner: ubuntu-24.04
     env:
       TERMUX_QEMU_TEST_ARCH: ${{ matrix.arch }}
     steps:
@@ -89,7 +99,11 @@ jobs:
             'qemu-i386-static:qemu-i386'; do
             source_name="${pair%%:*}"
             link_name="${pair#*:}"
-            source_path="$(command -v "$source_name")"
+            source_path="$(command -v "$source_name" || true)"
+            if [ -z "$source_path" ]; then
+              echo "note: $source_name not available on this runner; skipping"
+              continue
+            fi
             if readelf -l "$source_path" | grep -q 'Requesting program interpreter'; then
               echo "ERROR: $source_path is not static" >&2
               exit 1
@@ -97,7 +111,9 @@ jobs:
             ln -sf "$source_path" "$qemu_bin/$link_name"
           done
           echo "$qemu_bin" >> "$GITHUB_PATH"
-          echo "QEMU_STATIC=$qemu_bin/qemu-aarch64" >> "$GITHUB_ENV"
+          if [ -e "$qemu_bin/qemu-aarch64" ]; then
+            echo "QEMU_STATIC=$qemu_bin/qemu-aarch64" >> "$GITHUB_ENV"
+          fi
 
       - name: Build native PRoot
         run: TMPDIR="$RUNNER_TEMP" bash ./proot/scripts/build-native.sh --skip-package
@@ -114,6 +130,10 @@ jobs:
               export ANDROID_NDK_HOME="$ndk"
             fi
           fi
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+            echo "No Android NDK on this runner; the matrix will skip the Bionic shim checks"
+            exit 0
+          fi
           TMPDIR="$RUNNER_TEMP" bash ./termux-runtime/scripts/build-bionic-compat.sh
 
       - name: Test environment snapshots, imports, and cache pruning
@@ -125,3 +145,17 @@ jobs:
 
       - name: Test Termux runtime for ${{ matrix.arch }}
         run: bash ./termux-runtime/tests/test_qemu_matrix.sh "${{ matrix.arch }}"
+
+      - name: Probe native 32-bit execution
+        if: matrix.arch == 'i686'
+        run: |
+          if out=$(./termux-runtime/termux run --arch i686 --backend ns -- uname -m 2>&1); then
+            echo "native 32-bit execution works: $out"
+            case "$out" in
+              i[3-6]86) ;;
+              *) echo "ERROR: unexpected uname output: $out" >&2; exit 1;;
+            esac
+          else
+            echo "note: this runner cannot execute 32-bit guests natively; the QEMU path remains"
+            echo "$out" | tail -3
+          fi

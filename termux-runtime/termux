@@ -1050,6 +1050,21 @@ find_ns_launcher() {
   return 1
 }
 
+probe_native32() {
+  # Can the 32-bit Termux rootfs execute directly on this 64-bit kernel
+  # (IA32 compat on x86_64, AArch32 on aarch64)?  Only actually running a
+  # guest binary answers it, so use the C launcher with a hard timeout.
+  local launcher
+  case "$TARGET_ARCH" in i686|arm) ;; *) return 1;; esac
+  case "$HOST_ARCH" in x86_64|aarch64) ;; *) return 1;; esac
+  [ "$TARGET_ARCH" != "$HOST_ARCH" ] || return 1
+  probe x rootfs || return 1
+  launcher="$(find_ns_launcher)" || return 1
+  command -v timeout >/dev/null 2>&1 || return 1
+  timeout -k 5 15 "$launcher" "$ROOTFS" --no-host-bind --root-id -- \
+    "$TERMUX_PREFIX/bin/env" "PATH=$TERMUX_PREFIX/bin" "$TERMUX_PREFIX/bin/true" >/dev/null 2>&1
+}
+
 run_ns() {
   local ns_launcher rc=0
   # Fast path: the C launcher does unshare, mounts, chroot and exec in one
@@ -1379,12 +1394,18 @@ cmd_run() {
   fi
   PROOT_QEMU_NO_HOST_ROOT=0
   if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
-    local qemu_path
-    qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable; install qemu-user or add its emulator to PATH"; return 126; }
-    probe_qemu_target "$qemu_path" 2>/dev/null || { bad "QEMU cannot start Termux $TARGET_ARCH binaries; the host kernel or seccomp policy may block required syscalls (personality(2) is needed for 32-bit targets)"; return 126; }
-    PROOT_QEMU_NO_HOST_ROOT=$isolate_fs
-    [ "$requested_backend" = auto ] && requested_backend=proot
-    [ "$requested_backend" = proot ] || { bad "cross-architecture execution requires --backend proot (QEMU user mode)"; return 2; }
+    # A 32-bit guest can run directly on a compatible 64-bit kernel (IA32 on
+    # x86_64, AArch32 on aarch64); only an explicit --backend ns opts into it.
+    if [ "$requested_backend" = ns ] && probe_native32; then
+      say "32-bit guest runs natively on this kernel; skipping QEMU"
+    else
+      local qemu_path
+      qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable; install qemu-user or add its emulator to PATH"; return 126; }
+      probe_qemu_target "$qemu_path" 2>/dev/null || { bad "QEMU cannot start Termux $TARGET_ARCH binaries; the host kernel or seccomp policy may block required syscalls (personality(2) is needed for 32-bit targets)"; return 126; }
+      PROOT_QEMU_NO_HOST_ROOT=$isolate_fs
+      [ "$requested_backend" = auto ] && requested_backend=proot
+      [ "$requested_backend" = proot ] || { bad "cross-architecture execution requires --backend proot (QEMU user mode)"; return 2; }
+    fi
   fi
   backend="$(resolve_backend "$requested_backend" "$((isolate_proc || isolate_devices || isolate_resources || android_profile || isolate_namespaces || isolate_landlock))")" || {
     bad "no compatible backend for the requested capabilities"; return 126;
