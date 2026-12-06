@@ -56,7 +56,7 @@ jobs:
           echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - name: Verify the runner permits 32-bit personality calls
-        if: matrix.arch == 'armv7' || matrix.arch == 'i686'
+        if: (matrix.arch == 'armv7' || matrix.arch == 'i686') && matrix.runner == 'ubuntu-24.04'
         run: |
           set -euo pipefail
           grep '^Seccomp:' /proc/self/status
