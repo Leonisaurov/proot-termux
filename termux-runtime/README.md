@@ -11,8 +11,10 @@ efficiently as possible.
 ```
 ./termux doctor                 capability audit + backend selection (JSON available)
 ./termux setup                  provision genuine Termux rootfs (OCI pull, no Docker)
+./termux setup --arch aarch64   provision the AArch64 Termux rootfs
 ./termux run -- vim main.c      genuine Termux vim editing host files
 ./termux run -- clang a.c -o a  genuine Termux toolchain build
+./termux run --arch armv7 -- uname -m  run the 32-bit ARM Termux userspace
 ./termux install ripgrep        genuine apt against the real Termux repos
 ./termux shell --isolated=net   granular isolation capabilities
 ```
@@ -32,8 +34,19 @@ steady-state stat/read ≈ native; the ptrace-based PRoot fallback pays
 not the default path.
 
 Backends: `ns` (default, native) · `proot` (no-userns hosts; full isolation
-extension set from proot-termux) · `native` (root-only direct exec) · `qemu`
-(AArch64, pending).
+extension set from proot-termux) · `native` (root-only direct exec) · PRoot
+`-q` with QEMU user-mode for a non-native Termux target.
+
+Cross-architecture mode supports the Termux OCI targets `x86_64`, `aarch64`,
+`arm` (including the `armv7` alias), and `i686`. It uses the host's QEMU user
+emulator (`qemu-x86_64`, `qemu-aarch64`, `qemu-arm`, or `qemu-i386`) and the
+PRoot binary. Install `qemu-user` on Linux or place the matching emulator in
+`$TERMUX_RUNTIME_STORE/runtime/bin`. Run `termux setup --arch ARCH`, then
+`termux run --arch ARCH -- COMMAND`; `termux install --arch ARCH PACKAGE`
+performs apt operations inside that target. `termux doctor --arch ARCH` checks
+that QEMU can actually start the selected Termux shell. Native host architecture
+does not need QEMU. PRoot's existing `-q` mode exposes the host at
+`/host-rootfs`, so cross-architecture commands reject `--isolated=fs`.
 
 ## Status (v0.1 vertical slice — all claims measured)
 
@@ -44,7 +57,8 @@ extension set from proot-termux) · `native` (root-only direct exec) · `qemu`
 - [x] Termux clang 21 + make compile→execute loop inside the runtime (Milestone 4 groundwork)
 - [x] Cross-backend benchmarks (namespace vs PRoot vs native) with raw CSV
 - [x] Host capability detection with exact blocker reporting (no fabricated success)
-- [ ] AArch64 via QEMU (Milestone 5)
+- [x] Cross-architecture rootfs selection and QEMU user-mode integration for
+      AArch64, ARMv7, and i686 targets (AArch64 verified; see host seccomp note)
 - [ ] Android fidelity profile (validate+report only in v0.1)
 - [ ] Snapshot/restore, shared caches, reflink envs (store layout prepared)
 

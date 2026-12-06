@@ -38,10 +38,11 @@ termux CLI (bash)                     user-facing commands: doctor/setup/shell/r
   │                            (hosts whose seccomp blocks uid_map writes, e.g. this CI sandbox)
   ├─ backend proot           Leonisaurov/proot-termux build (ptrace translation; no userns or sudo needed)
   ├─ backend native          direct exec; requires host /system/bin/linker64 (root variant)
-  └─ backend qemu            AArch64 Termux on x86_64 (milestone 5, pending)
+  └─ backend proot -q         QEMU user-mode for non-native Termux targets
 
 runtime store (~/.termux-runtime/)
-  rootfs/      genuine Termux rootfs (from termux/termux-docker OCI layers)
+  rootfs/      native-architecture Termux rootfs (termux-docker OCI layers)
+  rootfs-ARCH  additional Termux target rootfs (aarch64, arm, i686, etc.)
   runtime/bin  termux-exec-ns, proot
   runtime/lib  libtalloc, libuidshim.so (Bionic-compatible uid interposer)
   envs/        hardlink-copied (CoW) per-environment overrides (isolated mode)
@@ -56,6 +57,7 @@ runtime store (~/.termux-runtime/)
 | passwd entries for uid 0/10001 (Android-fidelity adapter) | yes for vim/`getpwuid` | provisioned at setup |
 | resolv.conf/hosts bind | yes for network ops | per-namespace |
 | workspace rbind (`/host`) | no — Lite-mode host integration | `--isolated=fs` disables |
+| QEMU host root binding (`/host-rootfs`) | QEMU `-q` launches host emulator | cross-arch mode rejects `--isolated=fs` |
 | network | no | `--isolated=net` uses `unshare --net` or PRoot's deny policy |
 | uid shim (getuid→10001) | only on sandbox hosts blocking uid_map; Termux-faithful elsewhere | pkg ops only |
 | PRoot extensions (proc-isolated, virtual_net, sysvipc…) | no — isolation/debug features | remain opt-in inside proot backend |
@@ -68,6 +70,14 @@ verification enabled.
 
 `--isolated=proc` selects PRoot so its process isolation option can filter
 process visibility.
+
+For a non-native target, the CLI selects the matching Termux OCI platform,
+uses PRoot's `-q` integration to launch the host's QEMU user emulator, and
+sets QEMU's interpreter prefix to `/` so Bionic's `/system/bin/linker[64]` and
+guest libraries resolve through the selected rootfs. Supported Termux
+platforms are `x86_64`, `aarch64`, `arm` (ARMv7 aliases), and `i686`. PRoot's
+current QEMU implementation binds the host root at `/host-rootfs`; that
+behavior is why filesystem isolation is rejected for QEMU runs.
 
 ## 4. Non-goals kept non-goals (spec §2 compliance)
 

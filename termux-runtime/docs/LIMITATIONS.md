@@ -18,8 +18,15 @@
    package tools need the uid shim (presenting the Termux app-uid 10001). On
    standard hosts the C launcher maps the guest to uid 10001 directly and no
    shim is used.
-4. **Cross-arch (AArch64 on x86-64) is not implemented** — the QEMU backend is
-   pending; `--arch` reports the gap instead of faking success.
+4. **Cross-arch runs need host QEMU and PRoot.** Supported Termux OCI targets
+   are x86_64, AArch64, ARM (including ARMv7 aliases), and i686. QEMU user mode
+   is slower than native execution and relies on PRoot's `-q` integration,
+   which exposes the host root at `/host-rootfs`; therefore `--isolated=fs` is
+   rejected for cross-architecture commands. 32-bit ARM and i686 also need the
+   host to permit QEMU's `personality(2)` calls. This Cloud host's seccomp policy
+   denies them, so `termux doctor --arch armv7` and `termux doctor --arch i686`
+   report QEMU as blocked. These targets need a host/container policy that
+   permits those calls.
 
 ## Fidelity / semantics
 

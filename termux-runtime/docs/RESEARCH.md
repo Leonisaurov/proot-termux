@@ -55,6 +55,8 @@ in this session; pointers alone are marked [source].
 
 ## Cross-architecture
 
-- **QEMU user-mode** [source, untested]: the designated backend for AArch64
-  Termux on x86_64 (milestone 5). Must remain optional and independent of
-  filesystem/isolation policy per spec §5.
+- **QEMU user-mode** [implemented; AArch64 verified]: PRoot `-q` runs foreign
+  Termux binaries for the OCI targets x86_64, AArch64, ARMv7, and i686. QEMU
+  stays an optional host dependency. The current PRoot `-q` binding exposes
+  `/host-rootfs`, so `--isolated=fs` is rejected; the Cloud host also denies
+  `personality(2)`, blocking its ARMv7/i686 smoke probes.

@@ -19,12 +19,75 @@ set -uo pipefail
 TERMUX_RUNTIME_VERSION="0.1.0"
 TERMUX_PREFIX="/data/data/com.termux/files/usr"
 TERMUX_HOME="/data/data/com.termux/files/home"
-TERMUX_LINKER="/system/bin/linker64"
 STORE="${TERMUX_RUNTIME_STORE:-$HOME/.termux-runtime}"
-ROOTFS="$STORE/rootfs"
 RUNTIME_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SHIM_SRC="$RUNTIME_DIR/src/libuidshim.so"
 NS_LAUNCHER_SRC="$RUNTIME_DIR/src/termux-exec-ns"
+
+normalize_arch() {
+  case "$1" in
+    x86_64|amd64) printf '%s\n' x86_64;;
+    aarch64|arm64|armv8|armv8l) printf '%s\n' aarch64;;
+    arm|armv7|armv7a|armv7l|armv7h|armv7hl|armv7hf|armhf) printf '%s\n' arm;;
+    x86|i386|i486|i586|i686|386) printf '%s\n' i686;;
+    *) return 2;;
+  esac
+}
+
+qemu_program_for_arch() {
+  case "$1" in
+    x86_64) printf '%s\n' qemu-x86_64;;
+    aarch64) printf '%s\n' qemu-aarch64;;
+    arm) printf '%s\n' qemu-arm;;
+    i686) printf '%s\n' qemu-i386;;
+    *) return 2;;
+  esac
+}
+
+linker_for_arch() {
+  case "$1" in
+    x86_64|aarch64) printf '%s\n' /system/bin/linker64;;
+    arm|i686) printf '%s\n' /system/bin/linker;;
+    *) return 2;;
+  esac
+}
+
+oci_arch_for_arch() {
+  case "$1" in
+    x86_64) printf '%s\n' amd64;;
+    aarch64) printf '%s\n' arm64;;
+    arm) printf '%s\n' arm;;
+    i686) printf '%s\n' 386;;
+    *) return 2;;
+  esac
+}
+
+rootfs_for_arch() {
+  if [ "$1" = "$HOST_ARCH" ]; then
+    printf '%s\n' "$STORE/rootfs"
+  else
+    printf '%s\n' "$STORE/rootfs-$1"
+  fi
+}
+
+configure_arch() {
+  local normalized
+  normalized="$(normalize_arch "$1")" || return 2
+  TARGET_ARCH="$normalized"
+  ROOTFS="$(rootfs_for_arch "$normalized")"
+  TERMUX_LINKER="$(linker_for_arch "$normalized")"
+  if [ "$normalized" = "$HOST_ARCH" ]; then
+    QEMU_PROGRAM=""
+  else
+    QEMU_PROGRAM="$(qemu_program_for_arch "$normalized")"
+  fi
+}
+
+HOST_ARCH="$(normalize_arch "$(uname -m)")" || HOST_ARCH="$(uname -m)"
+TARGET_ARCH="$HOST_ARCH"
+TERMUX_LINKER="$(linker_for_arch "$HOST_ARCH" 2>/dev/null || printf '%s' /system/bin/linker64)"
+ROOTFS="$STORE/rootfs"
+QEMU_PROGRAM=""
 
 find_proot() {
   local binary
@@ -35,6 +98,26 @@ find_proot() {
     fi
   done
   return 1
+}
+
+find_qemu() {
+  local program
+  program="$(qemu_program_for_arch "$1")" || return 2
+  if [ -x "$STORE/runtime/bin/$program" ]; then
+    printf '%s\n' "$STORE/runtime/bin/$program"
+  else
+    command -v "$program"
+  fi
+}
+
+probe_qemu_target() {
+  local emulator="$1" guest_bash="$ROOTFS$TERMUX_PREFIX/bin/bash"
+  [ -x "$guest_bash" ] || return 1
+  if [ "$TARGET_ARCH" = arm ]; then
+    (ulimit -c 0; "$emulator" -cpu max -L "$ROOTFS" "$guest_bash" -c true) >/dev/null 2>&1
+  else
+    (ulimit -c 0; "$emulator" -L "$ROOTFS" "$guest_bash" -c true) >/dev/null 2>&1
+  fi
 }
 
 C_BLUE='\033[1;34m'; C_RED='\033[1;31m'; C_GRN='\033[1;32m'; C_YLW='\033[1;33m'; C_OFF='\033[0m'
@@ -60,26 +143,49 @@ probe() {  # probe <name> <shell-expr> — returns 0/1, prints nothing
 }
 
 cmd_doctor() {
-  local json="${1:-}"
-  local arch hostarch userns ptrace rootfs linker network backend blockers=()
-  hostarch="$(uname -m)"
+  local json=0 requested_arch="$HOST_ARCH"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1; shift;;
+      --arch) [ $# -ge 2 ] || { bad "usage: termux doctor [--json] [--arch ARCH]"; return 2; }; requested_arch="$2"; shift 2;;
+      --arch=*) requested_arch="${1#--arch=}"; shift;;
+      *) bad "usage: termux doctor [--json] [--arch ARCH]"; return 2;;
+    esac
+  done
+  configure_arch "$requested_arch" || { bad "unsupported architecture: $requested_arch"; return 2; }
+  local hostarch="$HOST_ARCH" userns ptrace rootfs linker network backend qemu=0 qemu_runtime=0 blockers=()
   userns=0; probe x userns && userns=1
+  find_qemu "$TARGET_ARCH" >/dev/null && qemu=1
   rootfs=0; probe x rootfs && rootfs=1
+  if [ "$TARGET_ARCH" != "$HOST_ARCH" ] && [ "$qemu" = 1 ] && [ "$rootfs" = 1 ]; then
+    probe_qemu_target "$(find_qemu "$TARGET_ARCH")" 2>/dev/null && qemu_runtime=1
+  fi
   ptrace=0; probe x ptrace && ptrace=1
-  linker=0; probe x linker && linker=1
+  linker=0
+  [ "$TARGET_ARCH" = "$HOST_ARCH" ] && probe x linker && linker=1
   network=0; probe x network && network=1
 
-  if [ "$rootfs" = 1 ] && [ "$userns" = 1 ]; then backend="ns"
+  if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
+    if [ "$rootfs" = 1 ] && [ "$ptrace" = 1 ] && [ "$qemu" = 1 ] && [ "$qemu_runtime" = 1 ]; then
+      backend="proot+qemu"
+    else
+      backend="none"
+      [ "$rootfs" = 1 ] || blockers+=("runtime not provisioned: run 'termux setup --arch $TARGET_ARCH'")
+      [ "$ptrace" = 1 ] || blockers+=("PRoot unavailable")
+      [ "$qemu" = 1 ] || blockers+=("QEMU user emulator unavailable: install qemu-user or add it to PATH")
+      [ "$qemu" = 0 ] || [ "$rootfs" = 0 ] || [ "$qemu_runtime" = 1 ] || blockers+=("QEMU could not start Termux $TARGET_ARCH binaries; the host kernel or seccomp policy may block required syscalls")
+    fi
+  elif [ "$rootfs" = 1 ] && [ "$userns" = 1 ]; then backend="ns"
   elif [ "$rootfs" = 1 ] && [ "$ptrace" = 1 ]; then backend="proot"
   elif [ "$rootfs" = 1 ]; then backend="none"; blockers+=("no execution mechanism: user namespaces unavailable and proot missing/unusable")
-  else backend="none"; blockers+=("runtime not provisioned: run 'termux setup'")
+  else backend="none"; blockers+=("runtime not provisioned: run 'termux setup --arch $TARGET_ARCH'")
   fi
-  [ "$userns" = 0 ] && blockers+=("unprivileged user namespaces unavailable (kernel or container policy)")
-  [ "$linker" = 1 ] && warn "host has $TERMUX_LINKER — direct native exec may be possible (--backend native)"
+  [ "$TARGET_ARCH" = "$HOST_ARCH" ] && [ "$userns" = 0 ] && blockers+=("unprivileged user namespaces unavailable (kernel or container policy)")
+  [ "$TARGET_ARCH" = "$HOST_ARCH" ] && [ "$linker" = 1 ] && warn "host has $TERMUX_LINKER — direct native exec may be possible (--backend native)"
 
-  if [ "$json" = "--json" ]; then
-    printf '{"version":"%s","host_arch":"%s","userns":%s,"ptrace":%s,"rootfs":%s,"native_linker":%s,"network":%s,"selected_backend":"%s","blockers":[' \
-      "$TERMUX_RUNTIME_VERSION" "$hostarch" "$userns" "$ptrace" "$rootfs" "$linker" "$network" "$backend"
+  if [ "$json" = 1 ]; then
+    printf '{"version":"%s","host_arch":"%s","target_arch":"%s","userns":%s,"ptrace":%s,"qemu":%s,"qemu_runtime":%s,"rootfs":%s,"native_linker":%s,"network":%s,"selected_backend":"%s","blockers":[' \
+      "$TERMUX_RUNTIME_VERSION" "$hostarch" "$TARGET_ARCH" "$userns" "$ptrace" "$qemu" "$qemu_runtime" "$rootfs" "$linker" "$network" "$backend"
     local first=1 b
     for b in "${blockers[@]:-}"; do [ -n "$b" ] && { [ $first = 1 ] || printf ','; printf '"%s"' "$b"; first=0; }; done
     printf ']}\n'
@@ -87,11 +193,14 @@ cmd_doctor() {
   fi
   say "${C_BLUE}termux doctor${C_OFF} v$TERMUX_RUNTIME_VERSION"
   say "  host arch:            $hostarch"
+  say "  target arch:          $TARGET_ARCH"
   say "  unprivileged userns:  $( [ "$userns" = 1 ] && echo yes || echo NO)"
   say "  ptrace+proot:         $( [ "$ptrace" = 1 ] && echo yes || echo no)"
   say "  provisioned rootfs:   $( [ "$rootfs" = 1 ] && echo yes || echo NO)"
   say "  host $TERMUX_LINKER: $( [ "$linker" = 1 ] && echo present || echo absent)"
   say "  network (termux repo): $( [ "$network" = 1 ] && echo reachable || echo unreachable)"
+  [ "$TARGET_ARCH" = "$HOST_ARCH" ] || say "  QEMU user emulator:   $( [ "$qemu" = 1 ] && echo available || echo unavailable)"
+  [ "$TARGET_ARCH" = "$HOST_ARCH" ] || say "  QEMU target startup:  $( [ "$qemu_runtime" = 1 ] && echo works || echo blocked)"
   say "  selected backend:     ${C_GRN}$backend${C_OFF}"
   local b
   for b in "${blockers[@]:-}"; do [ -n "$b" ] && bad "blocker: $b"; done
@@ -124,25 +233,42 @@ copy_host_ca_bundle() {
 }
 
 cmd_setup() {
-  local ref="${TERMUX_DOCKER_REF:-x86_64}" tmp layers i=0 digest
+  local requested_arch="$HOST_ARCH" ref tmp layers i=0 digest oci_arch manifest
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --arch) [ $# -ge 2 ] || { bad "usage: termux setup [--arch ARCH]"; return 2; }; requested_arch="$2"; shift 2;;
+      --arch=*) requested_arch="${1#--arch=}"; shift;;
+      *) bad "usage: termux setup [--arch ARCH]"; return 2;;
+    esac
+  done
+  configure_arch "$requested_arch" || { bad "unsupported architecture: $requested_arch"; return 2; }
+  ref="${TERMUX_DOCKER_REF:-$TARGET_ARCH}"
+  oci_arch="$(oci_arch_for_arch "$TARGET_ARCH")"
   if probe x rootfs; then
     copy_host_ca_bundle || { bad "could not update the runtime CA bundle"; return 1; }
-    ok "runtime already provisioned at $ROOTFS"
+    ok "Termux $TARGET_ARCH runtime already provisioned at $ROOTFS"
     return 0
   fi
-  say "Provisioning genuine Termux runtime from termux/termux-docker:$ref (no Docker required)"
-  mkdir -p "$STORE/tmp/layers" "$STORE/runtime/bin" "$STORE/runtime/lib" "$STORE/envs"
-  tmp="$STORE/tmp"
+  say "Provisioning genuine Termux $TARGET_ARCH runtime from termux/termux-docker:$ref (no Docker required)"
+  tmp="$STORE/tmp/$TARGET_ARCH"
+  mkdir -p "$tmp/layers" "$STORE/runtime/bin" "$STORE/runtime/lib" "$STORE/envs"
   local token auth accept
   token="$(curl -fsSL "https://auth.docker.io/token?service=registry.docker.io&scope=repository:termux/termux-docker:pull" | jq -r .token)" || { bad "registry auth failed"; return 1; }
   auth="Authorization: Bearer $token"
   accept="Accept: application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.oci.image.index.v1+json"
   curl -fsSL -H "$auth" -H "$accept" "https://registry-1.docker.io/v2/termux/termux-docker/manifests/$ref" -o "$tmp/manifest.json" || { bad "manifest fetch failed"; return 1; }
   if jq -e '.manifests' "$tmp/manifest.json" >/dev/null 2>&1; then
-    digest="$(jq -r '.manifests[] | select(.platform.architecture=="amd64" and .platform.os=="linux") | .digest' "$tmp/manifest.json" | head -1)"
-    curl -fsSL -H "$auth" -H "$accept" "https://registry-1.docker.io/v2/termux/termux-docker/manifests/$digest" -o "$tmp/manifest-amd64.json"
-  else cp "$tmp/manifest.json" "$tmp/manifest-amd64.json"; fi
-  jq -r '.layers[].digest' "$tmp/manifest-amd64.json" > "$tmp/layers.txt"
+    digest="$(jq -r --arg arch "$oci_arch" '.manifests[] | select(.platform.architecture==$arch and .platform.os=="linux") | .digest' "$tmp/manifest.json" | head -1)"
+    [ -n "$digest" ] || { bad "no Linux/$oci_arch image in manifest $ref"; return 1; }
+    manifest="$tmp/manifest-target.json"
+    curl -fsSL -H "$auth" -H "$accept" "https://registry-1.docker.io/v2/termux/termux-docker/manifests/$digest" -o "$manifest" || { bad "platform manifest fetch failed"; return 1; }
+  else manifest="$tmp/manifest.json"; fi
+  digest="$(jq -r '.config.digest // empty' "$manifest")"
+  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { bad "invalid OCI config digest"; return 1; }
+  curl -fsSL -H "$auth" "https://registry-1.docker.io/v2/termux/termux-docker/blobs/$digest" -o "$tmp/config.json" || { bad "image config fetch failed"; return 1; }
+  printf '%s  %s\n' "${digest#sha256:}" "$tmp/config.json" | sha256sum --check --status || { bad "image config digest verification failed"; return 1; }
+  [ "$(jq -r '.architecture' "$tmp/config.json")" = "$oci_arch" ] || { bad "image architecture does not match requested $TARGET_ARCH"; return 1; }
+  jq -r '.layers[].digest' "$manifest" > "$tmp/layers.txt"
   while read -r digest; do
     i=$((i+1))
     [ -f "$tmp/layers/layer-$i.done" ] && continue
@@ -164,7 +290,7 @@ cmd_setup() {
   rm -rf "$tmp"
   # The Docker image places Termux one level up and ships Bionic under opt/aosp.
   if [ -x "$ROOTFS/data/com.termux/files/usr/bin/bash" ] &&
-     [ -x "$ROOTFS/data/com.termux/files/usr/opt/aosp/bin/linker64" ]; then
+     [ -x "$ROOTFS/data/com.termux/files/usr/opt/aosp/bin/${TERMUX_LINKER##*/}" ]; then
     mkdir -p "$ROOTFS/data/data" || return 1
     if [ ! -e "$ROOTFS/data/data/com.termux" ]; then
       ln -s ../com.termux "$ROOTFS/data/data/com.termux" || return 1
@@ -197,7 +323,7 @@ PW
   [ -x "$here/src/proot" ] && cp -f "$here/src/proot" "$STORE/runtime/bin/"
   # install the uid shim into the guest prefix for package operations
   [ -f "$STORE/runtime/lib/libuidshim.so" ] && cp -f "$STORE/runtime/lib/libuidshim.so" "$ROOTFS$TERMUX_PREFIX/lib/" 2>/dev/null
-  ok "provisioned: $ROOTFS ($(du -sh "$ROOTFS" 2>/dev/null | cut -f1))"
+  ok "provisioned Termux $TARGET_ARCH: $ROOTFS ($(du -sh "$ROOTFS" 2>/dev/null | cut -f1))"
   ok "run 'termux doctor' to check available backends"
 }
 
@@ -245,7 +371,7 @@ run_ns() {
 }
 
 run_proot() {
-  local PROOT
+  local PROOT qemu_path qemu_command host_path="$TERMUX_PREFIX/bin:/usr/bin:/bin"
   PROOT="$(find_proot)" || { bad "proot not available; build it with proot/scripts/build-native.sh --skip-package"; return 1; }
   local proxy_env=()
   local variable
@@ -258,6 +384,13 @@ run_proot() {
   local proot_options=(-i 10001:10001)
   [ "$PROOT_NET_ISOLATED" = 1 ] && proot_options+=(--net-policy deny)
   [ "$PROOT_PROC_ISOLATED" = 1 ] && proot_options+=(--proc-isolated)
+  if [ -n "$QEMU_PROGRAM" ]; then
+    qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable"; return 1; }
+    qemu_command="$QEMU_PROGRAM -L /"
+    host_path="$(dirname "$qemu_path"):$host_path"
+    [ "$TARGET_ARCH" = arm ] && qemu_command="$qemu_command -cpu max"
+    proot_options+=(-q "$qemu_command")
+  fi
   local binds=(-R "$ROOTFS" -b /proc -b /dev -b /sys)
   if [ "$HOST_BINDS" = 1 ]; then
     binds+=(-b "$(pwd):/host" -w /host)
@@ -265,7 +398,7 @@ run_proot() {
     binds+=(-w "$TERMUX_HOME")
   fi
   env -i "${proxy_env[@]}" LD_LIBRARY_PATH="$STORE/runtime/lib" \
-      PATH="$TERMUX_PREFIX/bin:/usr/bin:/bin" \
+      PATH="$host_path" \
       "$PROOT" "${proot_options[@]}" "${binds[@]}" \
       "$TERMUX_PREFIX/bin/bash" -c \
       'export PREFIX="$1" HOME="$2" TMPDIR="$3" PATH="$1/bin" TERM="${TERM:-xterm-256color}"; shift 3; exec "$@"' \
@@ -316,13 +449,15 @@ run_selected_backend() {
 }
 
 cmd_run() {
-  local requested_backend=auto backend arch="" profile="" isolated=""
+  local requested_backend=auto backend arch="$HOST_ARCH" profile="" isolated=""
   local isolate_fs=0 isolate_net=0 isolate_proc=0
   local args=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --backend) requested_backend="$2"; shift 2;;
-      --arch) arch="$2"; shift 2;;
+      --backend=*) requested_backend="${1#--backend=}"; shift;;
+      --arch) [ $# -ge 2 ] || { bad "usage: termux run [opts] -- cmd [args...]"; return 2; }; arch="$2"; shift 2;;
+      --arch=*) arch="${1#--arch=}"; shift;;
       --profile) profile="$2"; shift 2;;
       --isolated=*) isolated="${1#--isolated=}"; shift;;
       --) shift; args=("$@"); break;;
@@ -330,7 +465,8 @@ cmd_run() {
     esac
   done
   [ ${#args[@]} -eq 0 ] && { bad "usage: termux run [opts] -- cmd [args...]"; return 2; }
-  [ -x "$ROOTFS$TERMUX_LINKER" ] || { bad "runtime not provisioned — run: termux setup"; return 1; }
+  configure_arch "$arch" || { bad "unsupported architecture: $arch"; return 2; }
+  [ -x "$ROOTFS$TERMUX_LINKER" ] || { bad "Termux $TARGET_ARCH runtime not provisioned — run: termux setup --arch $TARGET_ARCH"; return 1; }
   if [ -n "$isolated" ]; then
     local -a isolation_modes=()
     local capability
@@ -343,6 +479,14 @@ cmd_run() {
         *) bad "unknown isolation capability: $capability (supported: fs,net,proc)"; return 2;;
       esac
     done
+  fi
+  if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
+    [ "$isolate_fs" = 0 ] || { bad "QEMU via PRoot exposes /host-rootfs; --isolated=fs is unavailable for cross-architecture runs"; return 2; }
+    local qemu_path
+    qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable; install qemu-user or add its emulator to PATH"; return 126; }
+    probe_qemu_target "$qemu_path" 2>/dev/null || { bad "QEMU cannot start Termux $TARGET_ARCH binaries; the host kernel or seccomp policy may block required syscalls (personality(2) is needed for 32-bit targets)"; return 126; }
+    [ "$requested_backend" = auto ] && requested_backend=proot
+    [ "$requested_backend" = proot ] || { bad "cross-architecture execution requires --backend proot (QEMU user mode)"; return 2; }
   fi
   backend="$(resolve_backend "$requested_backend" "$isolate_proc")" || {
     bad "no compatible backend for the requested capabilities"; return 126;
@@ -362,7 +506,6 @@ cmd_run() {
   if [ "$backend" = ns ] && [ "$isolate_net" = 1 ]; then
     NS_EXTRA_UNSHARE_OPTS="--net"
   fi
-  [ -n "$arch" ] && [ "$arch" != "$(uname -m)" ] && warn "cross-arch execution (--arch $arch) requires the QEMU backend (milestone 5, pending)"
   case "$profile" in
     android) warn "android fidelity profile: v1 validates and reports only; seccomp/fs restriction emulation is on the roadmap.";;
     "") ;;
@@ -376,17 +519,27 @@ cmd_shell() {
 }
 
 cmd_install() {
-  [ -x "$ROOTFS$TERMUX_LINKER" ] || { bad "runtime not provisioned — run: termux setup"; return 1; }
-  local requested_backend=auto
+  local requested_backend=auto requested_arch="$HOST_ARCH"
   while [ $# -gt 0 ]; do
     case "$1" in
       --backend) requested_backend="$2"; shift 2;;
       --backend=*) requested_backend="${1#--backend=}"; shift;;
+      --arch) [ $# -ge 2 ] || { bad "usage: termux install [--arch ARCH] [--backend auto|ns|proot] <pkg...|file.deb>"; return 2; }; requested_arch="$2"; shift 2;;
+      --arch=*) requested_arch="${1#--arch=}"; shift;;
       --) shift; break;;
       *) break;;
     esac
   done
   [ $# -eq 0 ] && { bad "usage: termux install [--backend auto|ns|proot] <pkg...|file.deb>"; return 2; }
+  configure_arch "$requested_arch" || { bad "unsupported architecture: $requested_arch"; return 2; }
+  [ -x "$ROOTFS$TERMUX_LINKER" ] || { bad "Termux $TARGET_ARCH runtime not provisioned — run: termux setup --arch $TARGET_ARCH"; return 1; }
+  if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
+    local qemu_path
+    qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable; install qemu-user or add its emulator to PATH"; return 126; }
+    probe_qemu_target "$qemu_path" 2>/dev/null || { bad "QEMU cannot start Termux $TARGET_ARCH binaries; the host kernel or seccomp policy may block required syscalls (personality(2) is needed for 32-bit targets)"; return 126; }
+    [ "$requested_backend" = auto ] && requested_backend=proot
+    [ "$requested_backend" = proot ] || { bad "cross-architecture package operations require --backend proot (QEMU user mode)"; return 2; }
+  fi
   local selected_backend
   selected_backend="$(resolve_backend "$requested_backend" 0)" || {
     bad "no compatible backend for package installation"; return 126;
@@ -428,15 +581,16 @@ usage() {
   cat <<'EOF'
 termux — lightweight Termux compatibility layer for Linux (v0.1.0)
 
-  termux doctor [--json]     capability audit + backend selection
-  termux setup               provision genuine Termux rootfs (from termux-docker OCI, no Docker)
+  termux doctor [--json] [--arch ARCH]
+                             capability audit + backend selection
+  termux setup [--arch ARCH] provision genuine Termux rootfs (from termux-docker OCI, no Docker)
   termux shell               interactive shell in the runtime (lightweight by default)
   termux run  [opts] -- CMD  run a command with genuine Termux semantics
        --backend auto|ns|proot|native
        --isolated=fs,net     granular isolation capabilities
        --profile android     Android fidelity profile (v1: validate+report)
-       --arch aarch64        cross-arch (QEMU backend pending)
-  termux install [--backend auto|ns|proot] PKG|DEB
+       --arch ARCH           select x86_64, aarch64, arm/armv7, or i686
+  termux install [--arch ARCH] [--backend auto|ns|proot] PKG|DEB
                               package operations (genuine apt/dpkg)
 
 Examples:
@@ -448,7 +602,7 @@ EOF
 }
 
 case "${1:-}" in
-  doctor) shift; cmd_doctor "${1:-}";;
+  doctor) shift; cmd_doctor "$@";;
   setup)  shift; cmd_setup "$@";;
   shell)  shift; cmd_shell "$@";;
   run)    shift; cmd_run "$@";;

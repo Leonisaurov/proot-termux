@@ -63,9 +63,21 @@ Full pass. Details and exact commands in `tests/exp_c_namespace.sh`,
 
 ## Experiment G — QEMU user-mode cross-arch
 
-**UNTESTED (blocked this session)**: no qemu-x86_64 binary present, no root to
-install, no prebuilt binary fetched. Milestone 5 remains pending; backend hook
-(`--arch`) already reports the gap honestly.
+The runtime selects Termux OCI images by target architecture and invokes the
+matching host QEMU user emulator through PRoot `-q`. Validated platform
+manifests: `x86_64` (OCI `amd64`), `aarch64` (`arm64`), `arm` (`arm`), and
+`i686` (`386`). The CLI accepts common aliases including `armv7` and `x86`.
+QEMU is a host dependency; setup does not silently install host packages.
+Cross-architecture execution requires PRoot and rejects `--isolated=fs` because
+the current PRoot QEMU integration binds `/` to `/host-rootfs`.
+
+Runtime validation used `termux run --arch ARCH -- uname -m` for native x86_64
+and AArch64. Both passed on this x86_64 Cloud host. An AArch64 `tree` package
+was installed from the target's Termux apt repository and ran under QEMU.
+ARMv7 and i686 rootfs provisioning and manifest selection passed, but their
+QEMU startup probes fail here: the Cloud seccomp policy returns `EPERM` for
+`personality(2)`, which the 32-bit Bionic startup path requires. The doctor
+command reports this host limitation before a run or package install.
 
 ## Milestones validated this session
 
@@ -75,7 +87,7 @@ install, no prebuilt binary fetched. Milestone 5 remains pending; backend hook
 | M2 bash/coreutils/git/curl/openssl/sqlite/python + make workload | **PASS** (git commit, python compute+IO, openssl sha256, sqlite sum) |
 | M3 package management (apt update/install/lifecycle scripts/alternatives) | **PASS** (groundwork; interrupted-transaction tests pending) |
 | M4 toolchain: clang+make compile→execute loop inside runtime | **PASS** (`built-by-termux-make`, binary runs in-runtime) |
-| M5 cross-arch | pending (QEMU) |
+| M5 cross-arch | AArch64 run + apt install **PASS**; ARMv7/i686 code paths implemented, blocked on this host by seccomp `personality(2)` denial |
 | M6 isolated mode | `fs` and `net` use the selected backend; `proc` selects PRoot process isolation |
 
 ## Rootless PRoot follow-up
