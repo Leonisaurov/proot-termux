@@ -24,9 +24,12 @@
 #include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 
 #define APP_UID 10001
 #define APP_GID 10001
@@ -82,13 +85,14 @@ int main(int argc, char **argv) {
     const char *rootfs = argv[1];
     const char *storage_dir = NULL;
     const char *apt_cache = NULL;
-    int i = 2, host_bind = 1, root_id = 0, storage_ro = 0;
+    int i = 2, host_bind = 1, root_id = 0, storage_ro = 0, pid_ns = 0;
     while (i < argc && argv[i][0] == '-' && strcmp(argv[i], "--") != 0) {
         if (strcmp(argv[i], "--no-host-bind") == 0) host_bind = 0;
         else if (strcmp(argv[i], "--root-id") == 0) root_id = 1;
         else if (strcmp(argv[i], "--storage-read-only") == 0) storage_ro = 1;
         else if (strcmp(argv[i], "--storage-dir") == 0 && i + 1 < argc) storage_dir = argv[++i];
         else if (strcmp(argv[i], "--apt-cache") == 0 && i + 1 < argc) apt_cache = argv[++i];
+        else if (strcmp(argv[i], "--pid-ns") == 0) pid_ns = 1;
         else die("bad-args", argv[i]);
         i++;
     }
@@ -100,7 +104,8 @@ int main(int argc, char **argv) {
     uid_t host_uid = getuid();
     gid_t host_gid = getgid();
 
-    if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0) die("unshare-failed", "user/mount namespaces unavailable");
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNS | (pid_ns ? CLONE_NEWPID : 0)) != 0)
+        die("unshare-failed", "user/mount namespaces unavailable");
 
     char map[128];
     /* single-line creator rule: guest uid <-> host real uid. The host ids
@@ -114,6 +119,30 @@ int main(int argc, char **argv) {
     snprintf(map, sizeof map, "%d %ld 1\n", guest_gid, (long)host_gid);
     write_file("/proc/self/gid_map", map);
 
+    if (pid_ns) {
+        /* CLONE_NEWPID only takes effect for children: fork so the guest is
+         * PID 1 in the namespace (32-bit Bionic rejects PIDs > 65535). */
+        pid_t child = fork();
+        if (child < 0) die("fork-failed", NULL);
+        if (child > 0) {
+            int status;
+            while (waitpid(child, &status, 0) < 0) {
+                if (errno == EINTR) continue;
+                die("waitpid-failed", NULL);
+            }
+            if (WIFEXITED(status)) return WEXITSTATUS(status);
+            if (WIFSIGNALED(status)) {
+                int sig = WTERMSIG(status);
+                signal(sig, SIG_DFL);
+                raise(sig);
+                return 128 + sig;
+            }
+            return 1;
+        }
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (getppid() == 1) _exit(1);
+    }
+
     if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) die("mount-failed", "private propagation");
 
     char path[4096];
@@ -125,7 +154,10 @@ int main(int argc, char **argv) {
         xmount(cwd, path, NULL, MS_BIND | MS_REC, NULL);
     }
     snprintf(path, sizeof path, "%s/proc", rootfs); rmkdir(path);
-    xmount("/proc", path, NULL, MS_BIND | MS_REC, NULL);
+    if (pid_ns)
+        xmount("proc", path, "proc", 0, NULL);
+    else
+        xmount("/proc", path, NULL, MS_BIND | MS_REC, NULL);
     snprintf(path, sizeof path, "%s/sys", rootfs); rmkdir(path);
     xmount("/sys", path, NULL, MS_BIND | MS_REC, NULL);
     snprintf(path, sizeof path, "%s/dev", rootfs); rmkdir(path);

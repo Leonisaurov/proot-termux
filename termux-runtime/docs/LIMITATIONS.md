@@ -121,10 +121,11 @@
     points are no-ops because the EHABI unwinder uses `.ARM.exidx`. Existing
     environments and snapshots keep their own rootfs copy: those created
     before the shim was installed simply run without the preload.
-17. **Native 32-bit guests are best effort.** `termux run --arch i686|arm
-    --backend ns` executes the guest directly on a compatible 64-bit kernel
-    (IA32 on x86_64, AArch32 on aarch64) after an actual probe, and fails with
-    an actionable error instead of silently using QEMU. 32-bit Bionic refuses
-    PIDs above 65535, so a host with large PIDs needs a PID namespace for this
-    path; the probe reports that as a failure and the QEMU path remains the
-    default.
+17. **Native 32-bit guests are best effort.** `termux run|install|apt --arch
+    i686|arm --backend ns` executes the guest directly on a compatible 64-bit
+    kernel (IA32 on x86_64, AArch32 on aarch64) after an actual probe, and
+    fails with an actionable error instead of silently using QEMU. 32-bit
+    Bionic refuses PIDs above 65535, so this path runs the guest in a PID
+    namespace where it is PID 1. The QEMU path remains the default (`auto`).
+    Package operations additionally need the per-architecture uid shim built
+    by `scripts/build-bionic-compat.sh` (requires an NDK).

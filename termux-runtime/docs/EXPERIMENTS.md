@@ -257,3 +257,27 @@ The ns prep also skips its per-run `mkdir`/`touch` when the mount targets
 already exist, and the guest bash wrapper became the guest `env`, so the host
 loader no longer reports the guest-only shim path. The full x86_64 matrix
 passed with the fast path.
+
+## Native 32-bit Termux on a 64-bit kernel (local verification, 2026-12-06)
+
+The i686 rootfs can run directly on an x86_64 host (IA32 compat) instead of
+QEMU, which matters for heavy native builds such as Julia, whose build does not
+cross-compile normally. Two obstacles were found and fixed:
+
+- 32-bit Bionic refuses PIDs above 65535. `termux-exec-ns --pid-ns` unshares a
+  PID namespace and forks, so the guest is PID 1; a fresh procfs is mounted
+  for the namespace's own /proc view.
+- The ns package path preloads a uid shim, and the host-built one is 64-bit.
+  `scripts/build-bionic-compat.sh` also builds `libuidshim-<arch>.so` per ABI
+  from the NDK, and setup installs the matching one into each rootfs.
+
+Verified on this x86_64 host with the i686 rootfs (no QEMU):
+
+- `termux run --arch i686 --backend ns -- uname -m` -> `i686`.
+- `bash -c 'echo pid=$$; cat /proc/self/status'` -> PID 1 in the guest.
+- `termux apt --arch i686 --backend ns update` and
+  `... install -y tree` complete; `tree --version` prints `tree v2.3.2`.
+  (Package lists need an initial `apt update`.)
+
+The probe runs a real guest binary and the runtime fails with an actionable
+error when it does not work, instead of silently falling back to QEMU.

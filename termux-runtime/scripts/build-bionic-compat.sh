@@ -103,4 +103,9 @@ for arch in "${!abi_for[@]}"; do
       ;;
   esac
   echo "built: src/bionic-probe-$arch"
+
+  # The ns package path preloads a uid shim; a 32-bit guest needs a 32-bit one.
+  "$clang" --target="${clang_triple[$arch]}" -shared -fPIC -nostdlib -O2 \
+    -o "src/libuidshim-$arch.so" src/uid_shim.c
+  echo "built: src/libuidshim-$arch.so"
 done

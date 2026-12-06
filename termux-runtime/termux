@@ -518,6 +518,10 @@ install_bionic_compat() {
   local rootfs="$1" shim="$STORE/runtime/lib/libbionic-compat-$TARGET_ARCH.so" libdir
   [ -f "$shim" ] || return 0
   cp -f "$shim" "$rootfs$TERMUX_PREFIX/lib/libbionic-compat.so" 2>/dev/null || return 1
+  # A 32-bit guest needs its own uid shim for the ns package path.
+  if [ -f "$STORE/runtime/lib/libuidshim-$TARGET_ARCH.so" ]; then
+    cp -f "$STORE/runtime/lib/libuidshim-$TARGET_ARCH.so" "$rootfs$TERMUX_PREFIX/lib/libuidshim.so" 2>/dev/null || return 1
+  fi
   # Julia's loader resolves system libm next to its own libraries, and the old
   # linker cannot satisfy that lookup through RTLD_NOLOAD.
   case "$TERMUX_LINKER" in
@@ -551,6 +555,7 @@ cmd_setup() {
     [ -f "$here/src/android-getprop.sh" ] && cp -f "$here/src/android-getprop.sh" "$STORE/runtime/bin/"
     [ -x "$here/src/libuidshim.so" ] && cp -f "$here/src/libuidshim.so" "$STORE/runtime/lib/"
     [ -f "$here/src/libbionic-compat-$TARGET_ARCH.so" ] && cp -f "$here/src/libbionic-compat-$TARGET_ARCH.so" "$STORE/runtime/lib/libbionic-compat-$TARGET_ARCH.so"
+    [ -f "$here/src/libuidshim-$TARGET_ARCH.so" ] && cp -f "$here/src/libuidshim-$TARGET_ARCH.so" "$STORE/runtime/lib/"
     [ -x "$here/src/termux-exec-ns" ] && cp -f "$here/src/termux-exec-ns" "$STORE/runtime/bin/"
     [ -x "$here/src/proot" ] && cp -f "$here/src/proot" "$STORE/runtime/bin/"
     if [ ! -s "$STORE/metadata/rootfs-$TARGET_ARCH" ]; then
@@ -639,6 +644,7 @@ PW
   [ -f "$here/src/android-getprop.sh" ] && cp -f "$here/src/android-getprop.sh" "$STORE/runtime/bin/"
   [ -x "$here/src/libuidshim.so" ] && cp -f "$here/src/libuidshim.so" "$STORE/runtime/lib/"
   [ -f "$here/src/libbionic-compat-$TARGET_ARCH.so" ] && cp -f "$here/src/libbionic-compat-$TARGET_ARCH.so" "$STORE/runtime/lib/libbionic-compat-$TARGET_ARCH.so"
+  [ -f "$here/src/libuidshim-$TARGET_ARCH.so" ] && cp -f "$here/src/libuidshim-$TARGET_ARCH.so" "$STORE/runtime/lib/"
   [ -x "$here/src/termux-exec-ns" ] && cp -f "$here/src/termux-exec-ns" "$STORE/runtime/bin/"
   [ -x "$here/src/proot" ] && cp -f "$here/src/proot" "$STORE/runtime/bin/"
   # install the uid shim into the guest prefix for package operations
@@ -1061,8 +1067,17 @@ probe_native32() {
   probe x rootfs || return 1
   launcher="$(find_ns_launcher)" || return 1
   command -v timeout >/dev/null 2>&1 || return 1
-  timeout -k 5 15 "$launcher" "$ROOTFS" --no-host-bind --root-id -- \
+  timeout -k 5 15 "$launcher" "$ROOTFS" --no-host-bind --root-id --pid-ns -- \
     "$TERMUX_PREFIX/bin/env" "PATH=$TERMUX_PREFIX/bin" "$TERMUX_PREFIX/bin/true" >/dev/null 2>&1
+}
+
+# A 32-bit guest on a 64-bit kernel needs a PID namespace: 32-bit Bionic
+# rejects PIDs above 65535.
+native32_pid_ns() {
+  case "$TARGET_ARCH" in i686|arm) ;; *) return 1;; esac
+  case "$HOST_ARCH" in x86_64|aarch64) ;; *) return 1;; esac
+  [ "$TARGET_ARCH" != "$HOST_ARCH" ] || return 1
+  return 0
 }
 
 run_ns() {
@@ -1077,6 +1092,7 @@ run_ns() {
       launcher_args+=(--storage-read-only)
     fi
     [ -n "$APT_CACHE_HOST" ] && launcher_args+=(--apt-cache "$APT_CACHE_HOST")
+    native32_pid_ns && launcher_args+=(--pid-ns)
     launcher_args+=(--root-id --)
     local -a guest_env=("$TERMUX_PREFIX/bin/env" "PATH=$TERMUX_PREFIX/bin" "HOME=$TERMUX_HOME" "TMPDIR=$TERMUX_PREFIX/tmp" \
         "PREFIX=$TERMUX_PREFIX" "SHELL=$TERMUX_PREFIX/bin/bash" \
@@ -1488,11 +1504,15 @@ cmd_install() {
   select_env_rootfs "$env_name" || return $?
   [ -x "$ROOTFS$TERMUX_LINKER" ] || { bad "Termux $TARGET_ARCH runtime not provisioned — run: termux setup --arch $TARGET_ARCH"; return 1; }
   if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
-    local qemu_path
-    qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable; install qemu-user or add its emulator to PATH"; return 126; }
-    probe_qemu_target "$qemu_path" 2>/dev/null || { bad "QEMU cannot start Termux $TARGET_ARCH binaries; the host kernel or seccomp policy may block required syscalls (personality(2) is needed for 32-bit targets)"; return 126; }
-    [ "$requested_backend" = auto ] && requested_backend=proot
-    [ "$requested_backend" = proot ] || { bad "cross-architecture package operations require --backend proot (QEMU user mode)"; return 2; }
+    if [ "$requested_backend" = ns ] && probe_native32; then
+      say "32-bit guest runs natively on this kernel; skipping QEMU"
+    else
+      local qemu_path
+      qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable; install qemu-user or add its emulator to PATH"; return 126; }
+      probe_qemu_target "$qemu_path" 2>/dev/null || { bad "QEMU cannot start Termux $TARGET_ARCH binaries; the host kernel or seccomp policy may block required syscalls (personality(2) is needed for 32-bit targets)"; return 126; }
+      [ "$requested_backend" = auto ] && requested_backend=proot
+      [ "$requested_backend" = proot ] || { bad "cross-architecture package operations require --backend proot (QEMU user mode)"; return 2; }
+    fi
   fi
   local selected_backend
   selected_backend="$(resolve_backend "$requested_backend" 0)" || {
@@ -1552,11 +1572,15 @@ cmd_apt() {
   select_env_rootfs "$env_name" || return $?
   [ -x "$ROOTFS$TERMUX_LINKER" ] || { bad "Termux $TARGET_ARCH runtime not provisioned — run: termux setup --arch $TARGET_ARCH"; return 1; }
   if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
-    local qemu_path
-    qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable; install qemu-user or add its emulator to PATH"; return 126; }
-    probe_qemu_target "$qemu_path" 2>/dev/null || { bad "QEMU cannot start Termux $TARGET_ARCH binaries; the host kernel or seccomp policy may block required syscalls"; return 126; }
-    [ "$requested_backend" = auto ] && requested_backend=proot
-    [ "$requested_backend" = proot ] || { bad "cross-architecture apt operations require --backend proot (QEMU user mode)"; return 2; }
+    if [ "$requested_backend" = ns ] && probe_native32; then
+      say "32-bit guest runs natively on this kernel; skipping QEMU"
+    else
+      local qemu_path
+      qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable; install qemu-user or add its emulator to PATH"; return 126; }
+      probe_qemu_target "$qemu_path" 2>/dev/null || { bad "QEMU cannot start Termux $TARGET_ARCH binaries; the host kernel or seccomp policy may block required syscalls"; return 126; }
+      [ "$requested_backend" = auto ] && requested_backend=proot
+      [ "$requested_backend" = proot ] || { bad "cross-architecture apt operations require --backend proot (QEMU user mode)"; return 2; }
+    fi
   fi
   selected_backend="$(resolve_backend "$requested_backend" 0)" || { bad "no compatible backend for package management"; return 126; }
   case "$selected_backend" in ns|proot) ;; *) bad "apt requires the ns or proot backend"; return 2;; esac
