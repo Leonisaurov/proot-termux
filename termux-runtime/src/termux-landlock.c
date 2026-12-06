@@ -67,6 +67,14 @@ static int add_rule(int ruleset_fd, const char *path, __u64 rights,
 		errno = ENOTDIR;
 		return -1;
 	}
+	/* File rules cannot include directory-only rights such as MAKE_* or
+	 * REMOVE_DIR. Keep file rights for --write-path, and omit TRUNCATE for
+	 * special files such as /dev/null. */
+	if (!S_ISDIR(status.st_mode)) {
+		rights &= LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_TRUNCATE;
+		if (!S_ISREG(status.st_mode))
+			rights &= LANDLOCK_ACCESS_FS_WRITE_FILE;
+	}
 	memset(&path_attr, 0, sizeof(path_attr));
 	path_attr.parent_fd = path_fd;
 	path_attr.allowed_access = rights;
