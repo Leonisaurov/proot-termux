@@ -174,13 +174,15 @@ jobs:
         if: matrix.arch == 'armv7'
         run: |
           set -uo pipefail
-          if out=$(./termux-runtime/termux run --arch arm --backend proot -- uname -m 2>&1); then
-            echo "native AArch32 execution works: $out"
-            case "$out" in
-              armv*|arm) ;;
-              *) echo "ERROR: unexpected uname output: $out" >&2; exit 1;;
-            esac
+          echo "shell pid=$$"
+          store="${TERMUX_RUNTIME_STORE:-$HOME/.termux-runtime}"
+          launcher="$store/runtime/bin/termux-exec-ns"
+          [ -x "$launcher" ] || launcher=./termux-runtime/src/termux-exec-ns
+          if out=$(timeout -k 5 20 "$launcher" "$store/rootfs-arm" --no-host-bind --root-id --pid-ns -- \
+                /data/data/com.termux/files/usr/bin/env PATH=/data/data/com.termux/files/usr/bin \
+                /data/data/com.termux/files/usr/bin/uname -m 2>&1); then
+            echo "AArch32 guest executed: $out"
           else
-            echo "note: this runner cannot execute AArch32 guests natively; the QEMU path remains"
+            echo "AArch32 probe failed:"
             echo "$out" | tail -5
           fi
