@@ -146,10 +146,20 @@ jobs:
       - name: Test Termux runtime for ${{ matrix.arch }}
         run: bash ./termux-runtime/tests/test_qemu_matrix.sh "${{ matrix.arch }}"
 
-      - name: Probe native 32-bit execution
+      - name: Probe native 32-bit execution (i686 on x86_64)
         if: matrix.arch == 'i686'
         run: |
-          if out=$(./termux-runtime/termux run --arch i686 --backend ns -- uname -m 2>&1); then
+          set -uo pipefail
+          store="${TERMUX_RUNTIME_STORE:-$HOME/.termux-runtime}"
+          launcher="$store/runtime/bin/termux-exec-ns"
+          [ -x "$launcher" ] || launcher=./termux-runtime/src/termux-exec-ns
+          rootfs="$store/rootfs-i686"
+          echo "== kernel 32-bit support hints"
+          ls /proc/sys/abi 2>/dev/null || echo "(no /proc/sys/abi)"
+          grep -o -m1 -w 'ia32' /proc/cpuinfo || true
+          if out=$(timeout -k 5 20 "$launcher" "$rootfs" --no-host-bind --root-id --pid-ns -- \
+                /data/data/com.termux/files/usr/bin/env PATH=/data/data/com.termux/files/usr/bin \
+                /data/data/com.termux/files/usr/bin/uname -m 2>&1); then
             echo "native 32-bit execution works: $out"
             case "$out" in
               i[3-6]86) ;;
@@ -157,5 +167,21 @@ jobs:
             esac
           else
             echo "note: this runner cannot execute 32-bit guests natively; the QEMU path remains"
-            echo "$out" | tail -3
+            echo "$out" | tail -5
+          fi
+
+      - name: Probe native 32-bit execution (armv7 on arm64)
+        if: matrix.arch == 'aarch64'
+        run: |
+          set -uo pipefail
+          ./termux-runtime/termux setup --arch arm
+          if out=$(./termux-runtime/termux run --arch arm --backend ns -- uname -m 2>&1); then
+            echo "native AArch32 execution works: $out"
+            case "$out" in
+              armv*|arm) ;;
+              *) echo "ERROR: unexpected uname output: $out" >&2; exit 1;;
+            esac
+          else
+            echo "note: this runner cannot execute AArch32 guests natively; the QEMU path remains"
+            echo "$out" | tail -5
           fi
