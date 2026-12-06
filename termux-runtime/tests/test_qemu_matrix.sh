@@ -5,6 +5,7 @@ set -euo pipefail
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 TERMUX_CLI="$REPO_ROOT/termux-runtime/termux"
 TERMUX_PREFIX="/data/data/com.termux/files/usr"
+TERMUX_HOME="/data/data/com.termux/files/home"
 ARCH="${1:-${TERMUX_QEMU_TEST_ARCH:-}}"
 TMPDIR="${TMPDIR:-/tmp}"
 export TMPDIR
@@ -172,6 +173,20 @@ if [ -f "$probe_src" ] && [ -f "$env_root$TERMUX_PREFIX/lib/libbionic-compat.so"
 else
     echo "  ok - LIBC_R probe not built for this run (skipped)"
 fi
+
+mkdir -p "$env_root$TERMUX_HOME/.termux"
+ln -sf "$TERMUX_PREFIX/bin/sh" "$env_root$TERMUX_HOME/.termux/shell"
+shell_out="$(printf 'echo shell=$0\nexit\n' | "$TERMUX_CLI" shell --arch "$ARCH" --env "$ENV_NAME" | grep -m1 '^shell=' || true)"
+case "$shell_out" in
+    "shell=$TERMUX_PREFIX/bin/sh") echo "  ok - termux shell honors the chsh login shell";;
+    *) echo "FAIL: termux shell ignored ~/.termux/shell: $shell_out" >&2; exit 1;;
+esac
+rm -f "$env_root$TERMUX_HOME/.termux/shell"
+shell_out="$(printf 'echo shell=$0\nexit\n' | "$TERMUX_CLI" shell --arch "$ARCH" --env "$ENV_NAME" | grep -m1 '^shell=' || true)"
+case "$shell_out" in
+    "shell=$TERMUX_PREFIX/bin/bash") echo "  ok - termux shell falls back to bash";;
+    *) echo "FAIL: termux shell did not fall back to bash: $shell_out" >&2; exit 1;;
+esac
 
 sentinel="$FIX/host-only-sentinel"
 printf '%s\n' 'host-only' > "$sentinel"

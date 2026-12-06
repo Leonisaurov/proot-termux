@@ -1377,7 +1377,18 @@ cmd_run() {
 }
 
 cmd_shell() {
-  cmd_run "$@" -- "$TERMUX_PREFIX/bin/bash" -i
+  # Login shell precedence mirrors Termux: chsh writes ~/.termux/shell,
+  # then $SHELL, and bash is only the fallback. Resolved inside the guest so
+  # every path is a guest path.
+  cmd_run "$@" -- "$TERMUX_PREFIX/bin/bash" -c '
+    shell=""
+    [ -L "$HOME/.termux/shell" ] && shell="$(readlink "$HOME/.termux/shell" 2>/dev/null)"
+    [ -z "$shell" ] && [ -n "${SHELL:-}" ] && shell="$SHELL"
+    if [ -n "$shell" ] && [ -x "$shell" ] && [ ! -d "$shell" ]; then
+      exec "$shell" -i
+    fi
+    exec "$PREFIX/bin/bash" -i
+  '
 }
 
 cmd_install() {
