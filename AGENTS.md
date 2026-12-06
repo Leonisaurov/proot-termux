@@ -10,7 +10,7 @@ ruta operativa vigente.
 
 ## Project Overview
 
-Fork proot-only: empaqueta PRoot para Android aarch64 (NDK r30 vía Docker + CI GitHub Actions) y admite builds nativos de desarrollo y ejecución en Linux x86_64. La fuente vive en `proot/src/` — sin parches, sin downloads. Rama `master`. Security hardening: fases A-F completadas (ver `proot/docs/security/FIXES.md`).
+Fork proot-only: empaqueta PRoot para Android aarch64 (NDK r30 vía Docker + CI GitHub Actions) y admite builds nativos de desarrollo y ejecución en Linux x86_64. La fuente vive en `proot/src/` — sin parches, sin downloads. Rama principal `main`. Security hardening: fases A-F completadas (ver `proot/docs/security/FIXES.md`).
 
 ## Build & CI
 
@@ -170,7 +170,7 @@ Cada vez que toques `proot/src/` o `proot/ci/termux/packages/proot/`, incrementa
 1. Editas código (`proot/src/` o `proot/ci/termux/packages/proot/`)
 2. Bump `TERMUX_PKG_REVISION` en `proot/ci/termux/packages/proot/build.sh`
 3. `git add -A && git commit -m "<type>(<scope>): <summary>"`
-4. `git push origin master`
+4. `git push origin main`
 5. `gita notify build-proot.yml 2>/dev/null | grep -E '(error|##\[error\]|mbind|Success)'`
 
 Convención: `<type>(<scope>): <summary>` — types: `fix`, `enhance`, `chore`, `ci`, `test`.
