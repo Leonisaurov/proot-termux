@@ -1105,19 +1105,39 @@ probe_kernel_guest() {
   command -v timeout >/dev/null 2>&1 || return 1
   # 32-bit Bionic aborts when its pid exceeds this, so don't even probe.
   [ "$$" -le 65535 ] 2>/dev/null || return 1
-  # A failed probe can take up to 20 seconds; cache only negatives.
-  [ -f "$cache" ] && return 1
+  # A failed probe can take up to 20 seconds; the pid guard above keeps a
+  # cached result valid for this invocation.
+  if [ -f "$cache" ]; then
+    [ "$(cat "$cache" 2>/dev/null)" = native ]
+    return
+  fi
   mkdir -p "$ROOTFS$TERMUX_PREFIX/tmp"
   out="$(timeout -k 5 20 env -i LD_LIBRARY_PATH="$STORE/runtime/lib" \
       PROOT_TMP_DIR="$ROOTFS$TERMUX_PREFIX/tmp" \
       PATH="$TERMUX_PREFIX/bin:/usr/bin:/bin" \
       "$proot_bin" -R "$ROOTFS" "$TERMUX_PREFIX/bin/uname" -m 2>/dev/null | tail -n 1)"
   case "$TARGET_ARCH:$out" in
-    i686:i[3-6]86|arm:arm*) return 0;;
+    i686:i[3-6]86|arm:arm*)
+      mkdir -p "$STORE/metadata"
+      printf 'native\n' > "$cache"
+      return 0;;
   esac
   mkdir -p "$STORE/metadata"
   printf 'qemu\n' > "$cache"
   return 1
+}
+
+# Memoized probe_kernel_guest for one CLI invocation.
+native_abi_run=""
+native_abi() {
+  if [ -z "$native_abi_run" ]; then
+    if [ "$TARGET_ARCH" != "$HOST_ARCH" ] && probe_kernel_guest; then
+      native_abi_run=1
+    else
+      native_abi_run=0
+    fi
+  fi
+  [ "$native_abi_run" = 1 ]
 }
 
 # A 32-bit guest on a 64-bit kernel needs a PID namespace: 32-bit Bionic
@@ -1423,7 +1443,7 @@ cmd_run() {
     [ "$requested_backend" = proot ] || { bad "resource isolation and limits require --backend proot"; return 2; }
   fi
   if [ "$isolate_proc" = 1 ] && [ "$TARGET_ARCH" != "$HOST_ARCH" ] &&
-      { [ "$TARGET_ARCH" = arm ] || [ "$TARGET_ARCH" = i686 ]; }; then
+      { [ "$TARGET_ARCH" = arm ] || [ "$TARGET_ARCH" = i686 ]; } && ! native_abi; then
     if [ "$android_profile" = 1 ] && [ "$isolate_proc_explicit" = 0 ]; then
       isolate_proc=0
       android_profile_proc_partial=1
@@ -1462,12 +1482,12 @@ cmd_run() {
     # A 32-bit guest can run directly on a compatible 64-bit kernel (IA32 on
     # x86_64, AArch32 on aarch64); only an explicit --backend ns opts into it.
     if [ "$requested_backend" = ns ] && probe_native32; then
-      say "32-bit guest runs natively on this kernel; skipping QEMU"
-    elif [ "$requested_backend" != ns ] && probe_kernel_guest; then
+      printf '%s\n' "32-bit guest runs natively on this kernel; skipping QEMU" >&2
+    elif [ "$requested_backend" != ns ] && native_abi; then
       PROOT_QEMU_DISABLED=1
       [ "$requested_backend" = auto ] && requested_backend=proot
       [ "$requested_backend" = proot ] || { bad "native $TARGET_ARCH execution requires --backend proot"; return 2; }
-      say "kernel executes $TARGET_ARCH binaries natively; PRoot without QEMU"
+      printf '%s\n' "kernel executes $TARGET_ARCH binaries natively; PRoot without QEMU" >&2
     else
       local qemu_path
       qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable; install qemu-user or add its emulator to PATH"; return 126; }
@@ -1559,12 +1579,12 @@ cmd_install() {
   [ -x "$ROOTFS$TERMUX_LINKER" ] || { bad "Termux $TARGET_ARCH runtime not provisioned — run: termux setup --arch $TARGET_ARCH"; return 1; }
   if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
     if [ "$requested_backend" = ns ] && probe_native32; then
-      say "32-bit guest runs natively on this kernel; skipping QEMU"
-    elif [ "$requested_backend" != ns ] && probe_kernel_guest; then
+      printf '%s\n' "32-bit guest runs natively on this kernel; skipping QEMU" >&2
+    elif [ "$requested_backend" != ns ] && native_abi; then
       PROOT_QEMU_DISABLED=1
       [ "$requested_backend" = auto ] && requested_backend=proot
       [ "$requested_backend" = proot ] || { bad "native $TARGET_ARCH execution requires --backend proot"; return 2; }
-      say "kernel executes $TARGET_ARCH binaries natively; PRoot without QEMU"
+      printf '%s\n' "kernel executes $TARGET_ARCH binaries natively; PRoot without QEMU" >&2
     else
       local qemu_path
       qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable; install qemu-user or add its emulator to PATH"; return 126; }
@@ -1632,12 +1652,12 @@ cmd_apt() {
   [ -x "$ROOTFS$TERMUX_LINKER" ] || { bad "Termux $TARGET_ARCH runtime not provisioned — run: termux setup --arch $TARGET_ARCH"; return 1; }
   if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
     if [ "$requested_backend" = ns ] && probe_native32; then
-      say "32-bit guest runs natively on this kernel; skipping QEMU"
-    elif [ "$requested_backend" != ns ] && probe_kernel_guest; then
+      printf '%s\n' "32-bit guest runs natively on this kernel; skipping QEMU" >&2
+    elif [ "$requested_backend" != ns ] && native_abi; then
       PROOT_QEMU_DISABLED=1
       [ "$requested_backend" = auto ] && requested_backend=proot
       [ "$requested_backend" = proot ] || { bad "native $TARGET_ARCH execution requires --backend proot"; return 2; }
-      say "kernel executes $TARGET_ARCH binaries natively; PRoot without QEMU"
+      printf '%s\n' "kernel executes $TARGET_ARCH binaries natively; PRoot without QEMU" >&2
     else
       local qemu_path
       qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable; install qemu-user or add its emulator to PATH"; return 126; }
