@@ -35,12 +35,15 @@ jobs:
       matrix:
         arch: [aarch64, armv7, i686]
     env:
-      TERMUX_RUNTIME_STORE: ${{ runner.temp }}/termux-runtime-store
-      TMPDIR: ${{ runner.temp }}
       TERMUX_QEMU_TEST_ARCH: ${{ matrix.arch }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      - name: Configure runtime temp paths
+        run: |
+          echo "TERMUX_RUNTIME_STORE=$RUNNER_TEMP/termux-runtime-store" >> "$GITHUB_ENV"
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - name: Verify the runner permits 32-bit personality calls
         if: matrix.arch == 'armv7' || matrix.arch == 'i686'
