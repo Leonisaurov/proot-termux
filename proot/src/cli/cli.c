@@ -519,8 +519,11 @@ int main(int argc, char *const argv[])
 	pid_t pid;
 	int status;
 
-	/* Configure the memory allocator.  */
-	talloc_enable_leak_report();
+	/* Configure the memory allocator.  The leak report is a debugging
+	 * aid: it prints the still-allocated lifetime objects (for example
+	 * the initial loader path) at exit, which is noise for users.  */
+	if (getenv("PROOT_TALLOC_REPORT") != NULL)
+		talloc_enable_leak_report();
 
 #if defined(TALLOC_VERSION_MAJOR) && TALLOC_VERSION_MAJOR >= 2
 	talloc_set_log_stderr();

@@ -500,7 +500,7 @@ copy_host_ca_bundle() {
 install_bionic_compat() {
   local rootfs="$1" shim="$STORE/runtime/lib/libbionic-compat-$TARGET_ARCH.so" libdir
   [ -f "$shim" ] || return 0
-  cp -f "$shim" "$rootfs$TERMUX_PREFIX/lib/" 2>/dev/null || return 1
+  cp -f "$shim" "$rootfs$TERMUX_PREFIX/lib/libbionic-compat.so" 2>/dev/null || return 1
   # Julia's loader resolves system libm next to its own libraries, and the old
   # linker cannot satisfy that lookup through RTLD_NOLOAD.
   case "$TERMUX_LINKER" in
@@ -1122,9 +1122,10 @@ run_proot() {
   invocation=(env -i "${proxy_env[@]}" "${qemu_env[@]}" "${profile_env[@]}" LD_LIBRARY_PATH="$STORE/runtime/lib" \
       PROOT_TMP_DIR="$proot_tmp_dir" \
       PATH="$host_path" \
+      TERM="${TERM:-xterm-256color}" \
       "$PROOT" "${proot_options[@]}" "${binds[@]}" \
       "$TERMUX_PREFIX/bin/bash" -c \
-      'unset PROOT_NO_SECCOMP; export PREFIX="$1" HOME="$2" TMPDIR="$3" PATH="$1/bin" TERM="${TERM:-xterm-256color}"; [ -f "$1/lib/libbionic-compat.so" ] && export LD_PRELOAD="$1/lib/libbionic-compat.so${LD_PRELOAD:+ $LD_PRELOAD}"; shift 3; exec "$@"' \
+      'unset PROOT_NO_SECCOMP; export PREFIX="$1" HOME="$2" TMPDIR="$3" PATH="$1/bin"; [ -f "$1/lib/libbionic-compat.so" ] && export LD_PRELOAD="$1/lib/libbionic-compat.so${LD_PRELOAD:+ $LD_PRELOAD}"; shift 3; exec "$@"' \
       termux-runtime "$TERMUX_PREFIX" "$TERMUX_HOME" "$TERMUX_PREFIX/tmp" "$@")
   if [ "$PROOT_LANDLOCK_ISOLATED" = 1 ]; then
     local landlock_binary

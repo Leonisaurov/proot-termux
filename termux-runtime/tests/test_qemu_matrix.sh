@@ -478,7 +478,7 @@ else
     echo "  ok - unavailable network namespaces are reported separately"
 fi
 
-resource_out="$(run_env --isolated=resources --cpu-limit 1 -- nproc)"
+resource_out="$("$TERMUX_CLI" run --backend proot --arch "$ARCH" --env "$ENV_NAME" --isolated=resources --cpu-limit 1 -- nproc)"
 [ "$resource_out" = 1 ] || { echo "FAIL: CPU limit was not reflected to the guest: $resource_out" >&2; exit 1; }
 echo "  ok - configurable PRoot resource profile reports one CPU"
 
