@@ -96,11 +96,13 @@ verified that behavior. The current revision keeps the Android profile's
 identity, permission, device, and syscall behavior on ARMv7/i686 while leaving
 the host process view visible; it rejects only an explicit PRoot process
 filter. An optional PRoot wrapper now adds user, mount, PID, and (when
-requested) network namespaces after probing host support. The matrix now
-exercises these partial-profile, syscall, namespace, and storage-cleanup paths.
-On this Cloud host the namespace probes correctly report unsupported because
-unprivileged user namespaces are blocked; the fixture store tests pass locally,
-while the full four-architecture matrix for this revision is awaiting CI.
+requested) network namespaces after probing host support. Runtime tests cover
+the partial profile, syscall policy, namespaces, and storage cleanup.
+CI run 47616673588 passed all four architectures. Its syscall checks exposed
+and then verified the combined-flag refresh fix. Every hosted runner reported
+unprivileged user/mount/PID namespaces unavailable, so the matrix confirms
+fail-closed behavior; successful namespace creation still needs a host that
+permits these namespaces.
 
 ## Milestones validated this session
 
@@ -111,7 +113,7 @@ while the full four-architecture matrix for this revision is awaiting CI.
 | M3 package management (apt update/install/lifecycle scripts/alternatives) | **PASS** (x86_64 and AArch64 cover lifecycle and interrupted-transaction recovery) |
 | M4 toolchain: clang+make compile→execute loop inside runtime | **PASS** (`built-by-termux-make`, binary runs in-runtime) |
 | M5 cross-arch | Native x86_64 and AArch64 execution **PASS**; ARMv7/i686 direct-runner smoke matrix **PASS**; this host blocks 32-bit QEMU's `personality(2)` query |
-| M6 isolated mode | Existing x86_64/AArch64 profile and ARMv7/i686 runtime checks passed in CI run 47611278418; fixture store tests pass locally; new syscall, partial-profile, and namespace matrix checks await CI |
+| M6 isolated mode | **PASS** on x86_64, AArch64, ARMv7, and i686 in CI run 47616673588; x86_64 syscall policy, ARM32 partial profile, and namespace fail-closed checks passed; successful namespace creation remains untested on hosted runners |
 
 ## Environment store and Android compatibility (x86_64 and AArch64 integration PASS)
 
@@ -135,11 +137,13 @@ while the full four-architecture matrix for this revision is awaiting CI.
   SysV IPC isolation, and selected kernel syscall restrictions. It
   does not implement Android framework APIs, APK installation, or graphical
   rendering. The prior x86_64 PRoot and AArch64 QEMU profile assertions passed
-  in run 47611278418. On ARMv7/i686, PRoot process filtering is omitted so QEMU
-  can read `/proc/self/maps`; host process visibility remains unless the new
-  PID namespace option is supported and requested. Updated ARMv7/i686 profile
-  and syscall coverage is awaiting the current CI matrix; the namespace success
-  path is also conditional on runner policy.
+  in run 47611278418. CI run 47616673588 also passed x86_64 syscall-error
+  assertions and ARMv7/i686 profile checks. The profile uses PRoot's full
+  ptrace path to keep those syscall results consistent under hosted runner
+  policies. On ARMv7/i686, PRoot process filtering is omitted so QEMU can read
+  `/proc/self/maps`; host process visibility remains unless the new PID
+  namespace option is supported and requested. Hosted runners currently block
+  user namespaces, so namespace success remains to be checked elsewhere.
 
 ## Rootless PRoot follow-up
 
