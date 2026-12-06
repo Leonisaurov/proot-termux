@@ -78,6 +78,73 @@ static const FlagSysnumMap flag_sysnum_map[] = {
     { ISOLATE_HANDLE, { PR_open_by_handle_at, -1 } },
 };
 
+static FilteredSysnum *hpc_build_filtered_sysnums(Extension *extension,
+							unsigned int flags)
+{
+	int count = 0;
+	int idx = 0;
+	unsigned int i;
+	FilteredSysnum *sysnums;
+
+	for (i = 0; i < sizeof(flag_sysnum_map) / sizeof(flag_sysnum_map[0]); i++) {
+		if (flags & flag_sysnum_map[i].flag) {
+			int j;
+			for (j = 0; flag_sysnum_map[i].sysnums[j] != -1; j++)
+				count++;
+		}
+	}
+
+	sysnums = talloc_array(extension, FilteredSysnum, count + 1);
+	if (sysnums == NULL)
+		return NULL;
+
+	for (i = 0; i < sizeof(flag_sysnum_map) / sizeof(flag_sysnum_map[0]); i++) {
+		if (flags & flag_sysnum_map[i].flag) {
+			int j;
+			for (j = 0; flag_sysnum_map[i].sysnums[j] != -1; j++) {
+				int sysnum = flag_sysnum_map[i].sysnums[j];
+				word_t entry_flags = 0;
+
+				/* getdents and the open/fd-lifecycle family need
+				 * FILTER_SYSEXIT.  read/pread64 do NOT: their EXIT is
+				 * requested dynamically at ENTER only when the fd is a
+				 * synthesized file or a maps file. */
+				if (flag_sysnum_map[i].flag == ISOLATE_PROC &&
+				    (sysnum == PR_getdents64 || sysnum == PR_getdents ||
+				     sysnum == PR_dup || sysnum == PR_dup2 || sysnum == PR_dup3 ||
+				     sysnum == PR_fcntl || sysnum == PR_close ||
+				     sysnum == PR_open || sysnum == PR_openat ||
+				     sysnum == PR_openat2))
+					entry_flags = FILTER_SYSEXIT;
+				sysnums[idx].value = (Sysnum)sysnum;
+				sysnums[idx].flags = entry_flags;
+				idx++;
+			}
+		}
+	}
+
+	sysnums[idx].value = PR_void;
+	sysnums[idx].flags = 0;
+	return sysnums;
+}
+
+int proc_isolation_add_flags(Extension *extension, unsigned int flags)
+{
+	HpcConfig *config = talloc_get_type_abort(extension->config, HpcConfig);
+	unsigned int updated_flags = config->flags | flags;
+	FilteredSysnum *sysnums = hpc_build_filtered_sysnums(extension, updated_flags);
+
+	if (sysnums == NULL)
+		return -ENOMEM;
+
+	/* Options are parsed before launch_process installs the seccomp filter.
+	 * Replace the old set so every accumulated option is actually traced. */
+	talloc_free((void *)extension->filtered_sysnums);
+	extension->filtered_sysnums = sysnums;
+	config->flags = updated_flags;
+	return 0;
+}
+
 /* ================================================================
  * Helpers
  * ================================================================ */
@@ -1654,59 +1721,17 @@ int hpc_callback(Extension *extension, ExtensionEvent event,
     case INITIALIZATION: {
         unsigned int init_flags = (unsigned int)(uintptr_t)data1;
         HpcConfig *config = talloc_zero(extension, HpcConfig);
+        FilteredSysnum *sysnums;
         if (config == NULL)
             return -ENOMEM;
         config->flags = init_flags;
         config->proc_fd_count = 0;
         extension->config = config;
 
-        /* Build filtered_sysnums dynamically based on active flags.
-         * Only syscalls for active isolation flags are included,
-         * reducing seccomp traps when few flags are enabled. */
-        int count = 0;
-        unsigned int i;
-        for (i = 0; i < sizeof(flag_sysnum_map) / sizeof(flag_sysnum_map[0]); i++) {
-            if (init_flags & flag_sysnum_map[i].flag) {
-                int j;
-                for (j = 0; flag_sysnum_map[i].sysnums[j] != -1; j++)
-                    count++;
-            }
-        }
-
-        FilteredSysnum *dynamic_sysnums = talloc_array(extension, FilteredSysnum, count + 1);
-        if (dynamic_sysnums == NULL)
-            return -ENOMEM;
-
-        int idx = 0;
-        for (i = 0; i < sizeof(flag_sysnum_map) / sizeof(flag_sysnum_map[0]); i++) {
-            if (init_flags & flag_sysnum_map[i].flag) {
-                int j;
-                for (j = 0; flag_sysnum_map[i].sysnums[j] != -1; j++) {
-                    int sysnum = flag_sysnum_map[i].sysnums[j];
-                    word_t flags = 0;
-                    /* getdents and the open/fd-lifecycle family need
-                     * FILTER_SYSEXIT.  read/pread64 do NOT: their EXIT is
-                     * requested dynamically at ENTER only when the fd is a
-                     * synthesized file or a maps file, so ordinary reads pay
-                     * a single ptrace stop and no readlink(2). */
-					if (flag_sysnum_map[i].flag == ISOLATE_PROC &&
-						(sysnum == PR_getdents64 || sysnum == PR_getdents ||
-						 sysnum == PR_dup || sysnum == PR_dup2 || sysnum == PR_dup3 ||
-						 sysnum == PR_fcntl || sysnum == PR_close ||
-                         sysnum == PR_open || sysnum == PR_openat ||
-                         sysnum == PR_openat2))
-                        flags = FILTER_SYSEXIT;
-                    dynamic_sysnums[idx].value = (Sysnum)sysnum;
-                    dynamic_sysnums[idx].flags = flags;
-                    idx++;
-                }
-            }
-        }
-        /* Terminate the array */
-        dynamic_sysnums[idx].value = PR_void;
-        dynamic_sysnums[idx].flags = 0;
-
-        extension->filtered_sysnums = dynamic_sysnums;
+		sysnums = hpc_build_filtered_sysnums(extension, init_flags);
+		if (sysnums == NULL)
+			return -ENOMEM;
+		extension->filtered_sysnums = sysnums;
         return 0;
     }
 

@@ -289,7 +289,7 @@ fi
 if [ "$ARCH" = x86_64 ]; then
     echo "=== Testing Android profile kernel syscall behavior ==="
     gcc -O2 -static -Wall -Wextra -Werror \
-        "$REPO_ROOT/termux-runtime/tests/profile_syscalls.c" \
+        "$REPO_ROOT/proot/tests/probes/proc_isolation_syscalls.c" \
         -o "$FIX/profile-syscalls" || {
             echo "FAIL: could not build the static syscall regression helper" >&2
             exit 1

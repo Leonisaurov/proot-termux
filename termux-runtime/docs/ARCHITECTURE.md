@@ -101,6 +101,9 @@ process isolation filters `/proc/self/maps`, which 32-bit QEMU needs when
 reserving a guest address space. The runtime rejects explicit
 `--isolated=proc` for ARMv7/i686 QEMU targets; the Android profile keeps its
 other behaviors and leaves host process visibility on those targets. The
+Android profile uses PRoot's full ptrace path instead of the seccomp fast path
+so its selected syscall results are consistently emulated, at additional
+syscall overhead. The
 optional `--isolated=namespaces` wrapper adds user, mount, and PID namespaces,
 mounts a namespace-local `/proc` so QEMU can still read maps, and implies the
 rootfs/minimal-device views. `net` adds a network namespace. `termux doctor`

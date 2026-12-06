@@ -24,6 +24,10 @@ typedef struct {
 extern int hpc_callback(Extension *extension, ExtensionEvent event,
                          intptr_t data1, intptr_t data2);
 
+/* Add capabilities to an already-created extension and refresh the
+ * seccomp/ptrace syscall list before tracee launch. */
+extern int proc_isolation_add_flags(Extension *extension, unsigned int flags);
+
 /* Public accessor used by tracee/seccomp.c (SIGSYS path for statx on
  * legacy kernels where seccomp runs before the ptrace sysenter stop).
  * True when the statx path argument (CURRENT regs) resolves to a host

@@ -691,12 +691,14 @@ static int handle_proc_isolation_flag(Tracee *tracee, unsigned int flag)
 
 	Extension *ext = get_extension(tracee, hpc_callback);
 	if (ext != NULL) {
-		HpcConfig *config = talloc_get_type(ext->config, HpcConfig);
-		if (config != NULL) {
-			config->flags |= flag;
-			VERBOSE(tracee, 2, "proc_isolation: added flag 0x%x (now 0x%x)", flag, config->flags);
-			return 0;
+		HpcConfig *config = talloc_get_type_abort(ext->config, HpcConfig);
+		status = proc_isolation_add_flags(ext, flag);
+		if (status < 0) {
+			note(tracee, ERROR, SYSTEM, "proc_isolation: could not refresh syscall filter");
+			return status;
 		}
+		VERBOSE(tracee, 2, "proc_isolation: added flag 0x%x (now 0x%x)", flag, config->flags);
+		return 0;
 	}
 
 	status = initialize_extension(tracee, hpc_callback, (void *)(uintptr_t)flag);

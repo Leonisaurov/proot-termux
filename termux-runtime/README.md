@@ -125,7 +125,9 @@ selected syscall restrictions. PRoot process filtering is incompatible with
 the runtime rejects explicit `--isolated=proc` for those targets and runs the
 Android profile without PRoot's process filter. In that partial profile the
 host process view stays visible; add `--isolated=namespaces` to isolate it with
-a PID namespace when the host supports it.
+a PID namespace when the host supports it. The Android profile uses PRoot's
+full ptrace path instead of its seccomp fast path so the selected syscall
+results are emulated consistently; this adds syscall overhead.
 It does not recreate Android framework APIs, APK installation, or UI. Request
 combinations with `--isolated=fs,net,proc,devices`; these controls reduce
 exposure but do not create a complete security boundary.

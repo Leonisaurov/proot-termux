@@ -774,6 +774,7 @@ run_proot() {
   mkdir -p "$proot_tmp_dir" || { bad "could not prepare private PRoot temporary storage"; return 1; }
   local proxy_env=()
   local qemu_env=()
+  local profile_env=()
   local variable
   for variable in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY \
       http_proxy https_proxy all_proxy no_proxy; do
@@ -788,6 +789,9 @@ run_proot() {
   proot_options+=("${PROOT_EXTRA_LIMITS[@]}")
   if [ "$PROOT_ANDROID_PROFILE" = 1 ]; then
     proot_options+=(--sysvipc --swap-isolated --bpf-isolated --perf-isolated --handle-isolated)
+    # Use the full ptrace path so these syscall emulations run before inherited
+    # host seccomp policies can short-circuit them with host-specific errors.
+    profile_env+=(PROOT_NO_SECCOMP=1)
   fi
   if [ -n "$QEMU_PROGRAM" ]; then
     qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable"; return 1; }
@@ -829,12 +833,12 @@ run_proot() {
   else
     binds+=(-w "$TERMUX_HOME")
   fi
-  invocation=(env -i "${proxy_env[@]}" "${qemu_env[@]}" LD_LIBRARY_PATH="$STORE/runtime/lib" \
+  invocation=(env -i "${proxy_env[@]}" "${qemu_env[@]}" "${profile_env[@]}" LD_LIBRARY_PATH="$STORE/runtime/lib" \
       PROOT_TMP_DIR="$proot_tmp_dir" \
       PATH="$host_path" \
       "$PROOT" "${proot_options[@]}" "${binds[@]}" \
       "$TERMUX_PREFIX/bin/bash" -c \
-      'export PREFIX="$1" HOME="$2" TMPDIR="$3" PATH="$1/bin" TERM="${TERM:-xterm-256color}"; shift 3; exec "$@"' \
+      'unset PROOT_NO_SECCOMP; export PREFIX="$1" HOME="$2" TMPDIR="$3" PATH="$1/bin" TERM="${TERM:-xterm-256color}"; shift 3; exec "$@"' \
       termux-runtime "$TERMUX_PREFIX" "$TERMUX_HOME" "$TERMUX_PREFIX/tmp" "$@")
   if [ "$PROOT_NAMESPACE_ISOLATED" = 1 ]; then
     [ "$PROOT_NAMESPACE_NET" = 1 ] && namespace_options+=(--net)

@@ -43,8 +43,10 @@
    applies Termux app UID 10001 and maps file ownership/permission checks to
    that identity, hides the host workspace, exposes a minimal device set,
    isolates SysV IPC, and blocks selected kernel interfaces through existing
-   PRoot extensions. On 32-bit QEMU the host process view remains visible unless
-   PID namespace isolation is available and requested. It does not implement a
+   PRoot extensions. It uses PRoot's full ptrace path instead of the seccomp
+   fast path for consistent syscall emulation, which adds overhead. On 32-bit
+   QEMU the host process view remains visible unless PID namespace isolation
+   is available and requested. It does not implement a
    general Android permission manager, Android framework/API services,
    APK/package installation, or graphical rendering. Those require additional
    runtime adapters and behavior-specific tests.
