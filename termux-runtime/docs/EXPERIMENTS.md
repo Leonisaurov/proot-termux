@@ -170,13 +170,17 @@ runtime CLI.
   API/release/ABI values and rejected writes; and Landlock's fail-closed result.
 - The runtime helper build completed. `termux doctor` reported Landlock
   unavailable on this host, so its confinement success path was not exercised
-  locally. The CI matrix now builds the helper and exercises the success path
-  whenever its runner advertises Landlock; otherwise the regression requires
-  the unavailable request to fail closed.
+  locally. GitHub CI initially exposed invalid directory-only rights on device
+  file rules; after narrowing rules by path type, run `47624515013` passed the
+  Landlock success path with rootfs writes, explicit writable storage, and
+  read-only storage enforcement.
 - Namespace support also remains unavailable here. The matrix checks the
   fail-closed error path and retains conditional assertions for successful
   user/mount/PID and network namespace runs on a capable host.
 
-The updated workflow runs the store regressions once and the runtime matrix on
-x86_64, AArch64, ARMv7, and i686. The new cross-architecture property and
-storage assertions will be recorded after that workflow completes.
+The updated workflow passed run `47624515013`: it runs the store regressions
+once and the runtime matrix on x86_64, AArch64, ARMv7, and i686. The run checked
+storage aliases and read-only enforcement, Android API/release/ABI properties,
+package and snapshot lifecycle, and Landlock on x86_64. All four hosted runners
+still reject user/mount/PID/network namespaces, so only their fail-closed path
+is verified.

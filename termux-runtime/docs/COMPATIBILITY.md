@@ -23,8 +23,10 @@ The architecture and package lifecycle matrix is recorded in
 [`EXPERIMENTS.md`](EXPERIMENTS.md). The current code adds executable checks
 for shared storage and property values to every architecture job, plus
 environment-transfer, snapshot-retention, and cache-pruning checks on x86_64.
-This Cloud host passed the x86_64 matrix and store tests. Its kernel denied
-Landlock and user/mount/PID/network namespaces, so local runs verified their
-fail-closed behavior; successful Landlock confinement is exercised only when
-the CI runner reports the capability, and successful namespace creation still
-requires a host that permits those namespaces.
+CI run `47624515013` passed all four architectures. It checked the storage and
+property behavior across the matrix, environment transfer/retention/cache
+pruning on x86_64, and successful Landlock confinement with writable and
+read-only storage. All four hosted runners denied user/mount/PID/network
+namespaces, so the matrix verified fail-closed behavior; successful namespace
+creation still requires a host that permits those namespaces. This Cloud host
+also passed the x86_64 matrix and store tests, but does not expose Landlock.
