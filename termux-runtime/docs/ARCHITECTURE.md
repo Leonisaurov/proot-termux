@@ -57,7 +57,7 @@ runtime store (~/.termux-runtime/)
 | passwd entries for uid 0/10001 (Android-fidelity adapter) | yes for vim/`getpwuid` | provisioned at setup |
 | resolv.conf/hosts bind | yes for network ops | per-namespace |
 | workspace rbind (`/host`) | no — Lite-mode host integration | `--isolated=fs` disables |
-| QEMU host root binding (`/host-rootfs`) | QEMU `-q` launches host emulator | cross-arch mode rejects `--isolated=fs` |
+| QEMU host root binding (`/host-rootfs`) | legacy QEMU `-q` mode | `--isolated=fs` uses `--qemu-no-host-root` with a QEMU ELF that has no `PT_INTERP` or `DT_NEEDED` entries |
 | network | no | `--isolated=net` uses `unshare --net` or PRoot's deny policy |
 | uid shim (getuid→10001) | only on sandbox hosts blocking uid_map; Termux-faithful elsewhere | pkg ops only |
 | PRoot extensions (proc-isolated, virtual_net, sysvipc…) | no — isolation/debug features | remain opt-in inside proot backend |
@@ -75,9 +75,12 @@ For a non-native target, the CLI selects the matching Termux OCI platform,
 uses PRoot's `-q` integration to launch the host's QEMU user emulator, and
 sets QEMU's interpreter prefix to `/` so Bionic's `/system/bin/linker[64]` and
 guest libraries resolve through the selected rootfs. Supported Termux
-platforms are `x86_64`, `aarch64`, `arm` (ARMv7 aliases), and `i686`. PRoot's
-current QEMU implementation binds the host root at `/host-rootfs`; that
-behavior is why filesystem isolation is rejected for QEMU runs.
+platforms are `x86_64`, `aarch64`, `arm` (ARMv7 aliases), and `i686`. Legacy
+PRoot QEMU mode binds the host root at `/host-rootfs`. Filesystem-isolated QEMU
+runs use PRoot's `--qemu-no-host-root` mode, which requires QEMU without
+`PT_INTERP` or `DT_NEEDED` entries; dynamic host programs may then need explicit
+bindings. This controls the guest filesystem view, not access to the host
+kernel or a complete security sandbox.
 
 ## 4. Non-goals kept non-goals (spec §2 compliance)
 

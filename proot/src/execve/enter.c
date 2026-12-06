@@ -202,7 +202,8 @@ static int add_interp(Tracee *tracee, int fd, LoadInfo *load_info,
 	 *
 	 * In both case, it lies in "/host-rootfs" from a guest
 	 * point-of-view.  */
-	if (tracee->qemu != NULL && user_path[0] == '/') {
+	if (tracee->qemu != NULL && !tracee->qemu_no_host_root
+	    && user_path[0] == '/') {
 		user_path = talloc_asprintf(tracee->ctx, "%s%s", HOST_ROOTFS, user_path);
 		if (user_path == NULL)
 			return -ENOMEM;
@@ -390,7 +391,8 @@ static int expand_runner(Tracee* tracee, char host_path[PATH_MAX], char user_pat
 		size_t nb_qemu_args;
 		size_t i;
 
-		if (getenv("PROOT_USE_LOADER_FOR_QEMU") == NULL) {
+		if (tracee->qemu_no_host_root
+		    || getenv("PROOT_USE_LOADER_FOR_QEMU") == NULL) {
 			tracee->skip_proot_loader = true;
 		}
 
@@ -449,7 +451,7 @@ static int expand_runner(Tracee* tracee, char host_path[PATH_MAX], char user_pat
 		strcpy(host_path, tracee->qemu[0]);
 
 		if (tracee->skip_proot_loader) {
-			strcpy(user_path, host_path);
+			strcpy(user_path, tracee->qemu_no_host_root ? "/host-qemu" : host_path);
 		} else {
 			strcpy(user_path, HOST_ROOTFS);
 			strcat(user_path, host_path);

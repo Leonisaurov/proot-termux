@@ -43,6 +43,7 @@
 #include "extension/resource_limit/resource_limit.h"
 #include "supervise/supervise.h"
 #include "path/binding.h"
+#include "execve/elf.h"
 #include "attribute.h"
 
 /* These should be included last.  */
@@ -208,14 +209,13 @@ static int handle_option_q(Tracee *tracee, const Cli *cli UNUSED, const char *va
 	} while (!last);
 	assert(i == nb_args);
 
-	/* E4: -q (--qemu) binds host root at /host-rootfs.
-	 * SECURITY NOTE: this exposes the entire host filesystem to the
-	 * guest.  Only safe when the guest is fully trusted.  The binding
-	 * is created unconditionally when -q is used — there is no flag
-	 * to disable it separately. */
-	new_binding(tracee, "/", HOST_ROOTFS, true, BINDING_ACCESS_RW, BINDING_TYPE_REGULAR);
-	new_binding(tracee, "/dev/null", "/etc/ld.so.preload", false, BINDING_ACCESS_RW, BINDING_TYPE_REGULAR);
+	return 0;
+}
 
+static int handle_option_qemu_no_host_root(Tracee *tracee,
+			const Cli *cli UNUSED, const char *value UNUSED)
+{
+	tracee->qemu_no_host_root = true;
 	return 0;
 }
 
@@ -1126,6 +1126,15 @@ int resource_config_proc_limit(void)
 	return resource_config.proc_limit;
 }
 
+struct qemu_elf_info {
+	int fd;
+	bool has_interpreter;
+	bool has_needed_libraries;
+};
+
+static int inspect_qemu_elf(const ElfHeader *elf_header,
+			const ProgramHeader *program_header, void *data);
+
 /**
  * Initialize @tracee->qemu.
  */
@@ -1150,6 +1159,71 @@ static int post_initialize_exe(Tracee *tracee, const Cli *cli UNUSED,
 	if (tracee->qemu[0] == NULL)
 		return -1;
 
+	if (tracee->qemu_no_host_root) {
+		ElfHeader elf_header;
+		struct qemu_elf_info qemu_elf = { .fd = -1,
+						 .has_interpreter = false,
+						 .has_needed_libraries = false };
+		int fd;
+
+		fd = open_elf(path, &elf_header);
+		if (fd < 0) {
+			note(tracee, ERROR, USER,
+			     "--qemu-no-host-root requires an ELF QEMU executable: %s", path);
+			return -1;
+		}
+		qemu_elf.fd = fd;
+		status = iterate_program_headers(tracee, fd, &elf_header,
+						inspect_qemu_elf, &qemu_elf);
+		close(fd);
+		if (status < 0) {
+			note(tracee, ERROR, USER,
+			     "could not inspect QEMU executable for --qemu-no-host-root: %s", path);
+			return -1;
+		}
+		if (qemu_elf.has_interpreter || qemu_elf.has_needed_libraries) {
+			note(tracee, ERROR, USER,
+			     "--qemu-no-host-root requires QEMU without PT_INTERP or DT_NEEDED libraries: %s",
+			     path);
+			return -1;
+		}
+	}
+
+	return 0;
+}
+
+static int inspect_qemu_elf(const ElfHeader *elf_header,
+			const ProgramHeader *program_header, void *data)
+{
+	struct qemu_elf_info *qemu_elf = data;
+	uint32_t type = PROGRAM_FIELD(*elf_header, *program_header, type);
+
+	if (type == PT_INTERP) {
+		qemu_elf->has_interpreter = true;
+	} else if (type == PT_DYNAMIC) {
+		uint64_t offset = PROGRAM_FIELD(*elf_header, *program_header, offset);
+		uint64_t size = PROGRAM_FIELD(*elf_header, *program_header, filesz);
+		size_t entry_size = IS_CLASS32(*elf_header)
+			? sizeof(DynamicEntry32) : sizeof(DynamicEntry64);
+		uint64_t cursor;
+
+		if (size % entry_size != 0)
+			return -ENOEXEC;
+		for (cursor = 0; cursor < size; cursor += entry_size) {
+			DynamicEntry entry;
+			ssize_t bytes;
+
+			if (offset > UINT64_MAX - cursor)
+				return -ENOEXEC;
+			bytes = pread(qemu_elf->fd, &entry, entry_size, offset + cursor);
+			if (bytes < 0)
+				return -errno;
+			if ((size_t) bytes != entry_size)
+				return -EIO;
+			if (DYNAMIC_FIELD(*elf_header, entry, tag) == 1) /* DT_NEEDED */
+				qemu_elf->has_needed_libraries = true;
+		}
+	}
 	return 0;
 }
 
@@ -1161,6 +1235,13 @@ static int pre_initialize_bindings(Tracee *tracee, const Cli *cli,
 			size_t argc UNUSED, char *const argv[] UNUSED, size_t cursor)
 {
 	int status;
+	Binding *binding;
+
+	if (tracee->qemu_no_host_root && tracee->qemu == NULL) {
+		note(tracee, ERROR, USER,
+		     "--qemu-no-host-root requires -q/--qemu");
+		return -1;
+	}
 
 	/* Default to "." if no CWD were specified.  Applied directly
 	 * (bypassing handle_option_w) so cwd_explicit stays false: this
@@ -1178,6 +1259,37 @@ static int pre_initialize_bindings(Tracee *tracee, const Cli *cli,
 	 	status = handle_option_r(tracee, cli, "/");
 	 	if (status < 0)
 	 		return -1;
+	 }
+
+	 /* Preserve the legacy QEMU setup unless the caller explicitly asks
+	  * for a loader-free emulator with no implicit host-root binding. */
+	 if (tracee->qemu != NULL) {
+		if (!tracee->qemu_no_host_root) {
+			binding = new_binding(tracee, "/", HOST_ROOTFS, true,
+					     BINDING_ACCESS_RW, BINDING_TYPE_REGULAR);
+			if (binding == NULL)
+				return -1;
+		} else {
+			char qemu_host_path[PATH_MAX];
+
+			/* The emulator is executed by its host path, but guest
+			 * /proc/self/exe must resolve to a visible guest path too. */
+			status = which(tracee->reconf.tracee, tracee->reconf.paths,
+				       qemu_host_path, tracee->qemu[0]);
+			if (status < 0) {
+				note(tracee, ERROR, USER,
+				     "cannot resolve QEMU executable for --qemu-no-host-root");
+				return -1;
+			}
+			binding = new_binding(tracee, qemu_host_path, "/host-qemu", true,
+					     BINDING_ACCESS_RO, BINDING_TYPE_REGULAR);
+			if (binding == NULL)
+				return -1;
+		}
+		binding = new_binding(tracee, "/dev/null", "/etc/ld.so.preload",
+				      false, BINDING_ACCESS_RW, BINDING_TYPE_REGULAR);
+		if (binding == NULL)
+			return -1;
 	 }
 
 	 /* C3: apply deferred -R/-S bindings now that all flags are parsed. */

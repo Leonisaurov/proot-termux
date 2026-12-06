@@ -51,6 +51,7 @@ static const char *recommended_su_bindings[] = {
 static int handle_option_r(Tracee *tracee, const Cli *cli, const char *value);
 static int handle_option_b(Tracee *tracee, const Cli *cli, const char *value);
 static int handle_option_q(Tracee *tracee, const Cli *cli, const char *value);
+static int handle_option_qemu_no_host_root(Tracee *tracee, const Cli *cli, const char *value);
 static int handle_option_w(Tracee *tracee, const Cli *cli, const char *value);
 static int handle_option_v(Tracee *tracee, const Cli *cli, const char *value);
 static int handle_option_V(Tracee *tracee, const Cli *cli, const char *value);
@@ -190,6 +191,17 @@ Copyright (C) 2015 STMicroelectronics, licensed under GPL v2 or later.",
 \tSyntax: --mbind *host_path*:*guest_path*\n\
 \tIf *host_path* already contains files, the operation aborts\n\
 \twith EEXIST to prevent accidental overwrites.",
+	},
+	{ .class = "Regular options",
+	  .arguments = {
+		{ .name = "--qemu-no-host-root", .separator = '\0', .value = NULL },
+		{ .name = NULL, .separator = '\0', .value = NULL } },
+	  .handler = handle_option_qemu_no_host_root,
+	  .description = "Do not expose the host root when using static QEMU.",
+	  .detail = "\tRequires -q/--qemu and an executable without PT_INTERP or DT_NEEDED entries.\n\
+\tIt avoids binding the host root at /host-rootfs. Dynamic host programs\n\
+\tthat need host libraries may require explicit bindings. This option\n\
+\tdoes not create a complete security sandbox.",
 	},
 	{ .class = "Regular options",
 	  .arguments = {

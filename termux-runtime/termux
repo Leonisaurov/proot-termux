@@ -334,6 +334,7 @@ NS_EXTRA_UNSHARE_OPTS=""   # e.g. --net for network isolation
 HOST_BINDS=1               # 0 = filesystem isolation (no /host bind)
 PROOT_NET_ISOLATED=0
 PROOT_PROC_ISOLATED=0
+PROOT_QEMU_NO_HOST_ROOT=0
 
 ns_env_prep() {
   # executed INSIDE the new mount namespace, as ns-root, before chroot
@@ -389,9 +390,17 @@ run_proot() {
     qemu_command="$QEMU_PROGRAM -L /"
     host_path="$(dirname "$qemu_path"):$host_path"
     [ "$TARGET_ARCH" = arm ] && qemu_command="$qemu_command -cpu max"
+    [ "$PROOT_QEMU_NO_HOST_ROOT" = 1 ] && proot_options+=(--qemu-no-host-root)
     proot_options+=(-q "$qemu_command")
   fi
-  local binds=(-R "$ROOTFS" -b /proc -b /dev -b /sys)
+  local rootfs_options=(-R "$ROOTFS")
+  if [ "$HOST_BINDS" = 0 ]; then
+    # -R adds convenience host binds (including host PATH and /tmp).  A
+    # filesystem-isolated runtime must use only the rootfs plus explicit
+    # pseudo-filesystem binds below.
+    rootfs_options=(-r "$ROOTFS")
+  fi
+  local binds=("${rootfs_options[@]}" -b /proc -b /dev -b /sys)
   if [ "$HOST_BINDS" = 1 ]; then
     binds+=(-b "$(pwd):/host" -w /host)
   else
@@ -480,11 +489,12 @@ cmd_run() {
       esac
     done
   fi
+  PROOT_QEMU_NO_HOST_ROOT=0
   if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
-    [ "$isolate_fs" = 0 ] || { bad "QEMU via PRoot exposes /host-rootfs; --isolated=fs is unavailable for cross-architecture runs"; return 2; }
     local qemu_path
     qemu_path="$(find_qemu "$TARGET_ARCH")" || { bad "QEMU emulator for $TARGET_ARCH is unavailable; install qemu-user or add its emulator to PATH"; return 126; }
     probe_qemu_target "$qemu_path" 2>/dev/null || { bad "QEMU cannot start Termux $TARGET_ARCH binaries; the host kernel or seccomp policy may block required syscalls (personality(2) is needed for 32-bit targets)"; return 126; }
+    PROOT_QEMU_NO_HOST_ROOT=$isolate_fs
     [ "$requested_backend" = auto ] && requested_backend=proot
     [ "$requested_backend" = proot ] || { bad "cross-architecture execution requires --backend proot (QEMU user mode)"; return 2; }
   fi

@@ -887,6 +887,7 @@ static int attach_child(Tracee *parent, word_t clone_flags, pid_t pid)
 	    && child->fs->bindings.guest == NULL
 	    && child->fs->bindings.host == NULL
 	    && child->qemu == NULL
+	    && !child->qemu_no_host_root
 	    && child->glue == NULL
 	    && child->parent == NULL
 	    && child->as_ptracee.ptracer == NULL);
@@ -1055,6 +1056,7 @@ static int attach_child(Tracee *parent, word_t clone_flags, pid_t pid)
 	child->exe = talloc_reference(child, parent->exe);
 
 	child->qemu = talloc_reference(child, parent->qemu);
+	child->qemu_no_host_root = parent->qemu_no_host_root;
 	child->glue = talloc_reference(child, parent->glue);
 
 	child->host_ldso_paths  = talloc_reference(child, parent->host_ldso_paths);
@@ -1188,6 +1190,7 @@ static void reparent_config(Tracee *new_parent, Tracee *old_parent)
 	REPARENT(fs);
 	REPARENT(exe);
 	REPARENT(qemu);
+	new_parent->qemu_no_host_root = old_parent->qemu_no_host_root;
 	REPARENT(glue);
 	REPARENT(extensions);
 

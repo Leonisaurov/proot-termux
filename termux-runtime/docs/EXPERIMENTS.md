@@ -68,16 +68,23 @@ matching host QEMU user emulator through PRoot `-q`. Validated platform
 manifests: `x86_64` (OCI `amd64`), `aarch64` (`arm64`), `arm` (`arm`), and
 `i686` (`386`). The CLI accepts common aliases including `armv7` and `x86`.
 QEMU is a host dependency; setup does not silently install host packages.
-Cross-architecture execution requires PRoot and rejects `--isolated=fs` because
-the current PRoot QEMU integration binds `/` to `/host-rootfs`.
+Cross-architecture execution requires PRoot. Legacy `-q` still exposes the
+host root at `/host-rootfs`; the new `--qemu-no-host-root` mode is used for
+`--isolated=fs` and accepts only QEMU executables without `PT_INTERP` or
+`DT_NEEDED` entries. It binds
+the emulator itself read-only at `/host-qemu` and switches the runtime to an
+explicit rootfs without PRoot's recommended host path binds.
 
 Runtime validation used `termux run --arch ARCH -- uname -m` for native x86_64
 and AArch64. Both passed on this x86_64 Cloud host. An AArch64 `tree` package
-was installed from the target's Termux apt repository and ran under QEMU.
+was installed from the target's Termux apt repository and ran under QEMU. The
+AArch64 `--isolated=fs` run also passed, including checks for `/host-rootfs`
+and a host-only sentinel file.
 ARMv7 and i686 rootfs provisioning and manifest selection passed, but their
 QEMU startup probes fail here: the Cloud seccomp policy returns `EPERM` for
-`personality(2)`, which the 32-bit Bionic startup path requires. The doctor
-command reports this host limitation before a run or package install.
+the `personality(2)` query, which 32-bit QEMU requires. The runtime matrix
+workflow now checks on direct GitHub-hosted runners; this Cloud environment
+cannot validate those targets.
 
 ## Milestones validated this session
 
@@ -87,8 +94,8 @@ command reports this host limitation before a run or package install.
 | M2 bash/coreutils/git/curl/openssl/sqlite/python + make workload | **PASS** (git commit, python compute+IO, openssl sha256, sqlite sum) |
 | M3 package management (apt update/install/lifecycle scripts/alternatives) | **PASS** (groundwork; interrupted-transaction tests pending) |
 | M4 toolchain: clang+make compile→execute loop inside runtime | **PASS** (`built-by-termux-make`, binary runs in-runtime) |
-| M5 cross-arch | AArch64 run + apt install **PASS**; ARMv7/i686 code paths implemented, blocked on this host by seccomp `personality(2)` denial |
-| M6 isolated mode | `fs` and `net` use the selected backend; `proc` selects PRoot process isolation |
+| M5 cross-arch | AArch64 run + apt install **PASS**; ARMv7/i686 validation is delegated to direct-runner CI because this host blocks the `personality(2)` query |
+| M6 isolated mode | AArch64 QEMU `fs` isolation **PASS**; ARMv7/i686 awaits direct-runner CI; `net` uses the selected backend and `proc` selects PRoot process isolation |
 
 ## Rootless PRoot follow-up
 

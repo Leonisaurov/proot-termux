@@ -45,8 +45,11 @@ PRoot binary. Install `qemu-user` on Linux or place the matching emulator in
 `termux run --arch ARCH -- COMMAND`; `termux install --arch ARCH PACKAGE`
 performs apt operations inside that target. `termux doctor --arch ARCH` checks
 that QEMU can actually start the selected Termux shell. Native host architecture
-does not need QEMU. PRoot's existing `-q` mode exposes the host at
-`/host-rootfs`, so cross-architecture commands reject `--isolated=fs`.
+does not need QEMU. PRoot's legacy `-q` mode exposes the host at
+`/host-rootfs`. Cross-architecture `--isolated=fs` requests PRoot's
+`--qemu-no-host-root` mode, which requires a static QEMU executable without
+`PT_INTERP` or `DT_NEEDED` entries; PRoot rejects dynamic emulators for this mode. This limits the
+guest filesystem view but is not a complete security sandbox.
 
 ## Status (v0.1 vertical slice — all claims measured)
 
@@ -83,8 +86,11 @@ Setup copies the host CA bundle into the runtime so HTTPS verification remains
 enabled when accessing repositories through the host's configured proxy.
 
 Isolation capabilities are applied by the selected backend. The PRoot backend
-uses its network policy for `net`, hides the host workspace bind for `fs`,
-and enables PRoot's process isolation for `proc`. Request combinations with
+uses its network policy for `net`, switches to the rootfs without PRoot's
+recommended host path binds for `fs`, and enables PRoot's process isolation
+for `proc`. Cross-architecture `fs` mode also binds only the static QEMU
+executable read-only; `/proc`, `/dev`, and `/sys` still reflect the host.
+Request combinations with
 `--isolated=fs,net,proc`; process isolation selects PRoot automatically.
 
 License: GPL-3.0-or-later for new components (consistent with the termux-packages

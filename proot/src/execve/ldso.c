@@ -466,6 +466,10 @@ int rebuild_host_ldso_paths(Tracee *tracee, const char host_path[PATH_MAX], Arra
 	int status;
 	int fd;
 
+	/* Loader-free QEMU does not need host dynamic-linker search paths. */
+	if (tracee->qemu_no_host_root)
+		return 0;
+
 	fd = open_elf(host_path, &elf_header);
 	if (fd < 0)
 		return fd;

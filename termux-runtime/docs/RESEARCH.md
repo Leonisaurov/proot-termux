@@ -57,6 +57,8 @@ in this session; pointers alone are marked [source].
 
 - **QEMU user-mode** [implemented; AArch64 verified]: PRoot `-q` runs foreign
   Termux binaries for the OCI targets x86_64, AArch64, ARMv7, and i686. QEMU
-  stays an optional host dependency. The current PRoot `-q` binding exposes
-  `/host-rootfs`, so `--isolated=fs` is rejected; the Cloud host also denies
-  `personality(2)`, blocking its ARMv7/i686 smoke probes.
+  stays an optional host dependency. Legacy `-q` exposes `/host-rootfs`;
+  `--isolated=fs` uses the opt-in `--qemu-no-host-root` mode with a static,
+  dependency-free emulator and binds only that executable. AArch64 filesystem
+  isolation is verified; the Cloud host denies the `personality(2)` calls that
+  ARMv7/i686 QEMU needs, so those smoke probes run in direct-runner CI.

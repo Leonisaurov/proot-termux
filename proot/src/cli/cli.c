@@ -209,7 +209,8 @@ static void print_config(Tracee *tracee, char *const argv[])
 		return;
 
 	if (tracee->qemu)
-		note(tracee, INFO, USER, "host rootfs = %s", HOST_ROOTFS);
+		note(tracee, INFO, USER, "host rootfs = %s",
+		     tracee->qemu_no_host_root ? "disabled" : HOST_ROOTFS);
 
 	if (tracee->glue)
 		note(tracee, INFO, USER, "glue rootfs = %s", tracee->glue);

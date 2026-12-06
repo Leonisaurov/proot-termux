@@ -1,0 +1,106 @@
+name: Termux runtime QEMU matrix
+
+on:
+  push:
+    paths:
+      - 'termux-runtime/**'
+      - 'proot/src/**'
+      - 'proot/scripts/**'
+      - 'proot/tests/proot/compat/test_qemu_no_host_root.sh'
+      - '.github/workflows/termux-runtime-qemu.yml'
+  pull_request:
+    paths:
+      - 'termux-runtime/**'
+      - 'proot/src/**'
+      - 'proot/scripts/**'
+      - 'proot/tests/proot/compat/test_qemu_no_host_root.sh'
+      - '.github/workflows/termux-runtime-qemu.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qemu:
+    # Deliberately run directly on the hosted VM, not in a job container:
+    # Docker's default seccomp profile denies personality(2) on some hosts.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, armv7, i686]
+    env:
+      TERMUX_RUNTIME_STORE: ${{ runner.temp }}/termux-runtime-store
+      TMPDIR: ${{ runner.temp }}
+      TERMUX_QEMU_TEST_ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Verify the runner permits 32-bit personality calls
+        if: matrix.arch == 'armv7' || matrix.arch == 'i686'
+        run: |
+          set -euo pipefail
+          grep '^Seccomp:' /proc/self/status
+          python3 - <<'PY'
+          import ctypes
+          import os
+
+          libc = ctypes.CDLL(None, use_errno=True)
+          personality = libc.personality
+          personality.argtypes = [ctypes.c_ulong]
+          personality.restype = ctypes.c_int
+          old = personality(ctypes.c_ulong(-1).value)
+          if old == -1:
+              error = ctypes.get_errno()
+              raise SystemExit(f"ERROR: runner blocks the personality query: {os.strerror(error)}")
+          try:
+              if personality(0x0008) == -1:  # PER_LINUX32
+                  error = ctypes.get_errno()
+                  raise SystemExit(f"ERROR: runner blocks personality(PER_LINUX32): {os.strerror(error)}")
+          finally:
+              if personality(old) == -1:
+                  error = ctypes.get_errno()
+                  raise SystemExit(f"ERROR: could not restore runner personality: {os.strerror(error)}")
+          PY
+
+      - name: Install PRoot and QEMU dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential libtalloc-dev pkg-config \
+            qemu-user-static jq ripgrep curl ca-certificates xz-utils
+
+      - name: Put static QEMU emulators on PATH
+        run: |
+          set -euo pipefail
+          qemu_bin="$RUNNER_TEMP/qemu-static-bin"
+          mkdir -p "$qemu_bin"
+          for pair in \
+            'qemu-aarch64-static:qemu-aarch64' \
+            'qemu-arm-static:qemu-arm' \
+            'qemu-i386-static:qemu-i386'; do
+            source_name="${pair%%:*}"
+            link_name="${pair#*:}"
+            source_path="$(command -v "$source_name")"
+            if readelf -l "$source_path" | grep -q 'Requesting program interpreter'; then
+              echo "ERROR: $source_path is not static" >&2
+              exit 1
+            fi
+            ln -sf "$source_path" "$qemu_bin/$link_name"
+          done
+          echo "$qemu_bin" >> "$GITHUB_PATH"
+          echo "QEMU_STATIC=$qemu_bin/qemu-aarch64" >> "$GITHUB_ENV"
+
+      - name: Build native PRoot
+        run: TMPDIR="$RUNNER_TEMP" bash ./proot/scripts/build-native.sh --skip-package
+
+      - name: Test PRoot QEMU host-root handling
+        run: bash ./proot/tests/proot/compat/test_qemu_no_host_root.sh
+
+      - name: Test Termux runtime for ${{ matrix.arch }}
+        run: bash ./termux-runtime/tests/test_qemu_matrix.sh "${{ matrix.arch }}"

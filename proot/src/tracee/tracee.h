@@ -402,6 +402,9 @@ typedef struct tracee {
 
 	/* Runner command-line.  */
 	char **qemu;
+	/* QEMU mode that forbids the implicit host-rootfs binding.  This is
+	 * only valid for a QEMU executable without PT_INTERP. */
+	bool qemu_no_host_root;
 	bool skip_proot_loader;
 
 	/* Path to glue between the guest rootfs and the host rootfs.  */
