@@ -109,10 +109,10 @@ printf '%s\n' "$doctor_json" | jq -e \
         printf 'FAIL: doctor did not report namespace capabilities as 0/1: %s\n' "$doctor_json" >&2
         exit 1
     }
-if [ "$ARCH" = x86_64 ]; then
+if printf '%s\n' "$doctor_json" | jq -e '.host_arch == .target_arch' >/dev/null; then
     printf '%s\n' "$doctor_json" | jq -e \
-        '.target_arch == "x86_64" and .qemu_runtime == 0 and (.selected_backend == "ns" or .selected_backend == "proot")' >/dev/null || {
-            printf 'FAIL: native x86_64 preflight did not pass: %s\n' "$doctor_json" >&2
+        '.qemu_runtime == 0 and (.selected_backend == "ns" or .selected_backend == "proot")' >/dev/null || {
+            printf 'FAIL: native preflight did not pass: %s\n' "$doctor_json" >&2
             exit 1
         }
     BACKEND="$(printf '%s\n' "$doctor_json" | jq -r '.selected_backend')"
