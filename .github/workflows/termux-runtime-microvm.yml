@@ -313,9 +313,7 @@ jobs:
             --bootstrap "$HOME/.cache/termux-runtime/termux-nix/bootstrap-x86_64.tar.gz" \
             --out "$HOME/.termux-runtime/envs/x86_64/termux-nix/rootfs" \
             --termux-nix-repo "$GITHUB_WORKSPACE/.ci/termux-nix"
-          cp termux-runtime/tests/nix/guest_functional.sh \
-            "$HOME/.termux-runtime/envs/x86_64/termux-nix/rootfs/data/data/com.termux/files/home/trvm-nix-functional.sh"
-          chmod 755 "$HOME/.termux-runtime/envs/x86_64/termux-nix/rootfs/data/data/com.termux/files/home/trvm-nix-functional.sh"
+          chmod 755 termux-runtime/tests/nix/guest_functional.sh
       - name: Build labeled ext4 rootfs image for Nix inside microVM
         env:
           TMPDIR: ${{ runner.temp }}
@@ -327,7 +325,8 @@ jobs:
             --init "$RUNNER_TEMP/microvm-image/microvm-init" \
             --contexts termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/contexts.bin \
             --resolver termux-runtime/src/termux-context \
-            --seccomp-dir termux-runtime/policies/seccomp
+            --seccomp-dir termux-runtime/policies/seccomp \
+            --extra "termux-runtime/tests/nix/guest_functional.sh:/data/data/com.termux/files/usr/bin/trvm-nix-functional.sh"
       - name: Run termux-nix functional suite inside microVM backend
         env:
           TMPDIR: ${{ runner.temp }}

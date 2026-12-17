@@ -135,6 +135,11 @@ y sesiones. Mantener actualizado con cada avance real.
 | `49989108226` | Termux runtime microVM image | **PASS x86_64 + aarch64** final: smoke `enforce_boot=1`, **16/16** tests exec en ambas, corpus con `microvm` PASS 10 / `VERIFIED_KERNEL` 1 / `NOT_TESTED` 3 también en aarch64 (`failed=false`), fast envs `HOST_LIMITATION` 14/14 |
 | `50003506358` | Android compatibility engine | **PASS 6/6** (commit `858c411a56`): validación TX/dispositivo físico, shim status device-compatible (`mls=0`, `enforce=-1`), casos `nix_*`/`NOT_APPLICABLE`, regresiones offline 39/39 |
 | `50003506414` | Termux runtime microVM image | **PASS x86_64 + aarch64** (commit `858c411a56`): 16/16 exec tests en ambas, corpus microVM con casos `nix_*` en `NOT_TESTED` (rootfs APT sin Nix), smoke enforcing=1 y artefactos subidos |
+| `50011326097` | Termux runtime Nix functional suite | **PASS** (commit `b7ac26655a`): suite ampliada `PASS=42 FAIL=0` en 1302 s (flake show/build/shell, profile add/remove/rollback, pkg rollback) |
+| `50011326323` | Termux runtime architecture matrix | **PASS 4/4** (x86_64, aarch64, i686, armv7) |
+| `50015341138` | Termux runtime architecture matrix | **PASS 4/4** (commit `b5ad0bcf29`) |
+| `50015341213` | Android compatibility engine | **PASS 6/6** (commit `b5ad0bcf29`; incluye regeneración/validación de packs AOSP tras sanitizar el manifest) |
+| `50011465618` | Termux runtime microVM image | x86_64 + aarch64 **PASS** con kernel 6.6 `VIRTIO_NET`/`UNIX98_PTYS`, 20/20 exec tests (PTY/overlay/persistencia/seccomp) en ambas; job `nix-functional-microvm-x86_64` falló en `apt-get update` por repo externo Microsoft 403 (corregido en workflow) |
 
 ## Hallazgos verificados
 

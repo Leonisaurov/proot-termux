@@ -134,16 +134,20 @@ and classifies missing APT/dpkg as `NOT_APPLICABLE` rather than `FAIL` when a
 termux-nix `pkg` frontend is active. `test_android_compat.sh` checks these
 offline classification rules and the per-backend SELinux classes.
 
-## Verified CI result
+## Verified CI results
 
-- Run `49982427544` (commit `2bab487df2`, `ubuntu-24.04`): **PASS**.
-- Bootstrap download verified: `bootstrap-x86_64.tar.gz: OK` (SHA-256
-  `d452fbf8…`), ed25519 manifest signature verified with the pinned key.
-- Pinned termux-nix repository unit tests: `Ran 46 tests ... OK`.
-- Real functional suite inside `termux run --env termux-nix --backend proot`:
-  `RESULTADO: PASS=30 FAIL=0`, `ok=True rc=0 elapsed=804.6s` (includes
-  signed `pkg update`, `pkg install hello`, `pkg run hello` ->
-  `Hello, world!`, info/files, new profile generations on install and remove,
-  `pkg upgrade` no-op, removal verification and `pkg clean --dry-run`).
-- Artifact `nix-functional-x86_64` (30-day retention) contains
-  `nix-functional.json` and the provenance `termux-nix-prepare.json`.
+- Initial accepted run `49982427544` (commit `2bab487df2`, `ubuntu-24.04`):
+  **PASS**, bootstrap `m13` SHA-256 and ed25519 manifest signature verified,
+  termux-nix unit tests `Ran 46 tests ... OK`, functional suite
+  `RESULTADO: PASS=30 FAIL=0` in 804.6 s under PRoot.
+- Expanded closure run `50011326097` (commit `b7ac26655a`, `ubuntu-24.04`):
+  **PASS**; functional suite **`RESULTADO: PASS=42 FAIL=0`** in 1302.0 s
+  under PRoot, including the new `nix flake show termux`,
+  `nix build termux#hello`, `nix shell termux#hello --command hello`,
+  disposable `nix profile add/list/remove/rollback`, `pkg rollback` and all
+  earlier signed-cache/lifecycle checks. Artifact `nix-functional-x86_64`
+  contains `nix-functional.json` (`backend=proot`, `ok=true`) and
+  `termux-nix-prepare.json`.
+- MicroVM backend run: see the microVM workflow `nix-functional-microvm-x86_64`
+  job result recorded in `PROGRESS.md` (report `backend=microvm`, same
+  functional script, writable overlay + user networking).

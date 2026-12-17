@@ -72,14 +72,18 @@ import json, os, re, signal, subprocess, sys, time
 (root, env_name, store, timeout_s, out_path, repo, repo_commit,
  backend, microvm_image, microvm_rootfs_image, microvm_mode) = sys.argv[1:12]
 timeout_s = float(timeout_s)
-guest_script = "/data/data/com.termux/files/home/trvm-nix-functional.sh"
-cli = os.path.join(root, "termux")
 if backend == "microvm":
+    # The microVM shadows $HOME with the ephemeral data image, so the guest
+    # script must live in the labeled rootfs prefix (injected with --extra).
+    guest_script = "/data/data/com.termux/files/usr/bin/trvm-nix-functional.sh"
+    cli = os.path.join(root, "termux")
     cmd = [sys.executable, os.path.join(root, "microvm", "run-microvm.py"),
            "--image", microvm_image, "--rootfs-image", microvm_rootfs_image,
            "--mode", microvm_mode, "--timeout", str(int(timeout_s)),
            "--network", "--", "bash", guest_script]
 else:
+    guest_script = "/data/data/com.termux/files/home/trvm-nix-functional.sh"
+    cli = os.path.join(root, "termux")
     cmd = [cli, "run", "--env", env_name, "--backend", "proot", "--",
            "bash", guest_script]
 env = dict(os.environ)
