@@ -55,7 +55,8 @@ y sesiones. Mantener actualizado con cada avance real.
 | `49948582185` | Android compatibility engine | PASS 6/6 |
 | `49948582047` | Termux runtime architecture matrix | PASS 4/4 |
 | `49951858287` | Android compatibility engine | PASS 6/6 (host-seccomp x86_64/aarch64; runner sin userns => guest tests SKIP/HOST_LIMITATION, nunca PASS falso) |
-| `49951858203` | Termux runtime architecture matrix | x86_64/aarch64 PASS; armv7 FALLÓ en preflight QEMU (flaky runner, mismo binario pasó en runs previos); i686 pendiente/rerun |
+| `49951858203` | Termux runtime architecture matrix | x86_64/aarch64/i686 PASS; armv7 falló en preflight QEMU (flake del runner) y **pasó al rerun**: 4/4 PASS |
+| `49952138573` | Android compatibility engine | PASS final 6/6 (commit `e3e1a3e60b`) |
 
 ## Hallazgos verificados
 
