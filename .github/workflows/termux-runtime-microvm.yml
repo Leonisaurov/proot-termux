@@ -139,7 +139,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes build-essential flex bison bc libssl-dev libelf-dev \
             xz-utils curl ca-certificates qemu-system-arm python3 jq \
-            e2fsprogs fakeroot
+            e2fsprogs fakeroot clang lld
       - name: Cache pinned kernel tarball and arm64 Image
         id: kernel-cache
         uses: actions/cache@v4
@@ -177,8 +177,12 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          cc -nostdlib -static -ffreestanding -fno-builtin -fno-stack-protector \
-            -fno-pie -no-pie -O2 -o "$RUNNER_TEMP/seccomp-probe" \
+          # Native aarch64 GCC does not implement naked and produced a probe
+          # that died with SIGSEGV inside the guest; clang/lld is verified
+          # (also cross-checked with qemu-aarch64) for the freestanding probe.
+          clang -fuse-ld=lld -nostdlib -static -ffreestanding -fno-builtin \
+            -fno-stack-protector -fno-pie -no-pie -O2 \
+            -o "$RUNNER_TEMP/seccomp-probe" \
             termux-runtime/tests/android_compat/probe.c
           python3 termux-runtime/microvm/build-rootfs-image.py \
             --rootfs "$HOME/.termux-runtime/rootfs" \
