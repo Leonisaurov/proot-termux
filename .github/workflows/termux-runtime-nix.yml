@@ -1,0 +1,114 @@
+name: Termux runtime Nix functional suite
+
+on:
+  push:
+    paths:
+      - 'termux-runtime/scripts/prepare-nix-rootfs.py'
+      - 'termux-runtime/tests/nix/guest_functional.sh'
+      - 'termux-runtime/tests/test_nix_runtime.sh'
+      - 'termux-runtime/termux'
+      - 'termux-runtime/build.sh'
+      - '.github/workflows/termux-runtime-nix.yml'
+  pull_request:
+    paths:
+      - 'termux-runtime/scripts/prepare-nix-rootfs.py'
+      - 'termux-runtime/tests/nix/guest_functional.sh'
+      - 'termux-runtime/tests/test_nix_runtime.sh'
+      - 'termux-runtime/termux'
+      - 'termux-runtime/build.sh'
+      - '.github/workflows/termux-runtime-nix.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nix-functional-x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout pinned termux-nix components
+        uses: actions/checkout@v4
+        with:
+          repository: Leonisaurov/termux-nix
+          ref: b69de7fa8cfd23fc55d63917c65284b40cebd866
+          path: .ci/termux-nix
+      - name: Install runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential libtalloc-dev pkg-config jq curl ca-certificates xz-utils openssl
+      - name: Cache pinned termux-nix bootstrap artifact
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/termux-runtime/termux-nix
+          key: termux-nix-bootstrap-m13-x86_64-d452fbf8363d42ce
+      - name: Cache provisioned Termux x86_64 rootfs
+        uses: actions/cache@v4
+        with:
+          path: ~/.termux-runtime/rootfs
+          key: termux-runtime-rootfs-x86_64-v1
+      - name: Download and verify signed termux-nix bootstrap (m13)
+        run: |
+          set -euo pipefail
+          cache="$HOME/.cache/termux-runtime/termux-nix"
+          mkdir -p "$cache"
+          sha=d452fbf8363d42ce94eac8853c1f5a1cf381bc5d1241cdf2f2101abf9d9f3571
+          base="https://github.com/Leonisaurov/termux-nix/releases/download/m13"
+          if [ ! -f "$cache/bootstrap-x86_64.tar.gz" ] || [ ! -f "$cache/bootstrap-x86_64.tar.gz.json" ] || [ ! -f "$cache/bootstrap-x86_64.tar.gz.json.sig" ]; then
+            curl -fL --retry 3 --max-time 600 -o "$cache/bootstrap-x86_64.tar.gz.part" "$base/bootstrap-x86_64.tar.gz"
+            mv "$cache/bootstrap-x86_64.tar.gz.part" "$cache/bootstrap-x86_64.tar.gz"
+            curl -fL --retry 3 -o "$cache/bootstrap-x86_64.tar.gz.json" "$base/bootstrap-x86_64.tar.gz.json"
+            curl -fL --retry 3 -o "$cache/bootstrap-x86_64.tar.gz.json.sig" "$base/bootstrap-x86_64.tar.gz.json.sig"
+          fi
+          echo "$sha  $cache/bootstrap-x86_64.tar.gz" | sha256sum -c -
+          openssl pkeyutl -verify -pubin -inkey .ci/termux-nix/keys/catalog-metadata.pub.pem \
+            -rawin -in "$cache/bootstrap-x86_64.tar.gz.json" \
+            -sigfile "$cache/bootstrap-x86_64.tar.gz.json.sig" >/dev/null
+          grep -q "\"sha256\": \"$sha\"" "$cache/bootstrap-x86_64.tar.gz.json"
+          ls -lh "$cache/bootstrap-x86_64.tar.gz"
+      - name: Build PRoot and Termux Runtime helpers
+        run: |
+          set -euo pipefail
+          TMPDIR="$RUNNER_TEMP" bash ./proot/scripts/build-native.sh --skip-package
+          bash ./termux-runtime/build.sh
+      - name: Provision base x86_64 rootfs
+        run: |
+          set -euo pipefail
+          if [ ! -x "$HOME/.termux-runtime/rootfs/system/bin/linker64" ]; then
+            bash ./termux-runtime/termux setup --arch x86_64
+          fi
+      - name: Run termux-nix repository unit tests (pinned components)
+        working-directory: .ci/termux-nix
+        run: python3 -m unittest tests.test_bootstrap_prefix tests.test_bootstrap_switch -v
+      - name: Create environment and install real termux-nix bootstrap
+        run: |
+          set -euo pipefail
+          bash ./termux-runtime/termux env create termux-nix --arch x86_64
+          python3 termux-runtime/scripts/prepare-nix-rootfs.py \
+            --base-rootfs "$HOME/.termux-runtime/rootfs" \
+            --bootstrap "$HOME/.cache/termux-runtime/termux-nix/bootstrap-x86_64.tar.gz" \
+            --out "$HOME/.termux-runtime/envs/x86_64/termux-nix/rootfs" \
+            --termux-nix-repo "$GITHUB_WORKSPACE/.ci/termux-nix"
+      - name: Run real termux-nix functional acceptance suite
+        run: |
+          set -euo pipefail
+          bash termux-runtime/tests/test_nix_runtime.sh \
+            --env termux-nix \
+            --termux-nix-repo "$GITHUB_WORKSPACE/.ci/termux-nix" \
+            --out "$RUNNER_TEMP/nix-functional.json" \
+            --timeout 1200
+      - name: Upload Nix functional report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nix-functional-x86_64
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/nix-functional.json
+            ~/.termux-runtime/envs/x86_64/termux-nix/termux-nix-prepare.json
+          retention-days: 30
