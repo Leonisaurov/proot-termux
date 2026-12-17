@@ -120,9 +120,9 @@ and concurrency cancellation:
 A separate workflow `.github/workflows/termux-runtime-microvm.yml` builds the
 minimal Linux 6.6 microVM image in CI, boots it with QEMU, verifies real
 SELinux enforcing in `untrusted_app_27`, and uploads the reusable image
-artifact (`bzImage`, `initrd.gz`, `microvm-init`, manifest). If a runner has
-no KVM, the smoke result explicitly records `HOST_LIMITATION` and uses TCG
-only as a functional check (no performance claim).
+artifact (`bzImage`, `initrd.gz`, `microvm-init`, manifest, serial log). It
+passed in run `49951531145` (TCG on a runner without KVM, `HOST_LIMITATION`
+recorded explicitly; the same artifact passed locally under KVM in ~936 ms).
 
 CI history on the feature branch: initial run `49944263958` failed
 `policy-packs` on a transient HTTP 429 fetching policy sources (fixed with

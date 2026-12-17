@@ -2083,12 +2083,12 @@ cmd_microvm() {
   local action="${1:-status}"
   [ $# -gt 0 ] && shift
   local image=""
+  local -a extra_args=()
   while [ $# -gt 0 ]; do
     case "$1" in
-      --image) image="$2"; shift 2;;
+      --image) [ $# -ge 2 ] || { bad "--image needs a directory"; return 2; }; image="$2"; shift 2;;
       --image=*) image="${1#--image=}"; shift;;
-      -*) bad "usage: termux microvm status | test [--image DIR] [--mode auto|kvm|tcg] [--timeout S]"; return 2;;
-      *) image="$1"; shift;;
+      *) extra_args+=("$1"); shift;;
     esac
   done
   if [ -z "$image" ]; then
@@ -2115,7 +2115,7 @@ cmd_microvm() {
         script=""
       done
       [ -n "$script" ] || { bad "microvm/run-microvm.py is unavailable"; return 126; }
-      python3 "$script" --image "$image" "$@"
+      python3 "$script" --image "$image" "${extra_args[@]}"
       ;;
     *)
       bad "usage: termux microvm status | test [--image DIR] [--mode auto|kvm|tcg] [--timeout S]"

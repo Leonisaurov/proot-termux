@@ -47,7 +47,13 @@ y sesiones. Mantener actualizado con cada avance real.
 | `49948582047` | Termux runtime architecture matrix | PASS 4/4 |
 | `49949460060` | Android compatibility engine | PASS 6/6 (incluye Android 14 pack en `aosp-selinux-pack`) |
 | `49949673986` | Termux runtime microVM image | cancelado para corregir montaje de selinuxfs |
-| `49949877028` | Termux runtime microVM image | nuevo intento con initramfs válido y selinuxfs en directorio plano (resultado pendiente de actualizar) |
+| `49949877028` | Termux runtime microVM image | kernel cacheado; boot llegó a `MICROVM_STAGE1`; falló `selinuxfs/load` por escritura en trozos (`ebitmap: truncated map`); corregido a una sola escritura |
+| `49950932353` | Termux runtime microVM image | boot + política + init domain OK; exit 4 por prefijo de contexto de 22 chars vs 21; corregido |
+| `49951276732` | Termux runtime microVM image | contexto `untrusted_app_27` y enforce=1 OK; exit 6 al leer `enforce` como app (denegado correctamente por SELinux); verificación movida a init domain |
+| `49951531145` | Termux runtime microVM image | **PASS** (TCG en CI sin KVM: `boot_ms=2168`, `enforce=1`, `child_exit=95 ok=1`, `HOST_LIMITATION` explícito) |
+| `49950932636` | Android compatibility engine | PASS 6/6 |
+| `49948582185` | Android compatibility engine | PASS 6/6 |
+| `49948582047` | Termux runtime architecture matrix | PASS 4/4 |
 
 ## Hallazgos verificados
 
@@ -110,7 +116,15 @@ y sesiones. Mantener actualizado con cada avance real.
   tiene console write; untrusted_app_27 no).
 - `microvm/run-microvm.py`: QEMU `-m 128M -smp 1`, sin GUI, KVM si existe;
   si no, TCG etiquetado `HOST_LIMITATION` (smoke funcional, sin claims de
-  rendimiento). `termux microvm test --image DIR` lo envuelve.
+  rendimiento). `termux microvm test --image DIR` lo envuelve (probado con
+  el artefacto de CI).
+- Verificación real: CI `49951531145` PASS con TCG (sin KVM en runner,
+  `boot_ms=2168`, `MICROVM_RESULT child_exit=95 expected=95 enforce=1 ok=1`).
+  El mismo artefacto descargado y probado localmente con KVM: `boot_ms≈936 ms`,
+  RSS máximo del proceso QEMU ~127 MB (`-m 128M`, 1 vCPU), misma línea de
+  resultado (`enforce=1`, contexto `untrusted_app_27`, read/create OK,
+  `link()` EACCES). Kernel 6.6 `bzImage` 10.4 MB, initramfs 510 KB,
+  kernel cacheado en Actions (`microvm-kernel-6.6-v2-…`, 150 MB con tarball).
 - Pendiente: transporte de comandos Termux/Bionic, rootfs, snapshots y sesión
   persistente; `--fidelity microvm` sigue fallando cerrado.
 
@@ -167,8 +181,9 @@ y sesiones. Mantener actualizado con cada avance real.
 
 ## Próximos pasos concretos
 
-1. Confirmar resultado del workflow microVM y probar la imagen con KVM en
-   local descargando el artefacto (sin construir kernel localmente).
+1. ~~Confirmar resultado del workflow microVM y probar la imagen con KVM en
+   local descargando el artefacto~~ (hecho: `49951531145` PASS; KVM local
+   `boot_ms≈936`, RSS ~127 MB).
 2. Implementar transporte de comandos/rootfs Termux en la microVM (9p/virtio
    o initramfs con Bionic rootfs) y snapshots; conectar `--fidelity microvm`.
 3. Ampliar policy packs AOSP a otras versiones Android (14/15) con fuentes

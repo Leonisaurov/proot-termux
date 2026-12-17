@@ -108,6 +108,19 @@ reports `accel=kvm` or `accel=tcg` with an explicit `HOST_LIMITATION` if KVM
 is absent (TCG is a functional smoke only, never a performance claim).
 `termux microvm test --image DIR` wraps the runner.
 
+Measured verification:
+
+- CI run `49951531145` PASS (runner without KVM, explicit TCG
+  `HOST_LIMITATION`): `boot_ms=2168`, `MICROVM_ENFORCE value=1`,
+  `MICROVM_RESULT child_exit=95 expected=95 enforce=1 ok=1`; context
+  `u:r:untrusted_app_27:s0:c512,c768`; kernel cache saved by an explicit
+  `actions/cache/save` step right after building (key
+  `microvm-kernel-6.6-v2-…`).
+- Same artifact locally with KVM: `boot_ms≈936 ms` (ephemeral boot to marker),
+  QEMU max RSS ~127 MB, same enforcing result. Artifact: `bzImage` 10.4 MB,
+  `initrd.gz` 510 KB, static init 799 KB, manifest with kernel/policy/init
+  SHA-256 hashes.
+
 Still pending for a full `--fidelity microvm` backend:
 
 - run an arbitrary Termux Bionic command (needs Termux rootfs/9p or virtio

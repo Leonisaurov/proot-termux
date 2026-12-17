@@ -135,7 +135,7 @@ not claim enforcing SELinux without a real SELinux-enforcing backend.
 | Simulated hardlink denial -> EACCES | verified | ns-fast-selinux-sim passes 24/24 |
 | SELinux policy evaluator (libsepol) | verified on fixture | 14/14 tests, simulated classification |
 | Real AOSP policy packs | verified in CI (`aosp-selinux-pack` job) | AOSP 13 (targetSdk 28/29/30/32) and AOSP 14 (28/29/30/32/34), evaluator reproduces manifest decisions |
-| Real SELinux enforcing | verified in minimal QEMU microVM smoke image | independent Linux 6.6 kernel + AOSP policy, kernel denies `link()` with EACCES in `untrusted_app_27` |
+| Real SELinux enforcing | verified in CI (`49951531145`, TCG HOST_LIMITATION) and locally with KVM (~936 ms boot, ~127 MB RSS) | independent Linux 6.6 kernel + AOSP policy, `enforce=1`, kernel denies `link()` with EACCES in `untrusted_app_27` |
 | ns backend Landlock write confinement | verified locally | rootfs/storage writes + read-only storage denial |
 | PRoot hybrid seccomp fast path | verified locally + CI | `Seccomp: 0` host, ~22 ms vs ~30 ms startup, extension emulation intact |
 | Kernel BPF LSM acceleration | controlled probe: HOST_LIMITATION | `bpf_lsm` listed, `unprivileged_bpf_disabled=2`, `BPF_PROG_LOAD` EPERM (also in userns) |

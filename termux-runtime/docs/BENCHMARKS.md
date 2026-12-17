@@ -101,6 +101,16 @@ Caveat: single-host paired medians; re-run in the dedicated CI job and
 intensive benchmarks belong in CI, not the laptop. The profile adds no
 persistent process and no per-run policy compilation.
 
+### MicroVM boot (separate artifact run)
+
+| Mode | Boot to SELinux-enforcing marker | Notes |
+|---|---:|---|
+| QEMU/KVM, local host (Linux 7.3.8) | 936 ms | ephemeral, `-m 128M -smp 1`, no GUI; QEMU max RSS ~127 MB; artifact bzImage 10.4 MB + initrd 510 KB |
+| QEMU/TCG, GitHub runner without KVM (`49951531145`) | 2168 ms | functional smoke only, explicitly labelled `HOST_LIMITATION` (no performance claim) |
+
+Snapshots and persistent sessions are not implemented yet, so no restore
+timings are claimed.
+
 ## Reproduce
 
 ```bash
