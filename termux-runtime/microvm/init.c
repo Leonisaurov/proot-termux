@@ -404,7 +404,8 @@ static int wait_child_reading(pid_t pid, int fd) {
         if (read_file_str(path, buf, sizeof(buf)) == 0) {
             long nr = -1;
             unsigned long arg0 = 0;
-            if (sscanf(buf, "%ld %lu", &nr, &arg0) == 2 &&
+            /* /proc/<pid>/syscall prints args in hex (e.g. "0 0xb ..."). */
+            if (sscanf(buf, "%ld %lx", &nr, &arg0) == 2 &&
                 nr == (long)SYS_read && arg0 == (unsigned long)fd)
                 return 0;
         }
