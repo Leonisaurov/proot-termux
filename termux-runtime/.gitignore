@@ -1,5 +1,7 @@
 /src/libuidshim.so
 /src/termux-exec-ns
+/src/termux-seccomp
+/tests/android_compat/probe
 /src/libbionic-compat-*.so
 /src/bionic-probe-*
 /src/libuidshim-*.so

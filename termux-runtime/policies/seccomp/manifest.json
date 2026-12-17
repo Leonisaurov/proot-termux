@@ -1,0 +1,267 @@
+{
+  "bionic_commit": "0b981d1ec055efaef86d8a5d402cf1b3167ba10b",
+  "generator": "scripts/build-seccomp-policy-pack.py",
+  "linux_uapi_commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa",
+  "profiles": [
+    {
+      "allowed_primary": 212,
+      "allowed_secondary": 243,
+      "android_api": 33,
+      "android_release": "13",
+      "arch": "x86_64",
+      "bionic_source_commit": "0b981d1ec055efaef86d8a5d402cf1b3167ba10b",
+      "bpf_instructions": 630,
+      "classification": "simulated-seccomp-policy",
+      "device_overrides": {
+        "graceful_enosys": [
+          "close_range",
+          "statx",
+          "memfd_create",
+          "copy_file_range",
+          "membarrier",
+          "capget",
+          "renameat2",
+          "pidfd_open"
+        ],
+        "lethal_trap": [
+          "openat2",
+          "fchmodat2",
+          "clone3",
+          "open_tree",
+          "move_mount",
+          "landlock_create_ruleset",
+          "landlock_add_rule",
+          "landlock_restrict_self",
+          "epoll_pwait2",
+          "io_uring_setup",
+          "rseq",
+          "futex_waitv"
+        ],
+        "simulated_selinux_hardlink_eacces": false
+      },
+      "file": "android13-app-target28-x86_64.bpf",
+      "id": "android13-app-target28-x86_64",
+      "limits": [
+        "Models the Bionic app allowlist and device-measured deltas; not a full vendor seccomp policy.",
+        "Secondary 32-bit ABI uses the AOSP allowlist without physical-device deltas (not measured).",
+        "Device graceful syscalls are modeled as ENOSYS except where device showed SIGSYS; exact errno for some graceful syscalls is approximated.",
+        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variant approximates untrusted_app link() denial globally."
+      ],
+      "linux_uapi_commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa",
+      "policy_family": "android-app-untrusted_app",
+      "primary_bionic_arch": "x86_64",
+      "secondary_arch": "i686",
+      "selinux_simulation": false,
+      "sha256": "c7090b0f51f35a7595f65946aada199fcfb5b597bb468deba76c04597bf97829",
+      "size": 5072,
+      "target_sdk": 28
+    },
+    {
+      "allowed_primary": 211,
+      "allowed_secondary": 242,
+      "android_api": 33,
+      "android_release": "13",
+      "arch": "x86_64",
+      "bionic_source_commit": "0b981d1ec055efaef86d8a5d402cf1b3167ba10b",
+      "bpf_instructions": 648,
+      "classification": "simulated-seccomp-policy",
+      "device_overrides": {
+        "graceful_enosys": [
+          "close_range",
+          "statx",
+          "memfd_create",
+          "copy_file_range",
+          "membarrier",
+          "capget",
+          "renameat2",
+          "pidfd_open"
+        ],
+        "lethal_trap": [
+          "openat2",
+          "fchmodat2",
+          "clone3",
+          "open_tree",
+          "move_mount",
+          "landlock_create_ruleset",
+          "landlock_add_rule",
+          "landlock_restrict_self",
+          "epoll_pwait2",
+          "io_uring_setup",
+          "rseq",
+          "futex_waitv"
+        ],
+        "simulated_selinux_hardlink_eacces": true
+      },
+      "file": "android13-app-target28-x86_64-simulated-selinux.bpf",
+      "id": "android13-app-target28-x86_64-simulated-selinux",
+      "limits": [
+        "Models the Bionic app allowlist and device-measured deltas; not a full vendor seccomp policy.",
+        "Secondary 32-bit ABI uses the AOSP allowlist without physical-device deltas (not measured).",
+        "Device graceful syscalls are modeled as ENOSYS except where device showed SIGSYS; exact errno for some graceful syscalls is approximated.",
+        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variant approximates untrusted_app link() denial globally."
+      ],
+      "linux_uapi_commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa",
+      "policy_family": "android-app-untrusted_app",
+      "primary_bionic_arch": "x86_64",
+      "secondary_arch": "i686",
+      "selinux_simulation": true,
+      "sha256": "c7100a616edef8a72df67f04c20b685b8fa029c29d85fb6e8cd3adedcdbc1d12",
+      "size": 5216,
+      "target_sdk": 28
+    },
+    {
+      "allowed_primary": 206,
+      "allowed_secondary": 259,
+      "android_api": 33,
+      "android_release": "13",
+      "arch": "aarch64",
+      "bionic_source_commit": "0b981d1ec055efaef86d8a5d402cf1b3167ba10b",
+      "bpf_instructions": 530,
+      "classification": "simulated-seccomp-policy",
+      "device_overrides": {
+        "graceful_enosys": [
+          "close_range",
+          "statx",
+          "memfd_create",
+          "copy_file_range",
+          "membarrier",
+          "capget",
+          "renameat2",
+          "pidfd_open"
+        ],
+        "lethal_trap": [
+          "openat2",
+          "fchmodat2",
+          "clone3",
+          "open_tree",
+          "move_mount",
+          "landlock_create_ruleset",
+          "landlock_add_rule",
+          "landlock_restrict_self",
+          "epoll_pwait2",
+          "io_uring_setup",
+          "rseq",
+          "futex_waitv"
+        ],
+        "simulated_selinux_hardlink_eacces": false
+      },
+      "file": "android13-app-target28-aarch64.bpf",
+      "id": "android13-app-target28-aarch64",
+      "limits": [
+        "Models the Bionic app allowlist and device-measured deltas; not a full vendor seccomp policy.",
+        "Secondary 32-bit ABI uses the AOSP allowlist without physical-device deltas (not measured).",
+        "Device graceful syscalls are modeled as ENOSYS except where device showed SIGSYS; exact errno for some graceful syscalls is approximated.",
+        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variant approximates untrusted_app link() denial globally."
+      ],
+      "linux_uapi_commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa",
+      "policy_family": "android-app-untrusted_app",
+      "primary_bionic_arch": "arm64",
+      "secondary_arch": "arm",
+      "selinux_simulation": false,
+      "sha256": "f62ef1de516297518c54ffa26360f70514df3ac2d907827b9d5bb2f3d65cfd29",
+      "size": 4272,
+      "target_sdk": 28
+    },
+    {
+      "allowed_primary": 205,
+      "allowed_secondary": 258,
+      "android_api": 33,
+      "android_release": "13",
+      "arch": "aarch64",
+      "bionic_source_commit": "0b981d1ec055efaef86d8a5d402cf1b3167ba10b",
+      "bpf_instructions": 546,
+      "classification": "simulated-seccomp-policy",
+      "device_overrides": {
+        "graceful_enosys": [
+          "close_range",
+          "statx",
+          "memfd_create",
+          "copy_file_range",
+          "membarrier",
+          "capget",
+          "renameat2",
+          "pidfd_open"
+        ],
+        "lethal_trap": [
+          "openat2",
+          "fchmodat2",
+          "clone3",
+          "open_tree",
+          "move_mount",
+          "landlock_create_ruleset",
+          "landlock_add_rule",
+          "landlock_restrict_self",
+          "epoll_pwait2",
+          "io_uring_setup",
+          "rseq",
+          "futex_waitv"
+        ],
+        "simulated_selinux_hardlink_eacces": true
+      },
+      "file": "android13-app-target28-aarch64-simulated-selinux.bpf",
+      "id": "android13-app-target28-aarch64-simulated-selinux",
+      "limits": [
+        "Models the Bionic app allowlist and device-measured deltas; not a full vendor seccomp policy.",
+        "Secondary 32-bit ABI uses the AOSP allowlist without physical-device deltas (not measured).",
+        "Device graceful syscalls are modeled as ENOSYS except where device showed SIGSYS; exact errno for some graceful syscalls is approximated.",
+        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variant approximates untrusted_app link() denial globally."
+      ],
+      "linux_uapi_commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa",
+      "policy_family": "android-app-untrusted_app",
+      "primary_bionic_arch": "arm64",
+      "secondary_arch": "arm",
+      "selinux_simulation": true,
+      "sha256": "4dd6afb28fad4b902f882fab8098fa7115a17a396b1278c9db50763f89168e33",
+      "size": 4400,
+      "target_sdk": 28
+    }
+  ],
+  "schema": 1,
+  "sources": [
+    {
+      "name": "SYSCALLS.TXT",
+      "sha256": "47b3abf5a6990063b670ed8ec4ea16719c61a8c47c8c90f23cf9f307f4a83f3f",
+      "url": "https://android.googlesource.com/platform/bionic/+/0b981d1ec055efaef86d8a5d402cf1b3167ba10b/libc/SYSCALLS.TXT"
+    },
+    {
+      "name": "SECCOMP_ALLOWLIST_APP.TXT",
+      "sha256": "74a01e7cb9086d4c1ce87e017cf362e8fcf79f769e63fedee7952d925b25c194",
+      "url": "https://android.googlesource.com/platform/bionic/+/0b981d1ec055efaef86d8a5d402cf1b3167ba10b/libc/SECCOMP_ALLOWLIST_APP.TXT"
+    },
+    {
+      "name": "SECCOMP_BLOCKLIST_APP.TXT",
+      "sha256": "8113bfba2aa4d6c1907f6027e1c5fc54179135b5a45cc58f38445f1e4eb9e490",
+      "url": "https://android.googlesource.com/platform/bionic/+/0b981d1ec055efaef86d8a5d402cf1b3167ba10b/libc/SECCOMP_BLOCKLIST_APP.TXT"
+    },
+    {
+      "name": "SECCOMP_ALLOWLIST_COMMON.TXT",
+      "sha256": "592a93210456bf98393361010bd2a4f8ac27f8162fed2f7c12871d1aba9cff73",
+      "url": "https://android.googlesource.com/platform/bionic/+/0b981d1ec055efaef86d8a5d402cf1b3167ba10b/libc/SECCOMP_ALLOWLIST_COMMON.TXT"
+    },
+    {
+      "name": "SECCOMP_BLOCKLIST_COMMON.TXT",
+      "sha256": "41861b21a4471444a9987386726f93bac546921dd1b3ec912f20cdc53b2ac761",
+      "url": "https://android.googlesource.com/platform/bionic/+/0b981d1ec055efaef86d8a5d402cf1b3167ba10b/libc/SECCOMP_BLOCKLIST_COMMON.TXT"
+    },
+    {
+      "name": "syscall_64.tbl",
+      "sha256": "e9b7c646fcf5d3e0aee64dabd7baae799771ee5e24f13277577a35170e9ba2e0",
+      "url": "https://raw.githubusercontent.com/torvalds/linux/ffc253263a1375a65fa6c9f62a893e9767fbebfa/arch/x86/entry/syscalls/syscall_64.tbl"
+    },
+    {
+      "name": "syscall_32.tbl",
+      "sha256": "35e8f92867546f26da386786bbe6599d720269f78db9ce305b7ca3a403052401",
+      "url": "https://raw.githubusercontent.com/torvalds/linux/ffc253263a1375a65fa6c9f62a893e9767fbebfa/arch/x86/entry/syscalls/syscall_32.tbl"
+    },
+    {
+      "name": "arm_syscall.tbl",
+      "sha256": "84e50191e50740ac8110794e7dae763271b86a68c5707a38d1bcbe9fb5b71422",
+      "url": "https://raw.githubusercontent.com/torvalds/linux/ffc253263a1375a65fa6c9f62a893e9767fbebfa/arch/arm/tools/syscall.tbl"
+    },
+    {
+      "name": "asm-generic-unistd.h",
+      "sha256": "026f4f7efe79d01bdcaacab2be80d14b15396839bd2f80957c8ad72357e459f9",
+      "url": "https://raw.githubusercontent.com/torvalds/linux/ffc253263a1375a65fa6c9f62a893e9767fbebfa/include/uapi/asm-generic/unistd.h"
+    }
+  ]
+}

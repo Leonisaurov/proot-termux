@@ -31,6 +31,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 
+#include "termux-seccomp-load.h"
+
 #define APP_UID 10001
 #define APP_GID 10001
 
@@ -85,7 +87,11 @@ int main(int argc, char **argv) {
     const char *rootfs = argv[1];
     const char *storage_dir = NULL;
     const char *apt_cache = NULL;
+    const char *seccomp_profile = NULL;
+    const char *bind_specs[32];
+    int bind_count = 0;
     int i = 2, host_bind = 1, root_id = 0, storage_ro = 0, pid_ns = 0;
+    int minimal_devices = 0, host_sys = 1;
     while (i < argc && argv[i][0] == '-' && strcmp(argv[i], "--") != 0) {
         if (strcmp(argv[i], "--no-host-bind") == 0) host_bind = 0;
         else if (strcmp(argv[i], "--root-id") == 0) root_id = 1;
@@ -93,13 +99,37 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--storage-dir") == 0 && i + 1 < argc) storage_dir = argv[++i];
         else if (strcmp(argv[i], "--apt-cache") == 0 && i + 1 < argc) apt_cache = argv[++i];
         else if (strcmp(argv[i], "--pid-ns") == 0) pid_ns = 1;
-        else die("bad-args", argv[i]);
+        else if (strcmp(argv[i], "--minimal-devices") == 0) minimal_devices = 1;
+        else if (strcmp(argv[i], "--no-host-sys") == 0) host_sys = 0;
+        else if (strcmp(argv[i], "--seccomp-profile") == 0 && i + 1 < argc) seccomp_profile = argv[++i];
+        else if (strcmp(argv[i], "--bind") == 0 && i + 1 < argc) {
+            if (bind_count >= (int)(sizeof bind_specs / sizeof bind_specs[0]))
+                die("bad-args", "too many --bind entries");
+            bind_specs[bind_count++] = argv[++i];
+        } else die("bad-args", argv[i]);
         i++;
     }
     if (i >= argc || strcmp(argv[i], "--") != 0) die("bad-args", "missing -- separator");
     i++;
     int cmdidx = i;
     if (i >= argc) die("bad-args", "no command");
+
+    /* Read and validate the seccomp policy before entering the chroot; the
+     * filter itself is installed immediately before execve. */
+    struct tr_seccomp_profile seccomp;
+    memset(&seccomp, 0, sizeof seccomp);
+    if (seccomp_profile != NULL) {
+        int serr = tr_seccomp_read_profile(seccomp_profile, &seccomp);
+        if (serr != 0) {
+            errno = -serr;
+            die("seccomp-profile-invalid", seccomp_profile);
+        }
+        uint32_t current = tr_seccomp_current_arch();
+        if (seccomp.arch_primary != current && seccomp.arch_secondary != current) {
+            errno = EINVAL;
+            die("seccomp-profile-architecture-mismatch", seccomp_profile);
+        }
+    }
 
     uid_t host_uid = getuid();
     gid_t host_gid = getgid();
@@ -158,10 +188,64 @@ int main(int argc, char **argv) {
         xmount("proc", path, "proc", 0, NULL);
     else
         xmount("/proc", path, NULL, MS_BIND | MS_REC, NULL);
-    snprintf(path, sizeof path, "%s/sys", rootfs); rmkdir(path);
-    xmount("/sys", path, NULL, MS_BIND | MS_REC, NULL);
-    snprintf(path, sizeof path, "%s/dev", rootfs); rmkdir(path);
-    xmount("/dev", path, NULL, MS_BIND | MS_REC, NULL);
+    if (host_sys) {
+        snprintf(path, sizeof path, "%s/sys", rootfs); rmkdir(path);
+        xmount("/sys", path, NULL, MS_BIND | MS_REC, NULL);
+    }
+    if (minimal_devices) {
+        static const char *const devices[] = {
+            "null", "zero", "full", "random", "urandom", "tty"
+        };
+        snprintf(path, sizeof path, "%s/dev", rootfs);
+        rmkdir_p(path);
+        for (size_t d = 0; d < sizeof devices / sizeof devices[0]; d++) {
+            char src[64], tgt[4096];
+            snprintf(src, sizeof src, "/dev/%s", devices[d]);
+            snprintf(tgt, sizeof tgt, "%s/dev/%s", rootfs, devices[d]);
+            int fd = open(tgt, O_WRONLY | O_CREAT, 0666);
+            if (fd >= 0) close(fd);
+            if (access(src, F_OK) == 0 && access(tgt, F_OK) == 0)
+                mount(src, tgt, NULL, MS_BIND, NULL); /* best-effort */
+        }
+        snprintf(path, sizeof path, "%s/dev/pts", rootfs);
+        rmkdir_p(path);
+        if (access("/dev/pts", F_OK) == 0)
+            xmount("/dev/pts", path, NULL, MS_BIND | MS_REC, NULL);
+    } else {
+        snprintf(path, sizeof path, "%s/dev", rootfs); rmkdir(path);
+        xmount("/dev", path, NULL, MS_BIND | MS_REC, NULL);
+    }
+    for (int b = 0; b < bind_count; b++) {
+        char spec[4096];
+        snprintf(spec, sizeof spec, "%s", bind_specs[b]);
+        char *src = spec;
+        char *guest = strchr(spec, ':');
+        if (guest == NULL) die("bad-args", "bind expects SRC:GUEST[:ro]");
+        *guest++ = '\0';
+        int ro = 0;
+        char *mode = strchr(guest, ':');
+        if (mode != NULL) {
+            *mode++ = '\0';
+            if (strcmp(mode, "ro") == 0) ro = 1;
+            else if (strcmp(mode, "rw") != 0) die("bad-args", "bind mode must be ro or rw");
+        }
+        if (guest[0] != '/') die("bad-args", "bind guest path must be absolute");
+        char tgt[4096], parent[4096];
+        snprintf(tgt, sizeof tgt, "%s%s", rootfs, guest);
+        snprintf(parent, sizeof parent, "%s", tgt);
+        char *slash = strrchr(parent, '/');
+        if (slash != NULL && slash != parent) {
+            *slash = '\0';
+            rmkdir_p(parent);
+        }
+        struct stat sb;
+        if (stat(src, &sb) != 0) die("bind-source", src);
+        if (S_ISDIR(sb.st_mode)) rmkdir_p(tgt);
+        else { int fd = open(tgt, O_WRONLY | O_CREAT, 0644); if (fd >= 0) close(fd); }
+        xmount(src, tgt, NULL, MS_BIND | (S_ISDIR(sb.st_mode) ? MS_REC : 0), NULL);
+        if (ro)
+            xmount(NULL, tgt, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY, NULL);
+    }
     if (apt_cache != NULL) {
         snprintf(path, sizeof path, "%s/data/com.termux/cache/apt/archives", rootfs);
         rmkdir_p(path);
@@ -196,6 +280,14 @@ int main(int argc, char **argv) {
         if (setresuid(APP_UID, APP_UID, APP_UID) != 0) die("setresuid-failed", NULL);
     }
 
+    if (seccomp_profile != NULL) {
+        int serr = tr_seccomp_install(&seccomp);
+        tr_seccomp_free_profile(&seccomp);
+        if (serr != 0) {
+            errno = -serr;
+            die("seccomp-install-failed", seccomp_profile);
+        }
+    }
     execvpe(argv[cmdidx], &argv[cmdidx], environ);
     die("execve-failed", argv[cmdidx]);
     return 125;

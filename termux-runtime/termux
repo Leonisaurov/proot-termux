@@ -39,6 +39,10 @@ STORAGE_HOST_DIR=""
 STORAGE_ACCESS="rw"
 PROOT_LANDLOCK_ISOLATED=0
 PROOT_QEMU_DISABLED=0     # 1 = the kernel runs the guest natively; no -q QEMU
+ANDROID_SELINUX="off"
+ANDROID_FAST_ISOLATED=0
+ANDROID_FAST_PROFILE=""
+ANDROID_FAST_PROFILE_ID=""
 
 release_apt_cache_lock() {
   if [ -n "$APT_CACHE_LOCK_DIR" ]; then
@@ -366,6 +370,39 @@ find_android_getprop() {
   return 1
 }
 
+find_seccomp_profile_dir() {
+  local dir
+  for dir in "$STORE/runtime/policies/seccomp" "$RUNTIME_DIR/policies/seccomp"; do
+    if [ -f "$dir/manifest.json" ] && [ ! -L "$dir" ]; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+  done
+  return 1
+}
+
+find_seccomp_helper() {
+  local binary
+  for binary in "$STORE/runtime/bin/termux-seccomp" "$RUNTIME_DIR/src/termux-seccomp"; do
+    if [ -x "$binary" ] && [ ! -L "$binary" ]; then
+      printf '%s\n' "$binary"
+      return 0
+    fi
+  done
+  return 1
+}
+
+find_selinux_evaluator() {
+  local binary
+  for binary in "$STORE/runtime/bin/termux-selinux" "$RUNTIME_DIR/src/termux-selinux"; do
+    if [ -x "$binary" ] && [ ! -L "$binary" ]; then
+      printf '%s\n' "$binary"
+      return 0
+    fi
+  done
+  return 1
+}
+
 probe_qemu_target() {
   local emulator="$1" guest_bash="$ROOTFS$TERMUX_PREFIX/bin/bash"
   [ -x "$guest_bash" ] || return 1
@@ -421,6 +458,8 @@ cmd_doctor() {
   configure_arch "$requested_arch" || { bad "unsupported architecture: $requested_arch"; return 2; }
   select_env_rootfs "$env_name" || return $?
   local hostarch="$HOST_ARCH" userns proot_namespaces proot_network_namespace ptrace rootfs linker network landlock_write landlock_abi=0 backend qemu=0 qemu_runtime=0 blockers=()
+  local seccomp_filter=0 seccomp_evaluator=0 android_fast_profile_json=null
+  local kvm=0 bpf_lsm=0 seccomp_helper profile_dir fast_profile
   userns=0; probe x userns && userns=1
   proot_namespaces=0; probe x proot_namespaces && proot_namespaces=1
   proot_network_namespace=0; probe x proot_network_namespace && proot_network_namespace=1
@@ -440,6 +479,20 @@ cmd_doctor() {
   linker=0
   [ "$TARGET_ARCH" = "$HOST_ARCH" ] && probe x linker && linker=1
   network=0; probe x network && network=1
+  if seccomp_helper="$(find_seccomp_helper)" && "$seccomp_helper" --probe >/dev/null 2>&1; then
+    seccomp_filter=1
+  fi
+  find_selinux_evaluator >/dev/null 2>&1 && seccomp_evaluator=1
+  if profile_dir="$(find_seccomp_profile_dir)"; then
+    case "$TARGET_ARCH" in
+      x86_64|aarch64)
+        fast_profile="android13-app-target28-$TARGET_ARCH.bpf"
+        [ -f "$profile_dir/$fast_profile" ] && android_fast_profile_json="\"android13-app-target28-$TARGET_ARCH\""
+        ;;
+    esac
+  fi
+  [ -r /dev/kvm ] && [ -w /dev/kvm ] && kvm=1
+  grep -qw bpf /sys/kernel/security/lsm 2>/dev/null && bpf_lsm=1
 
   abi_native=0
   if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
@@ -466,8 +519,8 @@ cmd_doctor() {
   [ "$TARGET_ARCH" = "$HOST_ARCH" ] && [ "$linker" = 1 ] && warn "host has $TERMUX_LINKER — direct native exec may be possible (--backend native)"
 
   if [ "$json" = 1 ]; then
-    printf '{"version":"%s","host_arch":"%s","target_arch":"%s","environment":"%s","userns":%s,"proot_namespaces":%s,"proot_network_namespace":%s,"landlock_write":%s,"landlock_abi":%s,"ptrace":%s,"qemu":%s,"qemu_runtime":%s,"abi_native":%s,"rootfs":%s,"native_linker":%s,"network":%s,"selected_backend":"%s","blockers":[' \
-      "$TERMUX_RUNTIME_VERSION" "$hostarch" "$TARGET_ARCH" "${env_name:-base}" "$userns" "$proot_namespaces" "$proot_network_namespace" "$landlock_write" "$landlock_abi" "$ptrace" "$qemu" "$qemu_runtime" "$abi_native" "$rootfs" "$linker" "$network" "$backend"
+    printf '{"version":"%s","host_arch":"%s","target_arch":"%s","environment":"%s","userns":%s,"proot_namespaces":%s,"proot_network_namespace":%s,"landlock_write":%s,"landlock_abi":%s,"ptrace":%s,"qemu":%s,"qemu_runtime":%s,"abi_native":%s,"rootfs":%s,"native_linker":%s,"network":%s,"seccomp_filter":%s,"selinux_evaluator":%s,"android_fast_profile":%s,"kvm":%s,"bpf_lsm":%s,"selected_backend":"%s","blockers":[' \
+      "$TERMUX_RUNTIME_VERSION" "$hostarch" "$TARGET_ARCH" "${env_name:-base}" "$userns" "$proot_namespaces" "$proot_network_namespace" "$landlock_write" "$landlock_abi" "$ptrace" "$qemu" "$qemu_runtime" "$abi_native" "$rootfs" "$linker" "$network" "$seccomp_filter" "$seccomp_evaluator" "$android_fast_profile_json" "$kvm" "$bpf_lsm" "$backend"
     local first=1 b
     for b in "${blockers[@]:-}"; do [ -n "$b" ] && { [ $first = 1 ] || printf ','; printf '"%s"' "$b"; first=0; }; done
     printf ']}\n'
@@ -481,6 +534,11 @@ cmd_doctor() {
   say "  PRoot network namespace:         $( [ "$proot_network_namespace" = 1 ] && echo yes || echo NO)"
   say "  Landlock write confinement:      $( [ "$landlock_write" = 1 ] && echo yes || echo NO)"
   say "  Landlock ABI:                    $landlock_abi"
+  say "  seccomp filter support:         $( [ "$seccomp_filter" = 1 ] && echo yes || echo NO)"
+  say "  Android fast seccomp profile:   $( [ "$android_fast_profile_json" = null ] && echo unavailable || echo "${android_fast_profile_json//\"/}" )"
+  say "  SELinux policy evaluator:       $( [ "$seccomp_evaluator" = 1 ] && echo simulated-evaluator || echo unavailable)"
+  say "  KVM device:                     $( [ "$kvm" = 1 ] && echo available || echo unavailable)"
+  say "  BPF LSM:                        $( [ "$bpf_lsm" = 1 ] && echo listed-by-kernel || echo unavailable)"
   say "  ptrace+proot:         $( [ "$ptrace" = 1 ] && echo yes || echo no)"
   say "  provisioned rootfs:   $( [ "$rootfs" = 1 ] && echo yes || echo NO)"
   say "  host $TERMUX_LINKER: $( [ "$linker" = 1 ] && echo present || echo absent)"
@@ -573,6 +631,11 @@ cmd_setup() {
     [ -x "$here/src/termux-landlock" ] && cp -f "$here/src/termux-landlock" "$STORE/runtime/bin/"
     [ -f "$here/src/import_env_archive.py" ] && cp -f "$here/src/import_env_archive.py" "$STORE/runtime/bin/"
     [ -f "$here/src/android-getprop.sh" ] && cp -f "$here/src/android-getprop.sh" "$STORE/runtime/bin/"
+    [ -x "$here/src/termux-seccomp" ] && cp -f "$here/src/termux-seccomp" "$STORE/runtime/bin/"
+    if [ -d "$here/policies/seccomp" ]; then
+      mkdir -p "$STORE/runtime/policies/seccomp" &&
+        cp -a "$here/policies/seccomp/." "$STORE/runtime/policies/seccomp/" 2>/dev/null || true
+    fi
     [ -x "$here/src/libuidshim.so" ] && cp -f "$here/src/libuidshim.so" "$STORE/runtime/lib/"
     [ -f "$here/src/libbionic-compat-$TARGET_ARCH.so" ] && cp -f "$here/src/libbionic-compat-$TARGET_ARCH.so" "$STORE/runtime/lib/libbionic-compat-$TARGET_ARCH.so"
     [ -f "$here/src/libuidshim-$TARGET_ARCH.so" ] && cp -f "$here/src/libuidshim-$TARGET_ARCH.so" "$STORE/runtime/lib/"
@@ -662,6 +725,11 @@ PW
   [ -x "$here/src/termux-landlock" ] && cp -f "$here/src/termux-landlock" "$STORE/runtime/bin/"
   [ -f "$here/src/import_env_archive.py" ] && cp -f "$here/src/import_env_archive.py" "$STORE/runtime/bin/"
   [ -f "$here/src/android-getprop.sh" ] && cp -f "$here/src/android-getprop.sh" "$STORE/runtime/bin/"
+  [ -x "$here/src/termux-seccomp" ] && cp -f "$here/src/termux-seccomp" "$STORE/runtime/bin/"
+  if [ -d "$here/policies/seccomp" ]; then
+    mkdir -p "$STORE/runtime/policies/seccomp" &&
+      cp -a "$here/policies/seccomp/." "$STORE/runtime/policies/seccomp/" 2>/dev/null || true
+  fi
   [ -x "$here/src/libuidshim.so" ] && cp -f "$here/src/libuidshim.so" "$STORE/runtime/lib/"
   [ -f "$here/src/libbionic-compat-$TARGET_ARCH.so" ] && cp -f "$here/src/libbionic-compat-$TARGET_ARCH.so" "$STORE/runtime/lib/libbionic-compat-$TARGET_ARCH.so"
   [ -f "$here/src/libuidshim-$TARGET_ARCH.so" ] && cp -f "$here/src/libuidshim-$TARGET_ARCH.so" "$STORE/runtime/lib/"
@@ -1155,23 +1223,52 @@ run_ns() {
   # process.
   if ns_launcher="$(find_ns_launcher)"; then
     local -a launcher_args=("$ROOTFS")
-    [ "$HOST_BINDS" = 1 ] || launcher_args+=(--no-host-bind)
+    if [ "$ANDROID_FAST_ISOLATED" = 1 ]; then
+      launcher_args+=(--no-host-bind --minimal-devices --no-host-sys)
+      local fast_getprop
+      fast_getprop="$(find_android_getprop)" || {
+        bad "Android getprop compatibility shim is unavailable"
+        return 1
+      }
+      launcher_args+=(--bind "$fast_getprop:$TERMUX_PREFIX/bin/getprop:ro")
+      launcher_args+=(--seccomp-profile "$ANDROID_FAST_PROFILE")
+    else
+      [ "$HOST_BINDS" = 1 ] || launcher_args+=(--no-host-bind)
+    fi
     [ -n "$STORAGE_HOST_DIR" ] && launcher_args+=(--storage-dir "$STORAGE_HOST_DIR")
     if [ -n "$STORAGE_HOST_DIR" ] && [ "$STORAGE_ACCESS" = ro ]; then
       launcher_args+=(--storage-read-only)
     fi
     [ -n "$APT_CACHE_HOST" ] && launcher_args+=(--apt-cache "$APT_CACHE_HOST")
     native32_pid_ns && launcher_args+=(--pid-ns)
-    launcher_args+=(--root-id --)
+    if [ "$ANDROID_FAST_ISOLATED" = 1 ]; then
+      # Fast Android profile runs as the Termux app uid (10001); the userns
+      # maps it to the host uid so rootfs files remain accessible.
+      launcher_args+=(--)
+    else
+      launcher_args+=(--root-id --)
+    fi
     local -a guest_env=("$TERMUX_PREFIX/bin/env" "PATH=$TERMUX_PREFIX/bin" "HOME=$TERMUX_HOME" "TMPDIR=$TERMUX_PREFIX/tmp" \
         "PREFIX=$TERMUX_PREFIX" "SHELL=$TERMUX_PREFIX/bin/bash" \
         "TERM=${TERM:-xterm-256color}" "LANG=${LANG:-C.UTF-8}")
+    if [ "$PROOT_ANDROID_PROFILE" = 1 ]; then
+      guest_env+=("TERMUX_RUNTIME_ANDROID_API_LEVEL=$PROOT_ANDROID_API_LEVEL"
+          "TERMUX_RUNTIME_ANDROID_CPU_ABI=$PROOT_ANDROID_CPU_ABI")
+    fi
     [ -f "$ROOTFS$TERMUX_PREFIX/lib/libbionic-compat.so" ] &&
       guest_env+=(LD_PRELOAD="$TERMUX_PREFIX/lib/libbionic-compat.so")
     PATH="$TERMUX_PREFIX/bin" "$ns_launcher" "${launcher_args[@]}" "${guest_env[@]}" "$@" || rc=$?
     # 125 means the launcher died before exec (e.g. uid_map blocked).
     [ "$rc" = 125 ] || return "$rc"
+    if [ "$ANDROID_FAST_ISOLATED" = 1 ]; then
+      bad "fast Android profile launcher was blocked; refusing to downgrade fidelity"
+      return 125
+    fi
     warn "the namespace launcher was blocked; falling back to unshare"
+  fi
+  if [ "$ANDROID_FAST_ISOLATED" = 1 ]; then
+    bad "fast Android profile requires the C namespace launcher (termux-exec-ns)"
+    return 126
   fi
   # shellcheck disable=SC2086
   TERMUX_NS_PREP="$(declare -f ns_env_prep)" \
@@ -1367,6 +1464,7 @@ cmd_run() {
   local android_profile_proc_partial=0
   local limit_cpu="" limit_mem="" limit_fd="" limit_proc="" android_profile=0
   local android_api_level=35 android_api_level_explicit=0
+  local android_fidelity="" android_fidelity_resolved="" android_selinux=""
   local -a resource_limits=()
   local args=()
   while [ $# -gt 0 ]; do
@@ -1382,6 +1480,10 @@ cmd_run() {
       --storage-access) [ $# -ge 2 ] || { bad "--storage-access needs read-only or read-write"; return 2; }; STORAGE_ACCESS="$2"; shift 2;;
       --storage-access=*) STORAGE_ACCESS="${1#--storage-access=}"; shift;;
       --profile) [ $# -ge 2 ] || { bad "--profile needs a value"; return 2; }; profile="$2"; shift 2;;
+      --fidelity) [ $# -ge 2 ] || { bad "--fidelity needs a value (fast|hybrid|kernel|microvm)"; return 2; }; android_fidelity="$2"; shift 2;;
+      --fidelity=*) android_fidelity="${1#--fidelity=}"; shift;;
+      --selinux) [ $# -ge 2 ] || { bad "--selinux needs a value (off|simulated|real)"; return 2; }; android_selinux="$2"; shift 2;;
+      --selinux=*) android_selinux="${1#--selinux=}"; shift;;
       --android-api-level) [ $# -ge 2 ] || { bad "--android-api-level needs a value"; return 2; }; android_api_level="$2"; android_api_level_explicit=1; shift 2;;
       --android-api-level=*) android_api_level="${1#--android-api-level=}"; android_api_level_explicit=1; shift;;
       --cpu-limit) [ $# -ge 2 ] || { bad "--cpu-limit needs a number"; return 2; }; limit_cpu="$2"; shift 2;;
@@ -1398,6 +1500,20 @@ cmd_run() {
     esac
   done
   [ ${#args[@]} -eq 0 ] && { bad "usage: termux run [opts] -- cmd [args...]"; return 2; }
+  case "${android_fidelity:-auto}" in
+    auto|fast|hybrid|kernel|microvm) ;;
+    *) bad "--fidelity must be auto, fast, hybrid, kernel, or microvm"; return 2;;
+  esac
+  android_fidelity="${android_fidelity:-auto}"
+  case "${android_selinux:-off}" in
+    off|simulated|real) ;;
+    *) bad "--selinux must be off, simulated, or real"; return 2;;
+  esac
+  android_selinux="${android_selinux:-off}"
+  if [ -z "$profile" ] && { [ "$android_fidelity" != auto ] || [ "$android_selinux" != off ]; }; then
+    bad "--fidelity and --selinux require --profile android"
+    return 2
+  fi
   configure_arch "$arch" || { bad "unsupported architecture: $arch"; return 2; }
   select_env_rootfs "$env_name" || return $?
   validate_storage_request || return $?
@@ -1427,10 +1543,56 @@ cmd_run() {
         return 2
       }
       isolate_fs=1
-      isolate_proc=1
-      isolate_devices=1
-      [ "$requested_backend" = auto ] && requested_backend=proot
-      [ "$requested_backend" = proot ] || { bad "the Android compatibility profile requires --backend proot"; return 2; }
+      case "$android_fidelity" in
+        auto|hybrid)
+          android_fidelity_resolved="hybrid"
+          isolate_proc=1
+          isolate_devices=1
+          [ "$requested_backend" = auto ] && requested_backend=proot
+          [ "$requested_backend" = proot ] || { bad "the Android compatibility profile (hybrid fidelity) requires --backend proot"; return 2; }
+          if [ "$android_selinux" != off ]; then
+            bad "--selinux $android_selinux requires --fidelity fast (or the microvm backend for real SELinux); hybrid does not enforce simulated SELinux constraints"
+            return 2
+          fi
+          ;;
+        fast)
+          android_fidelity_resolved="fast"
+          [ "$requested_backend" = auto ] && requested_backend=ns
+          [ "$requested_backend" = ns ] || { bad "Android profile with --fidelity fast requires the ns backend"; return 2; }
+          if [ "$android_selinux" = real ]; then
+            bad "--selinux real is not available with --fidelity fast; fast only applies seccomp/namespace constraints and never claims enforcing SELinux"
+            return 2
+          fi
+          case "$TARGET_ARCH" in
+            x86_64|aarch64) ;;
+            *) bad "no seccomp policy pack for $TARGET_ARCH; --fidelity fast supports x86_64 and aarch64 only"; return 2;;
+          esac
+          if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
+            bad "--fidelity fast requires a native target architecture (QEMU user-mode syscalls differ from guest syscalls)"
+            return 2
+          fi
+          local seccomp_profile_dir seccomp_profile_id
+          seccomp_profile_dir="$(find_seccomp_profile_dir)" || {
+            bad "no seccomp policy packs found (expected policies/seccomp/manifest.json)"
+            return 1
+          }
+          seccomp_profile_id="android13-app-target28-$TARGET_ARCH"
+          [ "$android_selinux" = simulated ] && seccomp_profile_id="$seccomp_profile_id-simulated-selinux"
+          [ -f "$seccomp_profile_dir/$seccomp_profile_id.bpf" ] || {
+            bad "missing seccomp policy pack: $seccomp_profile_id"
+            return 1
+          }
+          find_ns_launcher >/dev/null || { bad "fast Android profile requires termux-exec-ns (run termux-runtime/build.sh)"; return 126; }
+          probe x userns || { bad "--fidelity fast requires unprivileged user namespaces"; return 126; }
+          ANDROID_FAST_PROFILE_ID="$seccomp_profile_id"
+          ANDROID_FAST_PROFILE="$seccomp_profile_dir/$seccomp_profile_id.bpf"
+          ANDROID_FAST_ISOLATED=1
+          ;;
+        kernel|microvm)
+          bad "--fidelity $android_fidelity is not available in this build (no silent fallback to a lower-fidelity backend)"
+          return 2
+          ;;
+      esac
       ;;
     "") ;;
     *) bad "unknown profile: $profile"; return 2;;
@@ -1459,7 +1621,11 @@ cmd_run() {
     fi
   fi
   if [ "$android_profile" = 1 ]; then
-    if [ "$android_profile_proc_partial" = 1 ]; then
+    if [ "$android_fidelity_resolved" = fast ]; then
+      local selinux_state="disabled"
+      [ "$android_selinux" = simulated ] && selinux_state="simulated (seccomp hardlink EACCES approximation; not real SELinux)"
+      printf '%s\n' "android-compat: requested_backend=$requested_backend effective_backend=ns fidelity=fast seccomp_profile=$ANDROID_FAST_PROFILE_ID selinux=$selinux_state active=seccomp+app_uid_10001+minimal_devices+fs_isolation+read_only_getprop limits=no_real_selinux,no_binder,no_android_framework,host_proc_view" >&2
+    elif [ "$android_profile_proc_partial" = 1 ]; then
       if [ "$isolate_namespaces" = 1 ]; then
         warn "Android profile on 32-bit QEMU leaves PRoot's /proc filter off for QEMU maps compatibility; the requested Linux PID namespace isolates the process view."
       else
@@ -1534,6 +1700,7 @@ cmd_run() {
   PROOT_RESOURCE_ISOLATED=$isolate_resources
   PROOT_EXTRA_LIMITS=("${resource_limits[@]}")
   PROOT_ANDROID_PROFILE=$android_profile
+  ANDROID_SELINUX=$android_selinux
   PROOT_ANDROID_API_LEVEL=$android_api_level
   case "$TARGET_ARCH" in
     x86_64) PROOT_ANDROID_CPU_ABI=x86_64;;
