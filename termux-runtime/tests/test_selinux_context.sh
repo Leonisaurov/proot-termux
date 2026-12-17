@@ -69,7 +69,7 @@ if python3 - "$out" "$P13" <<'PY'
 import json, struct, sys
 d = json.loads(sys.argv[1])
 assert d["classification"] == "simulated" and d["format"] == "TRCX/1"
-assert d["file_contexts_entries"] == 775 and d["seapp_entries"] == 36
+assert d["file_contexts_entries"] == 978 and d["seapp_entries"] == 36
 h = open(sys.argv[2], "rb").read(96)
 assert h[:4] == b"TRCX"
 assert h[56:88].hex() == d["policy_sha256"]
@@ -187,6 +187,50 @@ d = json.loads(sys.argv[1])
 assert d["would_relabel"] == 0 and d["unchanged"] == d["scanned"], d
 PY
 then ok "second restorecon is idempotent (no relabels)"; else bad "restorecon idempotency: $out"; fi
+
+echo "== precomputed TRDC/1 decision table =="
+D13="$ROOT/policies/selinux/aosp-android13-plat-vendor-ts28/decisions.bin"
+D14="$ROOT/policies/selinux/aosp-android14-plat-vendor-ts28/decisions.bin"
+[ -f "$D13" ] || { bad "missing $D13"; D13=/dev/null; }
+[ -f "$D14" ] || { bad "missing $D14"; D14=/dev/null; }
+expect_decide() {
+  local desc="$1" want_rc="$2" want_json="$3"; shift 3
+  local out rc
+  out="$("$BIN" decide "$@" 2>"$TMP/derr")"
+  rc=$?
+  if [ "$rc" -eq "$want_rc" ] && python3 - "$out" "$want_json" <<'JSONCHECK'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d.get("classification") == "simulated" and d.get("engine") == "decision-table", d
+for item in sys.argv[2].split(","):
+    if not item: continue
+    k, v = item.split("=", 1)
+    if k.startswith("perm:"):
+        m = {p["name"]: p.get("allowed") for p in d["perms"]}
+        assert m.get(k[5:]) is (v == "1"), (k, m)
+    elif k in ("supported", "allowed"):
+        assert d.get(k) is (v == "1"), (k, d.get(k), v, d)
+    else:
+        assert str(d.get(k)) == v, (k, d.get(k), v)
+JSONCHECK
+  then ok "$desc"; else bad "$desc (rc=$rc out=$out)"; fi
+}
+S28="u:r:untrusted_app_27:s0:c1,c256,c512,c768"
+T28="u:object_r:app_data_file:s0:c1,c256,c512,c768"
+expect_decide "TRDC targetSdk28 app-data read+execute allowed" 0 "supported=1,perm:read=1,perm:execute_no_trans=1" \
+  --decisions "$D13" --source "$S28" --target "$T28" --class file --perm read --perm execute_no_trans
+expect_decide "TRDC targetSdk28 hardlink denied" 1 "supported=1,perm:link=0" \
+  --decisions "$D13" --source "$S28" --target "$T28" --class file --perm link
+expect_decide "TRDC targetSdk30 W^X execute_no_trans denied, read allowed" 1 "supported=1,perm:execute_no_trans=0,perm:read=1" \
+  --decisions "$D13" --source "u:r:untrusted_app_30:s0:c1,c256,c512,c768" --target "$T28" --class file --perm execute_no_trans --perm read
+expect_decide "TRDC system_file read allowed" 0 "supported=1,perm:read=1" \
+  --decisions "$D13" --source "$S28" --target "u:object_r:system_file:s0" --class file --perm read
+expect_decide "TRDC unlisted domain/type is unsupported (never allowed)" 2 "supported=0,allowed=false" \
+  --decisions "$D13" --source "$S28" --target "u:object_r:no_such_file_type:s0" --class file --perm read
+expect_decide "TRDC MLS category mismatch is unsupported" 2 "supported=0,allowed=false" \
+  --decisions "$D13" --source "$S28" --target "u:object_r:app_data_file:s0:c9,c9,c512,c768" --class file --perm read
+expect_decide "TRDC AOSP14 targetSdk32 domain untrusted_app_32 read allowed" 0 "supported=1,perm:read=1" \
+  --decisions "$D14" --source "u:r:untrusted_app_32:s0:c1,c256,c512,c768" --target "$T28" --class file --perm read
 
 echo
 echo "SELinux context tests: $pass passed, $fail failed"

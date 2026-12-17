@@ -890,6 +890,133 @@ out:
     return rc;
 }
 
+
+static int cmd_class_perms(const opts_t *o)
+{
+    policy_t pol;
+    char err[512];
+    sepol_security_class_t tclass;
+    struct perm_list pl;
+    class_datum_t *cladatum;
+    size_t i;
+    int rc = 2;
+
+    if (!o->policy || !o->klass) {
+        fprintf(stderr, "class-perms requires --policy FILE --class CLASS\n");
+        return 2;
+    }
+    if (load_policy(o->policy, &pol, err, sizeof(err)) < 0) {
+        error_json(err);
+        fprintf(stderr, "termux-selinux: %s\n", err);
+        return 2;
+    }
+    if (sepol_string_to_security_class(o->klass, &tclass) < 0) {
+        snprintf(err, sizeof(err), "unknown class '%s'", o->klass);
+        goto fail;
+    }
+    memset(&pl, 0, sizeof(pl));
+    pl.allowed_mask = ~(sepol_access_vector_t)0;
+    cladatum = pol.db.class_val_to_struct[tclass - 1];
+    if (cladatum) {
+        hashtab_map(cladatum->permissions.table, perm_collect_cb, &pl);
+        if (cladatum->comdatum)
+            hashtab_map(cladatum->comdatum->permissions.table,
+                        perm_collect_cb, &pl);
+    }
+    if (pl.oom) {
+        snprintf(err, sizeof(err), "out of memory");
+        for (i = 0; i < pl.count; i++)
+            free(pl.items[i].name);
+        free(pl.items);
+        goto fail;
+    }
+    qsort(pl.items, pl.count, sizeof(*pl.items), perm_entry_cmp);
+    printf("{\"classification\":\"" CLASSIFICATION "\",\"engine\":\"" ENGINE
+           "\",\"policy_sha256\":");
+    json_string(stdout, pol.sha256);
+    printf(",\"class\":");
+    json_string(stdout, o->klass);
+    printf(",\"perms\":[");
+    for (i = 0; i < pl.count; i++) {
+        if (i)
+            fputc(',', stdout);
+        printf("{\"name\":");
+        json_string(stdout, pl.items[i].name);
+        printf(",\"bit\":%u}",
+               pl.items[i].bit ? (unsigned)(31 - __builtin_clz(pl.items[i].bit)) : 0);
+    }
+    printf("]}\n");
+    for (i = 0; i < pl.count; i++)
+        free(pl.items[i].name);
+    free(pl.items);
+    rc = 0;
+    goto out;
+fail:
+    error_json(err);
+    fprintf(stderr, "termux-selinux: %s\n", err);
+    rc = 2;
+out:
+    policy_free(&pol);
+    return rc;
+}
+
+static int cmd_batch(const opts_t *o)
+{
+    policy_t pol;
+    char err[512];
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n;
+    char *tab1, *tab2;
+
+    if (!o->policy) {
+        fprintf(stderr, "batch requires --policy FILE\n");
+        return 2;
+    }
+    if (load_policy(o->policy, &pol, err, sizeof(err)) < 0) {
+        error_json(err);
+        fprintf(stderr, "termux-selinux: %s\n", err);
+        return 2;
+    }
+    while ((n = getline(&line, &cap, stdin)) > 0) {
+        sepol_security_id_t ssid, tsid;
+        sepol_security_class_t tclass;
+        struct sepol_av_decision avd;
+        unsigned int reason = 0;
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+            line[--n] = '\0';
+        if (n == 0)
+            continue;
+        tab1 = strchr(line, '\t');
+        if (!tab1) { printf("ERR missing fields\n"); continue; }
+        *tab1++ = '\0';
+        tab2 = strchr(tab1, '\t');
+        if (!tab2) { printf("ERR missing class\n"); continue; }
+        *tab2++ = '\0';
+        if (context_to_sid(&pol, line, &ssid) < 0) {
+            printf("ERR invalid source context\n");
+            continue;
+        }
+        if (context_to_sid(&pol, tab1, &tsid) < 0) {
+            printf("ERR invalid target context\n");
+            continue;
+        }
+        if (sepol_string_to_security_class(tab2, &tclass) < 0) {
+            printf("ERR unknown class\n");
+            continue;
+        }
+        memset(&avd, 0, sizeof(avd));
+        if (sepol_compute_av_reason(ssid, tsid, tclass, 0, &avd, &reason) < 0) {
+            printf("ERR compute failed\n");
+            continue;
+        }
+        printf("OK %" PRIx32 "\n", (uint32_t)avd.allowed);
+    }
+    free(line);
+    policy_free(&pol);
+    return 0;
+}
+
 static void usage(FILE *out, const char *prog)
 {
     fprintf(out,
@@ -902,12 +1029,14 @@ static void usage(FILE *out, const char *prog)
             "--class CLASS\n"
             "  %s transition --policy FILE --source CONTEXT --target CONTEXT "
             "--class CLASS\n"
+            "  %s class-perms --policy FILE --class CLASS\n"
+            "  %s batch --policy FILE  (stdin: source<TAB>target<TAB>class -> OK <mask>)\n"
             "\n"
             "Simulation only: evaluates a compiled SELinux binary policy in\n"
             "userspace with libsepol. It never loads/enforces policy in the\n"
             "kernel. JSON goes to stdout; exit codes: 0 allowed/valid,\n"
             "1 denied/invalid, 2 error.\n",
-            prog, prog, prog, prog, prog);
+            prog, prog, prog, prog, prog, prog, prog);
 }
 
 int main(int argc, char **argv)
@@ -942,6 +1071,10 @@ int main(int argc, char **argv)
         rc = cmd_allowed(&opts);
     } else if (strcmp(cmd, "transition") == 0) {
         rc = cmd_transition(&opts);
+    } else if (strcmp(cmd, "class-perms") == 0) {
+        rc = cmd_class_perms(&opts);
+    } else if (strcmp(cmd, "batch") == 0) {
+        rc = cmd_batch(&opts);
     } else {
         fprintf(stderr, "unknown command: %s\n", cmd);
         usage(stderr, argv[0]);

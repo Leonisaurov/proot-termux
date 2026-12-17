@@ -9,6 +9,7 @@ on:
       - 'termux-runtime/scripts/**'
       - 'termux-runtime/policies/**'
       - 'termux-runtime/tests/android_compat/**'
+      - 'termux-runtime/tests/android_compat/corpus.py'
       - 'termux-runtime/tests/selinux/**'
       - 'termux-runtime/tests/test_android_compat.sh'
       - 'termux-runtime/tests/test_selinux_evaluator.sh'
@@ -26,6 +27,7 @@ on:
       - 'termux-runtime/scripts/**'
       - 'termux-runtime/policies/**'
       - 'termux-runtime/tests/android_compat/**'
+      - 'termux-runtime/tests/android_compat/corpus.py'
       - 'termux-runtime/tests/selinux/**'
       - 'termux-runtime/tests/test_android_compat.sh'
       - 'termux-runtime/tests/test_selinux_evaluator.sh'
@@ -156,12 +158,14 @@ jobs:
             termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/backend-plan.env
             termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/backend-plan.json
             termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/contexts.bin
+            termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/decisions.bin
             termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/manifest.json
             termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/plat_sepolicy.policy
             termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/plat_vendor_sepolicy.policy
             termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/backend-plan.env
             termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/backend-plan.json
             termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/contexts.bin
+            termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/decisions.bin
           retention-days: 30
 
   selinux-evaluator:
@@ -220,6 +224,12 @@ jobs:
           fi
       - name: Run compatibility regression suite
         run: bash ./termux-runtime/tests/test_android_compat.sh
+      - name: Run Termux/Nix consumer corpus across backends
+        if: success()
+        run: |
+          set -euo pipefail
+          python3 ./termux-runtime/tests/android_compat/corpus.py \
+            --out "$RUNNER_TEMP/corpus-compat.json"
       - name: Run lightweight paired benchmark
         if: success()
         run: |
@@ -228,11 +238,13 @@ jobs:
           else
             echo "HOST_LIMITATION: benchmark skipped (namespaces unavailable)"
           fi
-      - name: Upload benchmark results
+      - name: Upload benchmark and corpus results
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: bench-compat-x86_64
-          path: ${{ runner.temp }}/bench-compat.csv
+          path: |
+            ${{ runner.temp }}/bench-compat.csv
+            ${{ runner.temp }}/corpus-compat.json
           if-no-files-found: ignore
           retention-days: 14

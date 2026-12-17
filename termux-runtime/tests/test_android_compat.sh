@@ -19,6 +19,9 @@ cleanup() {
   if [ -n "${guest_probe:-}" ] && [ -e "${rootfs:-}/$guest_probe" ]; then
     rm -f -- "${rootfs:-}/$guest_probe"
   fi
+  if [ -n "${guest_shim_probe:-}" ] && [ -e "${rootfs:-}/$guest_shim_probe" ]; then
+    rm -f -- "${rootfs:-}/$guest_shim_probe"
+  fi
 }
 trap cleanup EXIT
 
@@ -295,6 +298,47 @@ if [ -x "$STORE/runtime/bin/termux-exec-ns" ] && [ -x "$rootfs$PREFIX/bin/bash" 
     ok "fast profile runs as app uid 10001 and exposes read-only getprop"
   else
     bad "fast profile identity/getprop unexpected: $out"
+  fi
+  ndk_dir=""
+  for candidate in "${ANDROID_NDK_HOME:-}" "$HOME"/opt/android-sdk/ndk/* "$HOME"/Android/Sdk/ndk/*; do
+    [ -n "$candidate" ] && [ -d "$candidate" ] && ndk_dir="$candidate" && break
+  done
+  if [ -n "$ndk_dir" ] && [ -f "$ROOT/src/libtermux-selinux-sim-x86_64.so" ] &&
+      [ -f "$ROOT/tests/probes/selinux_sim_probe.c" ]; then
+    clang_ndk="$(find "$ndk_dir/toolchains/llvm/prebuilt" -path '*/bin/clang' | head -n 1)"
+    sysroot_ndk="$ndk_dir/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+    [ -d "$sysroot_ndk" ] || sysroot_ndk="$(find "$ndk_dir/toolchains/llvm/prebuilt" -maxdepth 2 -name sysroot -type d | head -n 1)"
+    if [ -x "$clang_ndk" ] && [ -d "$sysroot_ndk" ] &&
+        "$clang_ndk" --target=x86_64-linux-android24 --sysroot="$sysroot_ndk" -O2 -Wall \
+          -Wl,-z,now -L"$rootfs$PREFIX/lib" -Wl,-rpath-link,"$rootfs$PREFIX/lib" \
+          -Wl,-rpath,"$PREFIX/lib" -o "$TMP/selinux-sim-probe" \
+          "$ROOT/tests/probes/selinux_sim_probe.c" -landroid-selinux -lc 2>"$TMP/shim-build.err"; then
+      guest_shim_probe="$PREFIX/tmp/tr-selinux-sim-probe-$$"
+      cp "$TMP/selinux-sim-probe" "$rootfs$guest_shim_probe" && chmod 755 "$rootfs$guest_shim_probe"
+      out="$("$CLI" run --profile android --fidelity fast --selinux simulated -- "$guest_shim_probe" 2>/dev/null)"
+      if printf '%s' "$out" | grep -qx 'enabled=1' &&
+         printf '%s' "$out" | grep -qx 'enforce=1' &&
+         printf '%s' "$out" | grep -qx "context=u:r:untrusted_app_27:s0:c1,c256,c512,c768" &&
+         printf '%s' "$out" | grep -qx 'linker=u:object_r:system_linker_exec:s0' &&
+         printf '%s' "$out" | grep -qx "bash=u:object_r:app_data_file:s0:c1,c256,c512,c768" &&
+         printf '%s' "$out" | grep -qx 'missing=ERR:2' &&
+         printf '%s' "$out" | grep -qx 'access_read_data=0' &&
+         printf '%s' "$out" | grep -qx 'access_link_data=-1 errno=13' &&
+         printf '%s' "$out" | grep -qx 'access_read_system=0' &&
+         printf '%s' "$out" | grep -qx 'access_unknown_type=-1 errno=95' &&
+         printf '%s' "$out" | grep -qx 'check_valid=0' &&
+         printf '%s' "$out" | grep -qx 'check_invalid=-1 errno=22' &&
+         printf '%s' "$out" | grep -qx 'tmp_after_set=u:object_r:shell_data_file:s0'; then
+        ok "simulated libselinux shim: labels, check_context, TRDC access decisions and restore state overlay"
+      else
+        bad "simulated libselinux shim probe unexpected: $out"
+      fi
+      rm -f "$rootfs$guest_shim_probe"; guest_shim_probe=""
+    else
+      skp "simulated libselinux shim probe build skipped (NDK invocation failed: $(head -1 "$TMP/shim-build.err" 2>/dev/null))"
+    fi
+  else
+    skp "simulated libselinux shim probe skipped (NDK or shim binary unavailable)"
   fi
   # hybrid PRoot: kernel-interface emulation must still work with fast path
   for check in 'bpf:errno=38' 'perf_event_open:errno=2' 'open_by_handle_at:errno=95' 'swapon:errno=38'; do

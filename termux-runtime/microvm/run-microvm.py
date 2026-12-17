@@ -182,6 +182,17 @@ def run_exec(args):
     if "," in rootfs:
         print("microVM rootfs path must not contain commas (QEMU 9p option syntax)", file=sys.stderr)
         return 2
+    # The rootfs share is mounted read-only; ensure the empty mountpoints the
+    # init uses already exist in the provisioned rootfs (idempotent; no user
+    # files are modified).
+    for rel in ("tmp", "home", "proc", "dev", "sys",
+                "data/data/com.termux/files/home",
+                "data/data/com.termux/files/usr/tmp"):
+        try:
+            os.makedirs(os.path.join(rootfs, rel), exist_ok=True)
+        except OSError as exc:
+            print(f"microVM rootfs mountpoint {rel}: {exc}", file=sys.stderr)
+            return 2
     cmd, accel, error = qemu_base(args.image, args.mode)
     if error:
         print(json.dumps({"ok": False, "error": error}), file=sys.stderr)

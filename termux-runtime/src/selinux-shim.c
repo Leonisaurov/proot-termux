@@ -38,6 +38,7 @@ struct selabel_handle {
 };
 
 static struct trcx_table *g_table;
+static struct trdc_table *g_decisions;
 static int g_init_done;
 static int g_enabled;
 static char g_current_ctx[512];
@@ -163,6 +164,11 @@ static void init_once(void) {
     if (v && *v) g_enforce = (atoi(v) != 0);
     v = getenv("TERMUX_SELINUX_STATE");
     if (v && *v) snprintf(g_state_path, sizeof(g_state_path), "%s", v);
+    v = getenv("TERMUX_SELINUX_DECISIONS");
+    if (v && *v) {
+        char derr[256];
+        g_decisions = trdc_open(v, derr, sizeof(derr));
+    }
     v = getenv("TERMUX_SELINUX_CONTEXT");
     if (v && *v) {
         snprintf(g_current_ctx, sizeof(g_current_ctx), "%s", v);
@@ -656,11 +662,23 @@ int selinux_android_restorecon_pkgdir(const char *pkgdir, const char *seinfo,
 
 int selinux_check_access(const char *scon, const char *tcon, const char *tclass,
                          const char *perm, void *auditdata) {
-    /* Without the precomputed decision table every query is reported as
-     * unsupported rather than silently allowed. Common label/context calls
-     * work; full policy decisions use `termux policy eval` / libsepol or the
-     * microVM. (The decision table will be added in a later pack version.) */
-    (void)scon; (void)tcon; (void)tclass; (void)perm; (void)auditdata;
-    errno = ENOSYS;
+    int r;
+    (void)auditdata;
+    init_once();
+    if (!g_enabled || !g_decisions) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    r = trdc_decide(g_decisions, scon, tcon, tclass, perm);
+    if (r == 1)
+        return 0;
+    if (r == 0) {
+        errno = EACCES;
+        return -1;
+    }
+    /* Unlisted domain/type/class/perm or MLS level mismatch: never report a
+     * false allow; the caller can fall back to `termux policy eval` (libsepol)
+     * or the microVM. */
+    errno = EOPNOTSUPP;
     return -1;
 }

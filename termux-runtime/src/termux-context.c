@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define CLASSIFICATION "simulated"
@@ -230,7 +231,8 @@ static void usage(void) {
         "             [--package PKG] [--seinfo STR]\n"
         "       termux-context restorecon --contexts FILE --root DIR --state FILE\n"
         "             [--dry-run] [--verbose] [--uid UID] [--package PKG] [--seinfo STR]\n"
-        "       termux-context selabel --file FILE --path PATH [--mode file|dir|...]\n");
+        "       termux-context selabel --file FILE --path PATH [--mode file|dir|...]\n"
+        "       termux-context decide --decisions FILE --source C --target C --class C --perm P ...\n");
 }
 
 int main(int argc, char **argv) {
@@ -239,6 +241,10 @@ int main(int argc, char **argv) {
     const char *kind_s = NULL, *seinfo = "default:targetSdkVersion=28";
     const char *pkg = "com.termux", *root = NULL, *state_path = NULL;
     const char *fc_file = NULL;
+    const char *decisions_file = NULL, *d_source = NULL, *d_target = NULL, *d_class = NULL;
+    const char *d_perms[32];
+    int d_nperms = 0;
+    long bench_iters = 10000;
     const char *uid_s = "10001";
     int dry_run = 0, verbose = 0;
     int i;
@@ -260,9 +266,95 @@ int main(int argc, char **argv) {
         else if (strcmp(a, "--root") == 0 && v) { root = v; i++; }
         else if (strcmp(a, "--state") == 0 && v) { state_path = v; i++; }
         else if (strcmp(a, "--file") == 0 && v) { fc_file = v; i++; }
+        else if (strcmp(a, "--decisions") == 0 && v) { decisions_file = v; i++; }
+        else if (strcmp(a, "--source") == 0 && v) { d_source = v; i++; }
+        else if (strcmp(a, "--target") == 0 && v) { d_target = v; i++; }
+        else if (strcmp(a, "--class") == 0 && v) { d_class = v; i++; }
+        else if (strcmp(a, "--perm") == 0 && v && d_nperms < 32) { d_perms[d_nperms++] = v; i++; }
+        else if (strcmp(a, "--iterations") == 0 && v) { bench_iters = strtol(v, NULL, 10); i++; }
         else if (strcmp(a, "--dry-run") == 0) dry_run = 1;
         else if (strcmp(a, "--verbose") == 0) verbose = 1;
         else { usage(); return 2; }
+    }
+    if (strcmp(cmd, "bench") == 0) {
+        struct trcx_table *bt;
+        struct trdc_table *dt = NULL;
+        struct timespec t0, t1;
+        long k;
+        double file_ns, seapp_ns, decide_ns = 0;
+        if (!contexts || bench_iters <= 0) { error_json("bench requires --contexts FILE [--iterations N]"); return 2; }
+        bt = trcx_open(contexts, err, sizeof(err));
+        if (!bt) { error_json(err); return 2; }
+        if (decisions_file) {
+            dt = trdc_open(decisions_file, err, sizeof(err));
+            if (!dt) { error_json(err); trcx_close(bt); return 2; }
+        }
+        /* warm caches (lazy regex compilation) */
+        for (k = 0; k < 16; k++) {
+            char *cx = NULL;
+            if (trcx_context_file(bt, "/data/data/com.termux/files/usr/bin/bash", 0100000,
+                                  10001, "default:targetSdkVersion=28", "com.termux", &cx) == 0) free(cx);
+            if (trcx_resolve_seapp(bt, TRCX_SEAPP_KIND_DOMAIN, 10001,
+                                   "default:targetSdkVersion=28", "com.termux", &cx) == 0) free(cx);
+        }
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        for (k = 0; k < bench_iters; k++) {
+            char *cx = NULL;
+            if (trcx_context_file(bt, "/data/data/com.termux/files/usr/bin/bash", 0100000,
+                                  10001, "default:targetSdkVersion=28", "com.termux", &cx) == 0) free(cx);
+        }
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        file_ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / bench_iters;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        for (k = 0; k < bench_iters; k++) {
+            char *cx = NULL;
+            if (trcx_resolve_seapp(bt, TRCX_SEAPP_KIND_DOMAIN, 10001,
+                                   "default:targetSdkVersion=28", "com.termux", &cx) == 0) free(cx);
+        }
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        seapp_ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / bench_iters;
+        if (dt) {
+            const char *src = "u:r:untrusted_app_27:s0:c1,c256,c512,c768";
+            const char *tgt = "u:object_r:app_data_file:s0:c1,c256,c512,c768";
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            for (k = 0; k < bench_iters; k++)
+                (void)trdc_decide(dt, src, tgt, "file", "read");
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            decide_ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / bench_iters;
+        }
+        printf("{\"classification\":\"" CLASSIFICATION "\",\"engine\":\"context-table\","
+               "\"iterations\":%ld,\"ns_per_file_lookup\":%.1f,"
+               "\"ns_per_seapp_resolve\":%.1f,\"ns_per_decision\":%.1f}\n",
+               bench_iters, file_ns, seapp_ns, decide_ns);
+        if (dt) trdc_close(dt);
+        trcx_close(bt);
+        return 0;
+    }
+    if (strcmp(cmd, "decide") == 0) {
+        struct trdc_table *dt;
+        int k, all_allowed = 1, unsupported = 0;
+        if (!decisions_file || !d_source || !d_target || !d_class || d_nperms == 0) {
+            error_json("decide requires --decisions FILE --source C --target C --class C --perm P ...");
+            return 2;
+        }
+        dt = trdc_open(decisions_file, err, sizeof(err));
+        if (!dt) { error_json(err); return 2; }
+        printf("{\"classification\":\"" CLASSIFICATION "\",\"engine\":\"decision-table\","
+               "\"source\":"); json_str(d_source);
+        printf(",\"target\":"); json_str(d_target);
+        printf(",\"class\":"); json_str(d_class);
+        printf(",\"perms\":[");
+        for (k = 0; k < d_nperms; k++) {
+            int r = trdc_decide(dt, d_source, d_target, d_class, d_perms[k]);
+            if (k) putchar(',');
+            printf("{\"name\":"); json_str(d_perms[k]);
+            if (r < 0) { printf(",\"allowed\":false,\"supported\":false}"); unsupported = 1; all_allowed = 0; }
+            else { printf(",\"allowed\":%s}", r ? "true" : "false"); if (!r) all_allowed = 0; }
+        }
+        printf("],\"allowed\":%s,\"supported\":%s}\n",
+               all_allowed ? "true" : "false", unsupported ? "false" : "true");
+        trdc_close(dt);
+        return unsupported ? 2 : (all_allowed ? 0 : 1);
     }
     if (strcmp(cmd, "selabel") == 0) {
         struct trcx_textset *ts;

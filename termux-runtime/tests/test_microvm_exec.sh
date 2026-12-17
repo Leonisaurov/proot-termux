@@ -120,6 +120,7 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 assert d.get("timed_out") is True and d.get("done") is False, d
 assert d.get("ok") is False, d
+assert d.get("error_line") is None, d
 PY
 then
   ok "command timeout returns 124 and kills QEMU cleanly"

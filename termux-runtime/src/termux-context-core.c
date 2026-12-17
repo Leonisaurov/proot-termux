@@ -21,8 +21,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define TRCX_KIND_MASK 3u
-#define TRCX_FLAG_MODE 4u
+#define TRCX_KIND_MASK 7u
+#define TRCX_FLAG_MODE 8u
 
 struct trcx_table {
     unsigned char *base;
@@ -34,6 +34,17 @@ struct trcx_table {
     /* Lazy regex cache, one slot per file_contexts entry. */
     struct trcx_re *rex;
     unsigned char *rex_state; /* 0=uncompiled 1=ok 2=failed */
+    /* Eager stem index (indices in table order, lookup merges descending). */
+    struct trcx_group *groups;
+    uint32_t group_count;
+    uint32_t *nostem;
+    uint32_t nostem_count, nostem_cap;
+};
+
+struct trcx_group {
+    const char *stem;
+    uint32_t *indices;
+    uint32_t count, cap;
 };
 
 struct trcx_re {
@@ -55,8 +66,62 @@ static void hex_digest(const unsigned char *d, size_t n, char out[65]) {
     out[n * 2] = '\0';
 }
 
+static int range_ok_raw(const unsigned char *base, size_t len, uint32_t off, uint32_t sz) {
+    (void)base;
+    return (size_t)off <= len && (size_t)sz <= len - (size_t)off;
+}
+
 static int range_ok(const struct trcx_table *t, uint32_t off, uint32_t sz) {
-    return (size_t)off <= t->len && (size_t)sz <= t->len - (size_t)off;
+    return range_ok_raw(t->base, t->len, off, sz);
+}
+
+static int group_append(struct trcx_group *g, uint32_t idx) {
+    if (g->count == g->cap) {
+        uint32_t nc = g->cap ? g->cap * 2 : 16;
+        uint32_t *ni = (uint32_t *)realloc(g->indices, (size_t)nc * sizeof(uint32_t));
+        if (!ni) return -1;
+        g->indices = ni;
+        g->cap = nc;
+    }
+    g->indices[g->count++] = idx;
+    return 0;
+}
+
+static int build_stem_index(struct trcx_table *t) {
+    uint32_t i;
+    for (i = 0; i < t->fc_count; i++) {
+        const unsigned char *e = t->base + t->fc_off + (size_t)i * TRCX_FC_ENTRY_SIZE;
+        const char *stem = (const char *)(t->base + rd32(e + 20));
+        if (!stem[0]) {
+            if (t->nostem_count == t->nostem_cap) {
+                uint32_t nc = t->nostem_cap ? t->nostem_cap * 2 : 8;
+                uint32_t *ni = (uint32_t *)realloc(t->nostem, (size_t)nc * sizeof(uint32_t));
+                if (!ni) return -1;
+                t->nostem = ni;
+                t->nostem_cap = nc;
+            }
+            t->nostem[t->nostem_count++] = i;
+            continue;
+        }
+        {
+            uint32_t g;
+            struct trcx_group *grp = NULL;
+            for (g = 0; g < t->group_count; g++) {
+                if (strcmp(t->groups[g].stem, stem) == 0) { grp = &t->groups[g]; break; }
+            }
+            if (!grp) {
+                struct trcx_group *ng = (struct trcx_group *)realloc(
+                    t->groups, (size_t)(t->group_count + 1) * sizeof(*ng));
+                if (!ng) return -1;
+                t->groups = ng;
+                grp = &t->groups[t->group_count++];
+                memset(grp, 0, sizeof(*grp));
+                grp->stem = stem;
+            }
+            if (group_append(grp, i) != 0) return -1;
+        }
+    }
+    return 0;
 }
 
 struct trcx_table *trcx_open(const char *path, char *err, size_t errlen) {
@@ -120,6 +185,10 @@ struct trcx_table *trcx_open(const char *path, char *err, size_t errlen) {
         goto bad;
     }
     hex_digest(t->base + 56, 32, t->sha);
+    if (build_stem_index(t) != 0) {
+        if (err) snprintf(err, errlen, "context table %s: out of memory building index", path);
+        goto bad;
+    }
     return t;
 
 bad:
@@ -139,6 +208,12 @@ void trcx_close(struct trcx_table *t) {
     }
     free(t->rex);
     free(t->rex_state);
+    if (t->groups) {
+        uint32_t g;
+        for (g = 0; g < t->group_count; g++) free(t->groups[g].indices);
+        free(t->groups);
+    }
+    free(t->nostem);
     if (t->mapped && t->base)
         munmap(t->base, t->len);
     free(t);
@@ -202,6 +277,25 @@ static int spec_mode_matches(uint32_t spec_mode, unsigned int mode) {
     return spec_mode == want;
 }
 
+
+static int regex_literal_prefix_ok(const char *pattern, uint32_t plen,
+                                   const char *path) {
+    size_t pi = 0, si = 0;
+    while (pi < plen) {
+        char ch;
+        if (pattern[pi] == '\\' && pi + 1 < plen) {
+            ch = pattern[pi + 1];
+            pi += 2;
+        } else {
+            ch = pattern[pi++];
+        }
+        if (path[si] != ch)
+            return 0;
+        si++;
+    }
+    return 1;
+}
+
 static int compile_regex_at(struct trcx_table *t, uint32_t i, const char *pattern,
                             regex_t **out_re) {
     size_t n = strlen(pattern);
@@ -254,6 +348,10 @@ static int match_spec(uint32_t kind, const char *pattern, uint32_t spec_mode,
         if (strncmp(path, pattern, blen) != 0) return 0;
         return path[blen] == '\0' || path[blen] == '/';
     }
+    case TRCX_KIND_PREFIX_ANY: {
+        size_t blen = strlen(pattern);
+        return strncmp(path, pattern, blen) == 0;
+    }
     case TRCX_KIND_REGEX:
         if (!compiled) {
             *regex_error = 1;
@@ -296,12 +394,30 @@ int trcx_lookup_file(struct trcx_table *t, const char *path, unsigned int mode,
         }
     }
     p = cleaned;
-    for (i = t->fc_count; i > 0; i--) {
-        const unsigned char *e = fc_entry(t, i - 1);
+    {
+        const struct trcx_group *grp = NULL;
+        uint32_t gi = 0, ni = t->nostem_count;
+        if (file_stem) {
+            for (i = 0; i < t->group_count; i++) {
+                if (strcmp(t->groups[i].stem, file_stem) == 0) {
+                    grp = &t->groups[i];
+                    gi = grp->count;
+                    break;
+                }
+            }
+        }
+        while (gi > 0 || ni > 0) {
+            uint32_t idx;
+            if (gi > 0 && (ni == 0 || grp->indices[gi - 1] > t->nostem[ni - 1]))
+                idx = grp->indices[--gi];
+            else
+                idx = t->nostem[--ni];
+            const unsigned char *e = fc_entry(t, idx);
         uint32_t poff = rd32(e + 0);
         uint32_t coff = rd32(e + 4);
         uint32_t spec_mode = rd32(e + 8);
         uint32_t flags = rd32(e + 12);
+        uint32_t prefix_len = rd32(e + 16);
         uint32_t stemoff = rd32(e + 20);
         uint32_t kind = flags & TRCX_KIND_MASK;
         const char *pattern = str_at(t, poff);
@@ -312,10 +428,11 @@ int trcx_lookup_file(struct trcx_table *t, const char *path, unsigned int mode,
         int m;
 
         if (kind == TRCX_KIND_REGEX) {
-            /* Cheap prefilter before lazy regex compilation. */
+            /* Cheap prefilters before lazy regex compilation. */
             if (!spec_mode_matches(spec_mode, mode)) continue;
             if (spec_stem[0] && (!file_stem || strcmp(spec_stem, file_stem) != 0)) continue;
-            if (compile_regex_at(t, i - 1, pattern, &re) != 0)
+            if (prefix_len && !regex_literal_prefix_ok(pattern, prefix_len, p)) continue;
+            if (compile_regex_at(t, idx, pattern, &re) != 0)
                 return -1;
         }
         m = match_spec(kind, pattern, spec_mode, spec_stem, mode, p,
@@ -326,6 +443,7 @@ int trcx_lookup_file(struct trcx_table *t, const char *path, unsigned int mode,
             *out = strdup(ctx);
             if (!*out) { errno = ENOMEM; return -1; }
             return 0;
+        }
         }
     }
     errno = ENOENT;
@@ -809,6 +927,18 @@ struct trcx_textset *trcx_textset_open(const char *path, char *err, size_t errle
                 }
                 free(base);
             }
+            if (!is_prefix && n > 5 && strcmp(tok1 + n - 5, "(.*)?") == 0) {
+                char *base = (char *)malloc(n - 4);
+                if (!base) goto bad;
+                memcpy(base, tok1, n - 5);
+                base[n - 5] = '\0';
+                if (!spec_has_meta_text(base)) {
+                    is_prefix = 1;
+                    sp.kind = TRCX_KIND_PREFIX_ANY;
+                    sp.pattern = unescape_text(base);
+                }
+                free(base);
+            }
             if (!is_prefix) {
                 sp.kind = TRCX_KIND_REGEX;
                 sp.pattern = translate_ere_text(tok1);
@@ -921,7 +1051,7 @@ int trcx_textset_partial_match(struct trcx_textset *ts, const char *key) {
         struct tspec *sp = &ts->specs[i];
         if (sp->kind == TRCX_KIND_EXACT) {
             if (strncmp(sp->pattern, key, strlen(key)) == 0) return 1;
-        } else if (sp->kind == TRCX_KIND_PREFIX) {
+        } else if (sp->kind == TRCX_KIND_PREFIX || sp->kind == TRCX_KIND_PREFIX_ANY) {
             size_t n = strlen(key);
             if (strncmp(sp->pattern, key, n) == 0 ||
                 (strlen(sp->pattern) < n && strncmp(key, sp->pattern, strlen(sp->pattern)) == 0))
@@ -938,4 +1068,219 @@ int trcx_textset_partial_match(struct trcx_textset *ts, const char *key) {
         }
     }
     return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* TRDC/1 precomputed decision table                                   */
+/* ------------------------------------------------------------------ */
+
+struct trdc_table {
+    unsigned char *base;
+    size_t len;
+    int mapped;
+    uint32_t domain_count, type_count, class_count, entry_count, perm_count;
+    uint32_t domains_off, types_off, classes_off, perms_off, entries_off;
+    uint32_t strings_off, strings_size;
+    char sha[65];
+};
+
+struct trdc_table *trdc_open(const char *path, char *err, size_t errlen) {
+    int fd;
+    struct stat st;
+    void *map;
+    struct trdc_table *t;
+    uint32_t version, hsize;
+
+    if (err && errlen) err[0] = '\0';
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (err) snprintf(err, errlen, "cannot open %s: %s", path, strerror(errno));
+        return NULL;
+    }
+    if (fstat(fd, &st) < 0 || st.st_size < 104) {
+        if (err) snprintf(err, errlen, "decision table %s: invalid size", path);
+        close(fd);
+        errno = EINVAL;
+        return NULL;
+    }
+    map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (map == MAP_FAILED) {
+        if (err) snprintf(err, errlen, "cannot mmap %s: %s", path, strerror(errno));
+        return NULL;
+    }
+    t = (struct trdc_table *)calloc(1, sizeof(*t));
+    if (!t) { munmap(map, (size_t)st.st_size); return NULL; }
+    t->base = (unsigned char *)map;
+    t->len = (size_t)st.st_size;
+    t->mapped = 1;
+    if (memcmp(t->base, "TRDC", 4) != 0) {
+        if (err) snprintf(err, errlen, "decision table %s: bad magic", path);
+        goto bad;
+    }
+    version = rd32(t->base + 4);
+    hsize = rd32(t->base + 8);
+    if (version != 1 || hsize != 104) {
+        if (err) snprintf(err, errlen, "decision table %s: unsupported version %u", path, version);
+        goto bad;
+    }
+    t->domain_count = rd32(t->base + 12);
+    t->type_count = rd32(t->base + 16);
+    t->class_count = rd32(t->base + 20);
+    t->entry_count = rd32(t->base + 24);
+    t->perm_count = rd32(t->base + 28);
+    t->domains_off = rd32(t->base + 32);
+    t->types_off = rd32(t->base + 36);
+    t->classes_off = rd32(t->base + 40);
+    t->perms_off = rd32(t->base + 44);
+    t->entries_off = rd32(t->base + 48);
+    t->strings_off = rd32(t->base + 52);
+    t->strings_size = rd32(t->base + 56);
+    if (t->entry_count != t->domain_count * t->type_count * t->class_count ||
+        !range_ok_raw(t->base, t->len, t->domains_off, t->domain_count * 4) ||
+        !range_ok_raw(t->base, t->len, t->types_off, t->type_count * 8) ||
+        !range_ok_raw(t->base, t->len, t->classes_off, t->class_count * 12) ||
+        !range_ok_raw(t->base, t->len, t->perms_off, t->perm_count * 8) ||
+        !range_ok_raw(t->base, t->len, t->entries_off, t->entry_count * 4) ||
+        !range_ok_raw(t->base, t->len, t->strings_off, t->strings_size) ||
+        t->strings_size == 0 || t->base[t->strings_off + t->strings_size - 1] != '\0') {
+        if (err) snprintf(err, errlen, "decision table %s: corrupt section bounds", path);
+        goto bad;
+    }
+    hex_digest(t->base + 64, 32, t->sha);
+    return t;
+bad:
+    trdc_close(t);
+    errno = EINVAL;
+    return NULL;
+}
+
+void trdc_close(struct trdc_table *t) {
+    if (!t) return;
+    if (t->mapped && t->base) munmap(t->base, t->len);
+    free(t);
+}
+
+void trdc_get_stats(const struct trdc_table *t, struct trdc_stats *out) {
+    if (!t || !out) return;
+    out->domains = t->domain_count;
+    out->types = t->type_count;
+    out->classes = t->class_count;
+    out->entries = t->entry_count;
+    out->perms = t->perm_count;
+    memcpy(out->policy_sha256, t->sha, 65);
+}
+
+static const char *trdc_str(const struct trdc_table *t, uint32_t off) {
+    if (off >= t->len) return "";
+    return (const char *)(t->base + off);
+}
+
+/* Split "u:role:type[:level]" -> type and level substrings (in-place copy). */
+static int split_context(const char *ctx, char *type, size_t typelen,
+                         char *level, size_t levellen) {
+    const char *p = ctx;
+    int field = 0;
+    const char *tstart = NULL, *lstart = NULL;
+    size_t tlen = 0, llen = 0;
+    if (!ctx) return -1;
+    while (*p) {
+        if (*p == ':') {
+            if (field == 1) {
+                tstart = p + 1;
+            } else if (field == 2) {
+                tlen = (size_t)(p - tstart);
+                lstart = p + 1;
+            }
+            field++;
+        }
+        p++;
+    }
+    if (field < 3 || !tstart || !lstart) return -1;
+    llen = (size_t)(p - lstart);
+    if (tlen == 0 || tlen >= typelen || llen == 0 || llen >= levellen) return -1;
+    memcpy(type, tstart, tlen);
+    type[tlen] = '\0';
+    memcpy(level, lstart, llen);
+    level[llen] = '\0';
+    return 0;
+}
+
+int trdc_decide(struct trdc_table *t, const char *scon, const char *tcon,
+                const char *klass, const char *perm) {
+    char stype[256], slevel[256], ttype[256], tlevel[256];
+    uint32_t dom_idx, type_idx, class_idx, perm_idx, i;
+    uint32_t perm_start = 0, perm_count = 0, type_flags = 0, mask;
+    int found;
+
+    if (!t || !scon || !tcon || !klass || !perm) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (split_context(scon, stype, sizeof(stype), slevel, sizeof(slevel)) != 0 ||
+        split_context(tcon, ttype, sizeof(ttype), tlevel, sizeof(tlevel)) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    found = 0;
+    dom_idx = 0;
+    for (i = 0; i < t->domain_count; i++) {
+        const char *d = trdc_str(t, rd32(t->base + t->domains_off + (size_t)i * 4));
+        if (strcmp(d, stype) == 0) { dom_idx = i; found = 1; break; }
+    }
+    if (!found) { errno = EOPNOTSUPP; return -1; }
+    /* target types sorted by name */
+    {
+        uint32_t lo = 0, hi = t->type_count;
+        found = 0;
+        type_idx = 0;
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2;
+            const unsigned char *te = t->base + t->types_off + (size_t)mid * 8;
+            const char *tn = trdc_str(t, rd32(te));
+            int c = strcmp(ttype, tn);
+            if (c == 0) {
+                type_idx = mid;
+                type_flags = rd32(te + 4);
+                found = 1;
+                break;
+            }
+            if (c < 0) hi = mid; else lo = mid + 1;
+        }
+    }
+    if (!found) { errno = EOPNOTSUPP; return -1; }
+    if ((type_flags & 1u) && strcmp(slevel, tlevel) != 0) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    found = 0;
+    class_idx = 0;
+    for (i = 0; i < t->class_count; i++) {
+        const unsigned char *ce = t->base + t->classes_off + (size_t)i * 12;
+        const char *cn = trdc_str(t, rd32(ce));
+        if (strcmp(cn, klass) == 0) {
+            class_idx = i;
+            perm_start = rd32(ce + 4);
+            perm_count = rd32(ce + 8);
+            found = 1;
+            break;
+        }
+    }
+    if (!found) { errno = EOPNOTSUPP; return -1; }
+    found = 0;
+    perm_idx = 0;
+    for (i = 0; i < perm_count; i++) {
+        const unsigned char *pe = t->base + t->perms_off +
+                                  (size_t)(perm_start + i) * 8;
+        const char *pn = trdc_str(t, rd32(pe));
+        if (strcmp(pn, perm) == 0) {
+            perm_idx = rd32(pe + 4);
+            found = 1;
+            break;
+        }
+    }
+    if (!found) { errno = EOPNOTSUPP; return -1; }
+    mask = rd32(t->base + t->entries_off +
+                (size_t)((dom_idx * t->type_count + type_idx) * t->class_count + class_idx) * 4);
+    return (perm_idx < 32 && (mask & (1u << perm_idx))) ? 1 : 0;
 }

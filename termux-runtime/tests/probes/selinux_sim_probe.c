@@ -16,6 +16,8 @@ extern int lgetfilecon(const char *path, char **con);
 extern int setfilecon(const char *path, const char *con);
 extern void freecon(char *con);
 extern int security_check_context(const char *con);
+extern int selinux_check_access(const char *scon, const char *tcon, const char *tclass,
+                                const char *perm, void *auditdata);
 extern void *selabel_open(unsigned int backend, const void *opts, unsigned nopts);
 extern int selabel_lookup(void *h, char **con, const char *key, int type);
 extern void selabel_close(void *h);
@@ -87,6 +89,27 @@ int main(void) {
     errno = 0;
     printf("check_invalid=%d errno=%d\n",
            security_check_context("u:r:untrusted_app_27:s0:bogus"), errno);
+    {
+        char *cur = NULL;
+        if (getcon(&cur) == 0) {
+            const char *tdata = "u:object_r:app_data_file:s0:c1,c256,c512,c768";
+            const char *tsys = "u:object_r:system_file:s0";
+            printf("access_read_data=%d\n",
+                   selinux_check_access(cur, tdata, "file", "read", NULL));
+            errno = 0;
+            printf("access_link_data=%d errno=%d\n",
+                   selinux_check_access(cur, tdata, "file", "link", NULL), errno);
+            printf("access_read_system=%d\n",
+                   selinux_check_access(cur, tsys, "file", "read", NULL));
+            errno = 0;
+            printf("access_unknown_type=%d errno=%d\n",
+                   selinux_check_access(cur, "u:object_r:no_such_type:s0", "file", "read", NULL),
+                   errno);
+            freecon(cur);
+        } else {
+            printf("access_context=ERR\n");
+        }
+    }
 
     const char *tmp = "/data/data/com.termux/files/usr/tmp/tr-sim-probe-file";
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);

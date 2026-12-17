@@ -21,6 +21,7 @@
 #define TRCX_KIND_EXACT 1
 #define TRCX_KIND_PREFIX 2
 #define TRCX_KIND_REGEX 3
+#define TRCX_KIND_PREFIX_ANY 4
 
 /* seapp_contexts flags (must match build-aosp-selinux-pack.py) */
 #define TRCX_SEAPP_SYSTEM_SERVER   (1u << 0)
@@ -94,5 +95,20 @@ void trcx_normalize_path(const char *path, char *dst, size_t dstlen);
 
 /* Mode helpers */
 int trcx_mode_from_type(const char *s, unsigned int *out);
+
+
+/* Precomputed decision table (TRDC/1) generated for supported app domains.
+ * Returns 1 allowed, 0 denied, -1 unsupported (errno=EOPNOTSUPP) for unlisted
+ * domain/type/class/perm or MLS-level mismatch. */
+struct trdc_table;
+struct trdc_table *trdc_open(const char *path, char *err, size_t errlen);
+void trdc_close(struct trdc_table *t);
+int trdc_decide(struct trdc_table *t, const char *scon, const char *tcon,
+                const char *klass, const char *perm);
+struct trdc_stats {
+    unsigned int domains, types, classes, entries, perms;
+    char policy_sha256[65];
+};
+void trdc_get_stats(const struct trdc_table *t, struct trdc_stats *out);
 
 #endif

@@ -326,6 +326,58 @@ def get_stem_from_spec(pattern):
     return pattern[:idx]
 
 
+def expand_pattern_alternation(pattern):
+    """Expand a leading top-level alternation `/(a|b)rest` into concrete
+    patterns. Keeps semantics identical (same context/mode/priority) while
+    letting the runtime use literal/prefix matches instead of POSIX regexec
+    for the common AOSP vendor/odm/product/system_ext rules."""
+    if len(pattern) < 4 or pattern[0] != '/' or pattern[1] != '(':
+        return [pattern]
+    depth = 0
+    close = -1
+    i = 1
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == '\\':
+            i += 2
+            continue
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+            if depth == 0:
+                close = i
+                break
+        i += 1
+    if close < 0:
+        return [pattern]
+    inner = pattern[2:close]
+    if '\\' in inner:
+        return [pattern]
+    branches = []
+    depth = 0
+    cur = []
+    for ch in inner:
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+        if ch == '|' and depth == 0:
+            branches.append(''.join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    branches.append(''.join(cur))
+    if len(branches) < 2 or any(not b for b in branches):
+        return [pattern]
+    rest = pattern[close + 1:]
+    out = []
+    for branch in branches:
+        sub = "/" + branch + rest
+        out.extend(expand_pattern_alternation(sub))
+    return out
+
+
 def parse_file_contexts_file(path):
     specs = []
     with open(path, encoding="utf-8") as fh:
@@ -345,30 +397,42 @@ def parse_file_contexts_file(path):
                 if mode_s not in SELINUX_FS_MODE:
                     raise SystemExit(f"invalid file type {mode_s} in {path}: {raw.strip()}")
                 mode = SELINUX_FS_MODE[mode_s]
-            has_meta, prefix_len = spec_has_meta(pattern)
-            stem = get_stem_from_spec(pattern)
-            if not has_meta:
-                kind = 1  # exact literal
-                stored = unescape_literal(pattern)
-            elif pattern.endswith("(/.*)?") and not spec_has_meta(pattern[:-6])[0]:
-                kind = 2  # literal prefix (base itself or base/...)
-                stored = unescape_literal(pattern[:-6])
-            else:
-                kind = 3  # anchored POSIX ERE
-                stored = translate_pcre_to_ere(pattern)
-            specs.append({
-                "kind": kind,
-                "pattern": stored,
-                "mode": mode,
-                "stem": stem,
-                "prefix_len": prefix_len,
-                "ctx": ctx,
-            })
+            orig_has_meta, orig_prefix_len = spec_has_meta(pattern)
+            variants = expand_pattern_alternation(pattern)
+            for variant in variants:
+                v_has_meta, v_prefix_len = spec_has_meta(variant)
+                stem = get_stem_from_spec(variant) if len(variants) > 1 else get_stem_from_spec(pattern)
+                if not v_has_meta:
+                    kind = 1  # exact literal
+                    stored = unescape_literal(variant)
+                elif variant.endswith("(/.*)?") and not spec_has_meta(variant[:-6])[0]:
+                    kind = 2  # literal prefix (base itself or base/...)
+                    stored = unescape_literal(variant[:-6])
+                elif variant.endswith("(.*)?") and not spec_has_meta(variant[:-5])[0]:
+                    kind = 4  # raw literal prefix (base followed by any suffix)
+                    stored = unescape_literal(variant[:-5])
+                else:
+                    kind = 3  # anchored POSIX ERE
+                    stored = translate_pcre_to_ere(variant)
+                if kind == 3:
+                    # Prefilter length must describe the stored (translated) ERE.
+                    stored_prefix_len = spec_has_meta(stored)[1]
+                else:
+                    stored_prefix_len = orig_prefix_len if len(variants) == 1 else v_prefix_len
+                specs.append({
+                    "kind": kind,
+                    "pattern": stored,
+                    "mode": mode,
+                    "stem": stem,
+                    "prefix_len": stored_prefix_len,
+                    "ctx": ctx,
+                    "sort_exact": not orig_has_meta,
+                })
     # libselinux sort_specs(): meta specs first (original order), then exact
     # specs (original order). Lookup walks the array in reverse so the last
     # matching spec in file order wins; exact specs are tested first.
-    metas = [s for s in specs if s["kind"] != 1]
-    exacts = [s for s in specs if s["kind"] == 1]
+    metas = [s for s in specs if not s["sort_exact"]]
+    exacts = [s for s in specs if s["sort_exact"]]
     return metas + exacts
 
 
@@ -515,14 +579,16 @@ def build_contexts_table(comb_sha, fc_specs, seapp_rules):
             all_strings.add(r["name"][:-1])
     # Collect all SELinux type names mentioned by the contexts so the shim can
     # validate context type names without libsepol on the hot path.
+    import re as _re
     types = set()
+    valid_type = _re.compile(r"^[A-Za-z0-9_]+$")
     for s in fc_specs:
         parts = s["ctx"].split(":")
-        if len(parts) >= 3:
+        if len(parts) >= 3 and valid_type.match(parts[2]):
             types.add(parts[2])
     for r in seapp_rules:
         for key in ("domain", "type"):
-            if r[key]:
+            if r[key] and valid_type.match(r[key]):
                 types.add(r[key])
     all_strings.update(types)
     sorted_types = sorted(types)
@@ -559,7 +625,7 @@ def build_contexts_table(comb_sha, fc_specs, seapp_rules):
     fc_blob = bytearray()
     for s in fc_specs:
         # flags: low 2 bits kind; bit 2 has explicit mode
-        flags = s["kind"] | (4 if s["mode"] else 0)
+        flags = s["kind"] | (8 if s["mode"] else 0)
         fc_blob += struct.pack("<IIIIIIII",
                                s_off(s["pattern"]), s_off(s["ctx"]),
                                s["mode"], flags, s["prefix_len"],
@@ -754,6 +820,8 @@ def file_resolve_ref(fc_specs, rules, path, mode=0o100000, uid=10001,
         elif s["kind"] == 2:
             base = s["pattern"]
             ok = path == base or path.startswith(base + "/")
+        elif s["kind"] == 4:
+            ok = path.startswith(s["pattern"])
         else:
             ok = re.match("^(?:" + s["pattern"] + ")$", path, re.DOTALL) is not None
         if ok:
@@ -802,6 +870,144 @@ def resolution_examples(fc_specs, rules):
     add("file", path="/dev/null", mode=0o020000)
     add("file", path="/vendor/bin/hw/android.hardware.audio@2.0-service", mode=0o100000)
     return examples
+
+
+
+DECISION_CLASSES = ["file", "dir", "lnk_file", "chr_file", "sock_file", "fifo_file"]
+DECISION_SOURCE_LEVEL = "s0:c1,c256,c512,c768"
+
+
+def build_decision_table(evaluator, policy_path, domains, target_types,
+                         same_level_types, policy_sha):
+    """Precompute compact TE/class access masks for supported app domains.
+
+    Layout (TRDC/1, little-endian):
+      header 104 bytes:
+        magic[4]="TRDC", version=1, header_size=104,
+        domain_count, type_count, class_count, entry_count, perm_count,
+        domains_off, types_off, classes_off, perms_off, entries_off,
+        strings_off, strings_size, reserved u32, policy_sha[32],
+        reserved u64
+      domains: u32 string offsets
+      types: u32 string offset + u32 flags (bit0 = target uses source MLS level)
+      classes: name_off u32, perm_start u32, perm_count u32 (12 bytes)
+      perms: name_off u32, bit u32 (8 bytes), class-contiguous
+      entries: u32 allowed mask, indexed
+        ((domain_index * type_count + sorted_type_index) * class_count + class_index)
+      strings: NUL-terminated sorted string table
+    """
+    import subprocess
+    class_perms = {}
+    for klass in DECISION_CLASSES:
+        r = subprocess.run([evaluator, "class-perms", "--policy", policy_path,
+                            "--class", klass], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise SystemExit(f"class-perms failed for {klass}: {r.stderr.strip()} {r.stdout.strip()}")
+        data = json.loads(r.stdout)
+        class_perms[klass] = [(it["name"], int(it["bit"]))
+                              for it in data.get("perms", [])]
+
+    queries = []
+    index = []
+    for domain in domains:
+        src = f"u:r:{domain}:{DECISION_SOURCE_LEVEL}"
+        for tname in sorted(target_types):
+            lvl = DECISION_SOURCE_LEVEL if tname in same_level_types else "s0"
+            tgt = f"u:object_r:{tname}:{lvl}"
+            for klass in DECISION_CLASSES:
+                queries.append(f"{src}\t{tgt}\t{klass}\n")
+                index.append((domain, tname, klass))
+    r = subprocess.run([evaluator, "batch", "--policy", policy_path],
+                       input="".join(queries), capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"evaluator batch failed: {r.stderr.strip()}")
+    lines = r.stdout.splitlines()
+    if len(lines) != len(index):
+        raise SystemExit(f"batch output mismatch: {len(lines)} != {len(index)}")
+    masks = {}
+    for (domain, tname, klass), line in zip(index, lines):
+        if not line.startswith("OK "):
+            raise SystemExit(f"batch query failed for {domain}/{tname}/{klass}: {line}")
+        masks[(domain, tname, klass)] = int(line.split()[1], 16)
+
+    sorted_types = sorted(target_types)
+    strings = {""}
+    strings.update(domains)
+    strings.update(sorted_types)
+    ordered_perms = []
+    class_ranges = []
+    for klass in DECISION_CLASSES:
+        strings.add(klass)
+        start = len(ordered_perms)
+        plist = sorted(class_perms[klass], key=lambda x: (x[1], x[0]))
+        for name, bit in plist:
+            strings.add(name)
+            ordered_perms.append((name, bit))
+        class_ranges.append((klass, start, len(plist)))
+    sorted_strings = sorted(strings)
+    offsets = {}
+    pos = 0
+    for text in sorted_strings:
+        offsets[text] = pos
+        pos += len(text.encode()) + 1
+    strings_blob = b"".join(text.encode() + b"\0" for text in sorted_strings)
+
+    header_size = 104
+    domain_count = len(domains)
+    type_count = len(sorted_types)
+    class_count = len(DECISION_CLASSES)
+    entry_count = domain_count * type_count * class_count
+    domains_off = header_size
+    types_off = domains_off + domain_count * 4
+    classes_off = types_off + type_count * 8
+    perms_off = classes_off + class_count * 12
+    entries_off = perms_off + len(ordered_perms) * 8
+    strings_off = entries_off + entry_count * 4
+    while strings_off % 4:
+        strings_off += 1
+
+    def soff(text):
+        return strings_off + offsets[text]
+
+    header_fields = [
+        b"TRDC", 1, header_size, domain_count, type_count, class_count,
+        entry_count, len(ordered_perms), domains_off, types_off, classes_off,
+        perms_off, entries_off, strings_off, len(strings_blob), 0,
+    ]
+    header = struct.pack("<4s" + "I" * 15, *header_fields)
+    header += bytes.fromhex(policy_sha)[:32] + b"\0" * 8
+    if len(header) != header_size:
+        raise SystemExit(f"TRDC header size mismatch {len(header)} != {header_size}")
+    body = bytearray()
+    for d in domains:
+        body += struct.pack("<I", soff(d))
+    for t in sorted_types:
+        body += struct.pack("<II", soff(t), 1 if t in same_level_types else 0)
+    for klass, start, count in class_ranges:
+        body += struct.pack("<III", soff(klass), start, count)
+    for name, bit in ordered_perms:
+        body += struct.pack("<II", soff(name), bit)
+    for domain in domains:
+        for tname in sorted_types:
+            for klass in DECISION_CLASSES:
+                body += struct.pack("<I", masks[(domain, tname, klass)])
+    blob = bytearray(header) + body
+    if len(blob) < strings_off:
+        blob += b"\0" * (strings_off - len(blob))
+    blob += strings_blob
+    return bytes(blob), {
+        "format": "TRDC/1",
+        "domains": domains,
+        "types": type_count,
+        "classes": DECISION_CLASSES,
+        "entries": entry_count,
+        "perm_entries": len(ordered_perms),
+        "size_bytes": len(blob),
+        "source_level": DECISION_SOURCE_LEVEL,
+        "scope": ("precomputed TE/class decisions for the listed app domains and target types; "
+                  "MLS level matching is enforced by the consumer for same-level target types; "
+                  "unlisted domains/types/classes/permissions are reported unsupported, never allowed"),
+    }
 
 
 def find_evaluator(arg):
@@ -975,6 +1181,33 @@ def main():
     else:
         validation_checks.append("evaluator unavailable: policy compiled but decisions not evaluated")
 
+    decision_blob = None
+    decision_meta = None
+    if evaluator:
+        import re as _re
+        valid_type = _re.compile(r"^[A-Za-z0-9_]+$")
+        target_types = set()
+        same_level_types = set()
+        for sitem in fc_specs:
+            parts = sitem["ctx"].split(":")
+            if len(parts) >= 3 and valid_type.match(parts[2]):
+                target_types.add(parts[2])
+        for rule in seapp_rules:
+            if rule["type"] and valid_type.match(rule["type"]):
+                target_types.add(rule["type"])
+                same_level_types.add(rule["type"])
+        domains = []
+        for _sdk, dom in rel["domains"]:
+            if dom not in domains:
+                domains.append(dom)
+        decision_blob, decision_meta = build_decision_table(
+            evaluator, comb_pol, domains, target_types, same_level_types, comb_sha)
+        decision_sha = hashlib.sha256(decision_blob).hexdigest()
+        decision_meta["path"] = "decisions.bin"
+        decision_meta["sha256"] = decision_sha
+    else:
+        decision_sha = None
+
     backend_plan = None
     if "28" in decisions:
         d28 = decisions["28"]["decisions"]
@@ -989,6 +1222,9 @@ def main():
             "contexts_bin": "contexts.bin",
             "contexts_bin_sha256": contexts_sha,
             "contexts_bin_format": "TRCX/1",
+            "decisions_bin": "decisions.bin",
+            "decisions_bin_sha256": decision_sha,
+            "decisions_bin_format": "TRDC/1",
             "hardlink_app_data_deny": d28["app_data_file:file"]["link"] is False,
             "execute_app_data_allowed": d28["app_data_file:file"]["execute_no_trans"] is True,
             "read_system_file_allowed": d28["system_file:file"]["read"] is True,
@@ -1064,6 +1300,7 @@ def main():
         },
         "decisions": decisions,
         "backend_plan": backend_plan,
+        "decision_table": decision_meta,
         "context_resolution": {
             "format": "TRCX/1",
             "path": "contexts.bin",
@@ -1108,6 +1345,8 @@ def main():
         "contexts.bin": contexts_blob,
         "manifest.json": (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode(),
     }
+    if decision_blob is not None:
+        outputs["decisions.bin"] = decision_blob
     if backend_plan is not None:
         env_lines = [
             f"SELINUX_PACK_ID={pack_id}",
@@ -1117,6 +1356,8 @@ def main():
             f"SELINUX_APP_UID=10001",
             f"SELINUX_CONTEXTS_BIN=contexts.bin",
             f"SELINUX_CONTEXTS_SHA256={contexts_sha}",
+            f"SELINUX_DECISIONS_BIN=decisions.bin",
+            f"SELINUX_DECISIONS_SHA256={decision_sha}",
             f"SELINUX_PROCESS_CONTEXT={resolved_proc}",
             f"SELINUX_APP_DATA_CONTEXT={resolved_data}",
             f"SELINUX_HARDLINK_APP_DATA_DENY={1 if backend_plan['hardlink_app_data_deny'] else 0}",

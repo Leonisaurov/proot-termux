@@ -1286,11 +1286,14 @@ run_ns() {
         }
         selinux_contexts_host="$ANDROID_SELINUX_PACK_DIR/contexts.bin"
         [ -f "$selinux_contexts_host" ] || { bad "missing SELinux contexts table"; return 126; }
+        local selinux_decisions_host="$ANDROID_SELINUX_PACK_DIR/decisions.bin"
+        [ -f "$selinux_decisions_host" ] || { bad "missing SELinux decision table"; return 126; }
         selinux_state_host="$(mktemp -d "${TMPDIR:-/tmp/opencode}/tr-selinux-state.XXXXXX")" || {
           bad "could not create simulated SELinux state directory"; return 126;
         }
         launcher_args+=(--bind "$selinux_shim_host:/tmp/tr-selinux-shim.so:ro")
         launcher_args+=(--bind "$selinux_contexts_host:/tmp/tr-selinux-contexts.bin:ro")
+        launcher_args+=(--bind "$selinux_decisions_host:/tmp/tr-selinux-decisions.bin:ro")
         launcher_args+=(--bind "$selinux_state_host:/tmp/tr-selinux-state")
       fi
       launcher_args+=(--seccomp-profile "$ANDROID_FAST_PROFILE")
@@ -1329,6 +1332,7 @@ run_ns() {
       fi
       guest_env+=("TERMUX_SELINUX_MODE=simulated"
           "TERMUX_SELINUX_CONTEXTS=/tmp/tr-selinux-contexts.bin"
+          "TERMUX_SELINUX_DECISIONS=/tmp/tr-selinux-decisions.bin"
           "TERMUX_SELINUX_STATE=/tmp/tr-selinux-state/state"
           "TERMUX_SELINUX_CONTEXT=${SELINUX_PROCESS_CONTEXT:-u:r:untrusted_app_27:s0:c1,c256,c512,c768}"
           "TERMUX_SELINUX_APP_UID=${SELINUX_APP_UID:-10001}"
@@ -1699,6 +1703,10 @@ cmd_run() {
               bad "--selinux simulated requires $pack_dir/contexts.bin (rebuild the AOSP policy pack)"
               return 1
             }
+            [ -f "$pack_dir/decisions.bin" ] && [ ! -L "$pack_dir/decisions.bin" ] || {
+              bad "--selinux simulated requires $pack_dir/decisions.bin (rebuild the AOSP policy pack)"
+              return 1
+            }
             # shellcheck disable=SC1090
             . "$plan_file"
             if [ "${SELINUX_HARDLINK_APP_DATA_DENY:-0}" != 1 ] ||
@@ -1796,7 +1804,7 @@ cmd_run() {
     if [ "$android_fidelity_resolved" = fast ]; then
       local selinux_state="disabled"
       if [ "$android_selinux" = simulated ]; then
-        selinux_state="simulated (plan=$ANDROID_SELINUX_PLAN_ID policy_sha256=${SELINUX_POLICY_SHA256:0:12} contexts=TRCX/1 contexts_sha256=${SELINUX_CONTEXTS_SHA256:0:12} labels=libselinux-shim hardlink=seccomp-EACCES; not real SELinux)"
+        selinux_state="simulated (plan=$ANDROID_SELINUX_PLAN_ID policy_sha256=${SELINUX_POLICY_SHA256:0:12} contexts=TRCX/1 contexts_sha256=${SELINUX_CONTEXTS_SHA256:0:12} decisions=TRDC/1 decisions_sha256=${SELINUX_DECISIONS_SHA256:0:12} labels=libselinux-shim hardlink=seccomp-EACCES; not real SELinux)"
       fi
       printf '%s\n' "android-compat: requested_backend=$requested_backend effective_backend=ns fidelity=fast seccomp_profile=$ANDROID_FAST_PROFILE_ID kernel=$android_kernel selinux=$selinux_state active=seccomp+app_uid_10001+minimal_devices+fs_isolation+read_only_getprop limits=no_real_selinux,no_binder,no_android_framework,host_proc_view" >&2
     elif [ "$android_profile_proc_partial" = 1 ]; then
@@ -2157,6 +2165,25 @@ cmd_policy() {
       bad "AOSP Android 13 SELinux backend plan is unavailable (aosp-android13-plat-vendor-ts28)"
       return 1
       ;;
+    decide)
+      helper="$(find_termux_context)" || {
+        bad "SELinux context resolver is unavailable; build it with termux-runtime/build.sh"
+        return 126
+      }
+      local selinux_dir pack_dir="" decisions_file=""
+      selinux_dir="$(find_selinux_policy_dir || true)"
+      for pack_dir in "aosp-android13-plat-vendor-ts28" "aosp-android14-plat-vendor-ts28"; do
+        if [ -n "$selinux_dir" ] && [ -f "$selinux_dir/$pack_dir/decisions.bin" ]; then
+          decisions_file="$selinux_dir/$pack_dir/decisions.bin"
+          break
+        fi
+      done
+      [ -n "$decisions_file" ] || {
+        bad "SELinux decision table is unavailable (rebuild the AOSP policy pack)"
+        return 1
+      }
+      exec "$helper" decide --decisions "$decisions_file" "$@"
+      ;;
     resolve)
       helper="$(find_termux_context)" || {
         bad "SELinux context resolver is unavailable; build it with termux-runtime/build.sh"
@@ -2193,7 +2220,7 @@ cmd_policy() {
       python3 "$script" "$action" "${pargs[@]}" "$@"
       ;;
     *)
-      bad "usage: termux policy info [--json] | validate | plan [--json] | resolve subcommand ... | eval --policy FILE ..."
+      bad "usage: termux policy info [--json] | validate | plan [--json] | resolve subcommand ... | decide --source C --target C --class C --perm P ... | eval --policy FILE ..."
       return 2
       ;;
   esac

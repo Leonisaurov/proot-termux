@@ -8,7 +8,10 @@
     "context": "u:r:untrusted_app_27:s0:c512,c768",
     "contexts_bin": "contexts.bin",
     "contexts_bin_format": "TRCX/1",
-    "contexts_bin_sha256": "04ad60d5e881bfc0e590da8c89039b9fb6fe1b5ae6b4fb9ee20d5b0afc4a81ef",
+    "contexts_bin_sha256": "3845d217fd2a518122217072e86ff112c31275719861e8db47c4916928f106e3",
+    "decisions_bin": "decisions.bin",
+    "decisions_bin_format": "TRDC/1",
+    "decisions_bin_sha256": "0bad3b6dd9309bcf78e1b1877b6e18eb963e825c8159409361acba6372f5a96b",
     "domain": "untrusted_app_27",
     "enforcement_mapping": {
       "access_decisions": "precomputed per-path/context label and selected decisions; not a kernel security boundary",
@@ -130,8 +133,8 @@
       "regex engine for table matching is POSIX ERE with PCRE shorthands used by AOSP (\\d) translated at pack build time; PCRE2-specific features outside the AOSP file_contexts corpus are not supported",
       "consumer-side shim resolves labels only inside the isolated test environment; it never reads or writes host security.selinux labels"
     ],
-    "sha256": "04ad60d5e881bfc0e590da8c89039b9fb6fe1b5ae6b4fb9ee20d5b0afc4a81ef",
-    "size_bytes": 85743,
+    "sha256": "3845d217fd2a518122217072e86ff112c31275719861e8db47c4916928f106e3",
+    "size_bytes": 100882,
     "sources": {
       "file_contexts": [
         {
@@ -149,11 +152,11 @@
       }
     },
     "stats": {
-      "file_contexts_entries": 815,
+      "file_contexts_entries": 1040,
       "magic": "TRCX",
       "seapp_entries": 43,
-      "size_bytes": 85743,
-      "strings_bytes": 55679,
+      "size_bytes": 100882,
+      "strings_bytes": 63618,
       "type_names": 542,
       "version": 1
     }
@@ -179,6 +182,32 @@
     "termux_app_domain_target_sdk_28": "untrusted_app_27",
     "termux_process_context_example": "u:r:untrusted_app_27:s0:c512,c768",
     "termux_system_file_example": "u:object_r:system_file:s0"
+  },
+  "decision_table": {
+    "classes": [
+      "file",
+      "dir",
+      "lnk_file",
+      "chr_file",
+      "sock_file",
+      "fifo_file"
+    ],
+    "domains": [
+      "untrusted_app_27",
+      "untrusted_app_29",
+      "untrusted_app_30",
+      "untrusted_app_32",
+      "untrusted_app"
+    ],
+    "entries": 15270,
+    "format": "TRDC/1",
+    "path": "decisions.bin",
+    "perm_entries": 159,
+    "scope": "precomputed TE/class decisions for the listed app domains and target types; MLS level matching is enforced by the consumer for same-level target types; unlisted domains/types/classes/permissions are reported unsupported, never allowed",
+    "sha256": "0bad3b6dd9309bcf78e1b1877b6e18eb963e825c8159409361acba6372f5a96b",
+    "size_bytes": 76730,
+    "source_level": "s0:c1,c256,c512,c768",
+    "types": 509
   },
   "decisions": {
     "28": {

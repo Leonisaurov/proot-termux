@@ -308,6 +308,98 @@ def validate_context_table(m, d, resolver):
             print(f"PASS: {m.get('id')}: backend plan context fields match TRCX examples")
     return errors
 
+
+def validate_decision_table(m, d, resolver):
+    errors = 0
+    dt = m.get("decision_table")
+    if not isinstance(dt, dict):
+        if (m.get("provenance") or {}).get("origin") == "aosp-sources":
+            print(f"FAIL: {m.get('id')}: manifest missing decision_table")
+            return 1
+        return 0
+    path_rel = dt.get("path") or "decisions.bin"
+    path = os.path.normpath(os.path.join(d, path_rel))
+    if not os.path.isfile(path):
+        print(f"FAIL: {m.get('id')}: missing decision table {path}")
+        return 1
+    actual = sha256_file(path)
+    if actual != dt.get("sha256"):
+        print(f"FAIL: {m.get('id')}: decisions.bin sha256 mismatch")
+        errors += 1
+    if os.path.getsize(path) != dt.get("size_bytes"):
+        print(f"FAIL: {m.get('id')}: decisions.bin size mismatch")
+        errors += 1
+    blob = open(path, "rb").read()
+    if len(blob) < 104 or blob[:4] != b"TRDC":
+        print(f"FAIL: {m.get('id')}: decisions.bin bad magic/header")
+        return errors + 1
+    import struct
+    vals = struct.unpack("<4s15I", blob[:64])
+    (_magic, version, hsize, domains, types, classes, entries, perms,
+     dom_off, type_off, cls_off, perm_off, ent_off, str_off, str_size, _r) = vals
+    sha = blob[64:96].hex()
+    checks = [
+        (version == 1 and hsize == 104, "TRDC/1 header"),
+        (domains == len(dt.get("domains", [])), "domain count"),
+        (types == dt.get("types"), "type count"),
+        (classes == len(dt.get("classes", [])), "class count"),
+        (entries == domains * types * classes and entries == dt.get("entries"), "entry count"),
+        (perms == dt.get("perm_entries"), "permission entry count"),
+        (sha == m.get("sha256"), "embedded policy sha256"),
+        (dom_off + domains * 4 <= len(blob) and type_off + types * 8 <= len(blob) and
+         cls_off + classes * 12 <= len(blob) and perm_off + perms * 8 <= len(blob) and
+         ent_off + entries * 4 <= len(blob) and str_off + str_size == len(blob),
+         "section bounds"),
+    ]
+    for cond, label in checks:
+        if not cond:
+            print(f"FAIL: {m.get('id')}: decisions.bin {label}")
+            errors += 1
+    if errors == 0:
+        print(f"PASS: {m.get('id')}: decisions.bin TRDC/1 hash/header ok "
+              f"({domains} domains x {types} types x {classes} classes, {entries} masks)")
+    if resolver and os.access(resolver, os.X_OK) and isinstance(m.get("decisions"), dict):
+        import subprocess
+        checked = 0
+        for sdk in ("28", "30"):
+            info = m["decisions"].get(sdk)
+            if not info:
+                continue
+            level = info["context"].split(":", 3)[-1]
+            src = info["context"]
+            tgt = f"u:object_r:app_data_file:{level}"
+            expected = info["decisions"].get("app_data_file:file", {})
+            if not expected:
+                continue
+            cmd = [resolver, "decide", "--decisions", path, "--source", src,
+                   "--target", tgt, "--class", "file"]
+            for perm in expected:
+                cmd += ["--perm", perm]
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            try:
+                data = json.loads(r.stdout)
+            except json.JSONDecodeError:
+                print(f"FAIL: {m.get('id')}: decide non-JSON for sdk {sdk}: {r.stdout[:120]}")
+                errors += 1
+                continue
+            got = {p["name"]: p.get("allowed") for p in data.get("perms", [])
+                   if p.get("supported", True)}
+            mismatches = {k: (expected[k], got.get(k)) for k in expected if got.get(k) != expected[k]}
+            if data.get("classification") != "simulated" or data.get("engine") != "decision-table" or mismatches:
+                print(f"FAIL: {m.get('id')}: TRDC decisions differ from manifest for sdk {sdk}: {mismatches}")
+                errors += 1
+            else:
+                checked += 1
+        if errors == 0 and checked:
+            print(f"PASS: {m.get('id')}: TRDC precomputed masks reproduce manifest app_data decisions for targetSdk 28/30")
+    plan_path = os.path.join(d, "backend-plan.env")
+    if os.path.isfile(plan_path):
+        plan = parse_env_plan(plan_path)
+        if plan.get("SELINUX_DECISIONS_SHA256") != dt.get("sha256"):
+            print(f"FAIL: {m.get('id')}: backend plan decisions sha inconsistent")
+            errors += 1
+    return errors
+
 def cmd_validate(args):
     errors = 0
     if args.seccomp_dir:
@@ -362,6 +454,7 @@ def cmd_validate(args):
                       f"classification={m.get('classification')}")
                 errors += validate_selinux_decisions(m, d, policy_path, args.evaluator)
                 errors += validate_context_table(m, d, args.context_resolver)
+                errors += validate_decision_table(m, d, args.context_resolver)
             else:
                 print(f"PASS: {m.get('id')}: manifest sha256 present (policy path external/not included)")
     if args.evaluator and os.access(args.evaluator, os.X_OK) and args.selinux_dir:

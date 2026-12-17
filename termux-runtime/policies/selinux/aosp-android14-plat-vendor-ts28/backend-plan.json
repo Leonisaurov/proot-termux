@@ -3,7 +3,10 @@
   "context": "u:r:untrusted_app_27:s0:c512,c768",
   "contexts_bin": "contexts.bin",
   "contexts_bin_format": "TRCX/1",
-  "contexts_bin_sha256": "04ad60d5e881bfc0e590da8c89039b9fb6fe1b5ae6b4fb9ee20d5b0afc4a81ef",
+  "contexts_bin_sha256": "3845d217fd2a518122217072e86ff112c31275719861e8db47c4916928f106e3",
+  "decisions_bin": "decisions.bin",
+  "decisions_bin_format": "TRDC/1",
+  "decisions_bin_sha256": "0bad3b6dd9309bcf78e1b1877b6e18eb963e825c8159409361acba6372f5a96b",
   "domain": "untrusted_app_27",
   "enforcement_mapping": {
     "access_decisions": "precomputed per-path/context label and selected decisions; not a kernel security boundary",
