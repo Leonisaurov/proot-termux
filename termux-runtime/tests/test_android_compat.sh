@@ -145,7 +145,9 @@ else
   cat "$TMP/diff-summary.json"
   bad "differential suite reported failures"
 fi
-if python3 - "$TMP/diff-summary.json" <<'PY'
+if [ ! -x "$ROOT/src/termux-seccomp" ]; then
+  skp "host-seccomp differential check skipped: termux-seccomp helper not built (run build.sh)"
+elif python3 - "$TMP/diff-summary.json" <<'PY'
 import json,sys
 d=json.load(open(sys.argv[1]))
 envs={e["name"]: e for e in d["environments"]}

@@ -116,11 +116,16 @@ jobs:
         with:
           path: ~/.cache/termux-runtime/aosp-selinux
           key: aosp-selinux-pack-v1-${{ hashFiles('termux-runtime/scripts/build-aosp-selinux-pack.py') }}
+      - name: Cache pinned seccomp policy sources
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/termux-runtime/policy-sources
+          key: policy-sources-v1-${{ hashFiles('termux-runtime/scripts/build-seccomp-policy-pack.py') }}
       - name: Build evaluator and verify AOSP Android 13 policy pack reproducibility
         run: |
           set -euo pipefail
           SELINUX_PREFIX="$PWD/.ci/selinux-prefix" bash termux-runtime/scripts/build-selinux-tools.sh
-          SELINUX_PREFIX="$PWD/.ci/selinux-prefix" bash termux-runtime/scripts/build-selinux-evaluator.sh
+          SELINUX_PREFIX="$PWD/.ci/selinux-prefix" bash termux-runtime/build.sh
           python3 termux-runtime/scripts/build-aosp-selinux-pack.py --check
       - name: Validate AOSP pack decisions with live evaluator
         run: |
