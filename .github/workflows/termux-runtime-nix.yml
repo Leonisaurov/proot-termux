@@ -29,7 +29,7 @@ concurrency:
 jobs:
   nix-functional-x86_64:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Checkout pinned termux-nix components
@@ -101,7 +101,7 @@ jobs:
             --env termux-nix \
             --termux-nix-repo "$GITHUB_WORKSPACE/.ci/termux-nix" \
             --out "$RUNNER_TEMP/nix-functional.json" \
-            --timeout 1200
+            --timeout 1800
       - name: Upload Nix functional report
         if: always()
         uses: actions/upload-artifact@v4

@@ -10,7 +10,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ENV_NAME="termux-nix"
 REPO=""
 OUT=""
-TIMEOUT=1200
+TIMEOUT=1800
 while [ $# -gt 0 ]; do
   case "$1" in
     --env) ENV_NAME="${2:-}"; shift 2;;
@@ -19,7 +19,7 @@ while [ $# -gt 0 ]; do
     --termux-nix-repo=*) REPO="${1#--termux-nix-repo=}"; shift;;
     --out) OUT="${2:-}"; shift 2;;
     --out=*) OUT="${1#--out=}"; shift;;
-    --timeout) TIMEOUT="${2:-1200}"; shift 2;;
+    --timeout) TIMEOUT="${2:-1800}"; shift 2;;
     --timeout=*) TIMEOUT="${1#--timeout=}"; shift;;
     *) echo "usage: test_nix_runtime.sh [--env NAME] [--termux-nix-repo DIR] [--out JSON] [--timeout S]" >&2; exit 2;;
   esac

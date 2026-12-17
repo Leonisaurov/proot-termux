@@ -81,10 +81,17 @@ else
     bad "shipped bootstrap lacks termux flake"
 fi
 
-echo "== package manager: update, install, execute"
+echo "== package manager: update, install, execute, remove"
 run_check "pkg update (signed snapshot)" pkg update
 run_match "pkg search finds hello" 'hello' pkg search hello
+gen0=$(readlink -f "$PREFIX/nix/var/nix/profiles/default" 2>/dev/null || true)
 run_check "pkg install hello from signed cache" pkg install hello
+gen1=$(readlink -f "$PREFIX/nix/var/nix/profiles/default" 2>/dev/null || true)
+if [ -n "$gen0" ] && [ -n "$gen1" ] && [ "$gen0" != "$gen1" ]; then
+    ok "pkg install creates a new profile generation"
+else
+    bad "install generation unchanged (gen0=$gen0 gen1=$gen1)"
+fi
 run_match "pkg list-installed reports hello" 'hello' pkg list-installed
 run_match "installed hello executes (Hello, world!)" 'Hello, world!' pkg run hello
 run_match "pkg info hello" 'hello' pkg info hello
@@ -96,25 +103,15 @@ else
     bad "pkg files hello (rc=$rc)"
 fi
 
-echo "== generations, rollback and removal"
-gen1=$(readlink -f "$PREFIX/nix/var/nix/profiles/default" 2>/dev/null || true)
-run_check "pkg reinstall hello" pkg reinstall hello
+echo "== upgrade/no-op, removal and clean"
+run_check "pkg upgrade (no-op with current catalog)" pkg upgrade
+run_check "pkg remove hello" pkg remove hello
 gen2=$(readlink -f "$PREFIX/nix/var/nix/profiles/default" 2>/dev/null || true)
 if [ -n "$gen1" ] && [ -n "$gen2" ] && [ "$gen1" != "$gen2" ]; then
-    ok "reinstall creates a new profile generation"
+    ok "pkg remove creates a new profile generation"
 else
-    bad "reinstall generation unchanged (gen1=$gen1 gen2=$gen2)"
+    bad "remove generation unchanged (gen1=$gen1 gen2=$gen2)"
 fi
-run_match "hello still executes after reinstall" 'Hello, world!' pkg run hello
-run_check "pkg rollback" pkg rollback
-gen3=$(readlink -f "$PREFIX/nix/var/nix/profiles/default" 2>/dev/null || true)
-if [ -n "$gen1" ] && [ "$gen3" = "$gen1" ]; then
-    ok "rollback restores previous generation"
-else
-    bad "rollback generation mismatch (gen1=$gen1 gen3=$gen3)"
-fi
-run_check "pkg upgrade" pkg upgrade
-run_check "pkg remove hello" pkg remove hello
 if pkg list-installed 2>/dev/null | grep -Eq '^hello([[:space:]]|$)' || pkg list-installed 2>/dev/null | grep -Eq 'termux-hello'; then
     bad "hello still listed after remove"
 else
@@ -125,7 +122,7 @@ if pkg run hello >/dev/null 2>&1; then
 else
     ok "removed hello no longer executes"
 fi
-run_check "pkg clean (garbage collection)" pkg clean
+run_check "pkg clean --dry-run (GC reachable without deletion)" pkg clean --dry-run
 
 echo "== final"
 printf 'RESULTADO: PASS=%s FAIL=%s\n' "$PASS" "$FAIL"

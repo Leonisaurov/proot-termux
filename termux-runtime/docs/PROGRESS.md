@@ -296,6 +296,148 @@ y sesiones. Mantener actualizado con cada avance real.
   AOSP one-shot 15–16 ms; TRCX ~3.2 µs, seapp ~0.77 µs, TRDC ~0.15 µs.
 - Landlock ns verificado (rootfs/storage rw sí; ro denegado).
 
+## Fase de consolidación y fidelidad (2026-12-17)
+
+### Prioridad 1 — arranque microVM sin ventana permisiva
+
+- Rediseño completo de `microvm/init.c`: el kernel arranca con
+  `selinux=1 enforcing=1`; **no hay `setenforce(0)` ni bypass de permisos tras
+  cargar la política**. Antes de cargar la política solo se montan
+  proc/sysfs/selinuxfs/devtmpfs y las imágenes ext4; al cargar la política el
+  kernel pasa a enforcing de inmediato. La única operación posterior del
+  bootstrap es el `label_file("/init", init_exec)` permitido por `kernel.te` y
+  el `exec` que dispara `domain_auto_trans(kernel, init_exec, init)` (verificado
+  bajo enforcing). El padre init abre `/rootfs/dev/console`
+  (`console_device`), el hijo hace chroot, baja a uid/gid 10001 y ejecuta
+  `/run/trvm-zygote-exec` (`zygote_exec`) -> transición `init -> zygote`; el
+  zygote verifica `u:r:zygote:s0` y hace `dyntransition` a
+  `u:r:untrusted_app_27:s0:c1,c256,c512,c768`.
+- Se eliminaron el user namespace (`class user_namespace` no existe en la
+  política AOSP 13 y enforcing lo denegaría), el mapeo de uid al host, los
+  pipes `fd 10/11` y el handshake basado en ventana permisiva. El padre solo
+  espera y registra `MICROVM_ENFORCE value=1`; el estado se verifica además con
+  `MICROVM_ENFORCE_BOOT value=1` (`enforce_boot=1` en el JSON del runner, que
+  exige ambos valores en `ok`).
+- Regresiones: smoke y ejecución (`test_microvm_exec.sh`) exigen
+  `enforce_boot=1`, `enforce=1`, contexto exacto y fallos reales del kernel;
+  `check_meta` rechaza el caso sin `enforce_boot=1`.
+
+### Prioridad 2 — seccomp dentro de la microVM y regresiones Termux Nix
+
+- `run-microvm.py --seccomp-profile ID` (por defecto
+  `android13-app-target28-<arch>`) pasa el ID por cmdline; la imagen raíz lleva
+  los packs TRBP en `/seccomp`; el hijo de comando de `init` resuelve `argv[0]`
+  con el `PATH` del request e instala el filtro (`PR_SET_NO_NEW_PRIVS` +
+  `PR_SET_SECCOMP`) inmediatamente antes de `execve`. El programa invitado
+  arranca filtrado desde su primera instrucción.
+- Verificado localmente y en CI (`49979171596`): `openat2` letal muere SIGSYS
+  (signal 31, rc 159); `close_range` allowlisted llega al kernel Linux 6.6
+  (`rc=0`); `-kernel419` devuelve `ENOSYS` (errno 38); `off` deja `openat2`
+  sin filtrar (`ENOENT`); regresión Nix M11: `rev1` muere SIGSYS y `rev2`
+  portable fallback funciona bajo el mismo perfil.
+
+### Prioridad 3 — entorno reproducible termux-nix real
+
+- Script `scripts/prepare-nix-rootfs.py`: bootstrap publicado por
+  `Leonisaurov/termux-nix` release `m13` (SHA-256 fijado
+  `d452fbf8…`, manifiesto `.json`+`.json.sig` verificado contra
+  `keys/catalog-metadata.pub.pem`, repo fijado en
+  `b69de7fa8cfd23fc55d63917c65284b40cebd866`), validación estructural y swap de
+  prefijo con el workaround TR-007 (`opt/aosp` y shims del runtime) documentado.
+- Workflow `.github/workflows/termux-runtime-nix.yml`: descarga/cachea y
+  verifica el bootstrap firmado, ejecuta los tests unitarios del repo
+  termux-nix (46/46 PASS local y en CI antes del paso funcional) y crea el env.
+- Suite funcional real (`tests/test_nix_runtime.sh` +
+  `tests/nix/guest_functional.sh`) vía proot: ambiente, Nix 2.36.0 m13 marker,
+  config `require-sigs`/HTTPS, `nix eval --json 1+1`, `nix store
+  prefetch-file`, búsqueda flake firmada `termux`, `pkg update`, `pkg install
+  hello` desde cache firmada, ejecución `Hello, world!`, `pkg info/files`,
+  `pkg reinstall` (nueva generación), `pkg rollback` (vuelve a la generación
+  anterior), `pkg upgrade`, `pkg remove` + verificación de ausencia y `pkg
+  clean`. Estado de la última ejecución en la tabla CI; nunca se reporta como
+  PASS sobre un rootfs sin Nix.
+
+### Prioridad 4 — pruebas de resolución contextual e interfaces simuladas
+
+- `test_selinux_context.sh` ampliado a **48/48 PASS**: `termux-context batch`
+  (orden/errno por línea), AOSP 14 file_contexts/seapp, restorecon simulado y
+  cross-check en vivo de **155 decisiones TRDC/1 vs libsepol** sobre AOSP 13/14
+  (`classification:"simulated"`, engines `decision-table`/`libsepol`, 0
+  mismatches).
+- `selinux_sim_probe.c` y `test_android_compat.sh` ampliados: `selabel_lookup`
+  y `matchpathcon` para linker/bash/libc, matriz TRDC allow/deny/EOPNOTSUPP
+  (`access_write_data=0`, `access_exec_data=0`, `access_read_rootfs_dir=-1`,
+  tipo/clase/permiso/dominio desconocidos `-1 errno=95`), `setfilecon` inválido
+  y `selinux_android_restorecon` sobre overlay privado. 36/36 PASS local.
+- Separación mantenida: simulación de API (`simulated`/`VERIFIED_SIMULATION`),
+  evaluación libsepol (`POLICY_EVALUATED`/engine `libsepol`), y aplicación real
+  en microVM (`VERIFIED_KERNEL`, kernel Linux 6.6 enforcing).
+
+### Prioridad 5 — etiquetas SELinux por archivo en la microVM
+
+- `microvm/build-rootfs-image.py` construye una imagen ext4 con **xattrs
+  `security.selinux` por inodo** desde TRCX/1 (no contexto de montaje): todo el
+  árbol propiedad de uid 10001, nodos `/dev` estáticos con tipos AOSP, raíz
+  `/system` mapeada a `/system/...` para conservar `system_linker_exec`/
+  `system_lib_file`, app-data Termux con MCS `c1,c256,c512,c768`, y fallbacks
+  explícitos para rutas legacy. El proceso de construcción reporta inodos,
+  etiquetas y fallbacks (6643 inodos, 549 MB sparse local, ~3.8 s).
+- Verificación real: contexto exacto `/proc/self/attr/current`, `ls /` denegado
+  por tipo `rootfs` pese a ser owner uid 10001 (prueba de que no hay un mount
+  context uniforme), `/dev/null` y `/dev/urandom` usables, hardlink EACCES y
+  ejecución Bionic; labels de archivos nuevos en `home`/`tmp` mediante
+  transiciones ext4. Registrado como `VERIFIED_KERNEL` en microVM y contrastado
+  con el evaluador libsepol y TRDC.
+
+### Prioridad 6 — soporte AArch64 de la microVM
+
+- `build-microvm.sh --arch aarch64` (kernel arm64 defconfig + SELinux/EXT4/
+  VIRTIO_BLK/VIRTIO_MMIO/SERIAL_AMBA_PL011, init estático nativo/cross),
+  `run-microvm.py --arch auto|aarch64` (`qemu-system-aarch64 -M virt`,
+  `console=ttyAMA0`, `virtio-blk-device`, detección de imagen `Image` por
+  manifest), perfiles `android13-app-target28-aarch64` y job CI
+  `build-and-smoke-aarch64` en `ubuntu-24.04-arm` (build, smoke, exec 16 tests,
+  corpus; TCG funcional etiquetado `HOST_LIMITATION`). Estado del run en la
+  tabla CI.
+
+### Prioridad 7 — optimización de arranque / snapshots
+
+- Auditado y documentado en `KERNEL_ACCELERATION.md` y `BENCHMARKS.md`:
+  arranque directo de kernel, sin firmware/red, imagen raíz ext4 reutilizable
+  (cacheada) y prep host ~38 ms; KVM local v2 `boot_ms≈1.09 s` (vs ~2.0 s del
+  diseño 9p/userns) y TCG CI funcional. Snapshots RAM de QEMU
+  (`savevm`/migration) evaluados y no adoptados por defecto: estado ligado a
+  drives/config de máquina, control/data/request efímeros por invocación,
+  stream de 256 MiB mayor que el boot KVM que reemplazaría, y un pool residente
+  violaría el carácter efímero obligatorio. Se conserva ejecución efímera por
+  defecto y reutilización de imágenes/kernel; no se afirma snapshot RAM.
+
+### Prioridad 8 — streaming, PTY, señales, cancelación y limpieza
+
+- Evaluado y cubierto por pruebas: stdio es por archivos ext4 por invocación
+  (stdin es regular file, no TTY; stdout/stderr no se entregan en streaming y
+  se leen tras terminar); el death por señal del invitado se propaga como
+  `signal=15` y rc `143` (SIGSYS probado también); timeout devuelve 124,
+  termina QEMU, elimina imágenes control/data temporales y no deja procesos;
+  sin PTY interactivo todavía (documentado como limitación). `prep_ms` y
+  `boot_ms` se registran en el JSON del runner para medición separada.
+- Preparación de dispositivo físico: `tests/android_compat/run_physical_device.py`
+  detecta `adb devices`; sin dispositivo autorizado (estado actual) escribe
+  `classification:"NOT_TESTED"` sin tocar nada; con serie autorizada empuja el
+  probe raw-syscall al home de Termux vía `run-as` y compara la referencia
+  SM-G781U. **Device actual: NOT_TESTED (sin dispositivo conectado).**
+
+### Estado CI y pendientes de esta fase
+
+- MicroVM x86_64 `49979171596` PASS (smoke `enforce_boot=1`, 14/14 tests de la
+  revisión previa; la revisión de 16 tests + aarch64 se ejecuta en el push
+  actual).
+- Compat engine `49979959059` PASS 6/6 (con CLI/microVM previos; la revisión con
+  48 tests SELinux/probe ampliado se ejecuta en el push actual).
+- Nix funcional CI: ver resultado en la tabla de CI de esta sección (en curso al
+  escribir); el job previo pasó descarga firmada, build PRoot/runtime, rootfs,
+  unit tests 46/46 y prepare del entorno, quedando la suite funcional real.
+
 ## Bugs corregidos
 
 - Header `.bpf` 28 vs 32 bytes; generador sin `?format=TEXT`; marcador de

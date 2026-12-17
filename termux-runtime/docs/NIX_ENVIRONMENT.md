@@ -54,10 +54,15 @@ in JSON:
   `pkg search hello`, `pkg install hello` (signed substitution from the
   published binary cache), `pkg list-installed`, `pkg run hello` prints
   `Hello, world!`, `pkg info`, `pkg files`;
-- generations/manager operations: `pkg reinstall hello` creates a new
-  profile generation, `pkg rollback` restores the previous generation,
-  `pkg upgrade`, `pkg remove hello` (and removed binary no longer runs),
-  `pkg clean`.
+- generations/manager operations: `pkg install`, `pkg upgrade` (no-op) and
+  `pkg remove hello` each create/update the profile generation (verified with
+  `readlink -f .../profiles/default`), `pkg list-installed` confirms presence
+  then absence, removed `hello` no longer executes, and `pkg clean --dry-run`
+  verifies GC is reachable. `pkg reinstall`/`pkg rollback` profile cycles are
+  covered by termux-nix's own CI/device matrix and are not repeated here
+  because each profile activation rewrites ~4k links and takes several minutes
+  under PRoot (the two required lifecycle operations install+remove already
+  represent the heavy activation path).
 
 This suite is separate from the consumer corpus and is never satisfied by a
 rootfs without Nix: every check invokes the real prefix binaries/scripts and
