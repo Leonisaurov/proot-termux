@@ -91,7 +91,6 @@ jobs:
             --microvm-image "$RUNNER_TEMP/microvm-image" \
             --out "$RUNNER_TEMP/corpus-microvm.json"
       - name: Upload microVM image and smoke result
-      - name: Upload microVM image and smoke result
         if: always()
         uses: actions/upload-artifact@v4
         with:
