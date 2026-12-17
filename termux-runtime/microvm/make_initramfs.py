@@ -10,11 +10,12 @@ import sys
 
 def newc_entry(name, mode, data=b"", ino=0, rdevmajor=0, rdevminor=0, nlink=1):
     namebytes = name.encode() + b"\0"
+    # newc header: 6-byte magic "070701" + 13 8-hex-digit fields = 110 bytes.
     fields = [
-        0x070701, ino, mode, 0, 0, nlink, 0, len(data), 0, 0,
+        ino, mode, 0, 0, nlink, 0, len(data), 0, 0,
         rdevmajor, rdevminor, len(namebytes), 0,
     ]
-    header = b"".join(f"{v:08x}".encode() for v in fields)
+    header = b"070701" + b"".join(f"{v:08x}".encode() for v in fields)
     out = header + namebytes
     out += b"\0" * ((4 - (len(out) % 4)) % 4)
     out += data

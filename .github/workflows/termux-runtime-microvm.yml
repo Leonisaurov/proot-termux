@@ -35,7 +35,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/termux-runtime/microvm
-          key: microvm-kernel-6.6-v1-${{ hashFiles('termux-runtime/microvm/build-microvm.sh', 'termux-runtime/microvm/init.c', 'termux-runtime/microvm/make_initramfs.py', 'termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/plat_vendor_sepolicy.policy') }}
+          key: microvm-kernel-6.6-v2-${{ hashFiles('termux-runtime/microvm/build-microvm.sh') }}
       - name: Build minimal microVM image (Linux 6.6 + AOSP SELinux policy)
         run: bash termux-runtime/microvm/build-microvm.sh --out "$RUNNER_TEMP/microvm-image" --jobs 4
       - name: Boot and verify real SELinux enforcing (QEMU)
@@ -46,13 +46,16 @@ jobs:
             --json-out "$RUNNER_TEMP/microvm-smoke.json"
           cat "$RUNNER_TEMP/microvm-smoke.json"
       - name: Upload microVM image and smoke result
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: termux-runtime-microvm-x86_64
+          if-no-files-found: warn
           path: |
             ${{ runner.temp }}/microvm-image/bzImage
             ${{ runner.temp }}/microvm-image/initrd.gz
             ${{ runner.temp }}/microvm-image/microvm-init
             ${{ runner.temp }}/microvm-image/manifest.json
+            ${{ runner.temp }}/microvm-image/serial.log
             ${{ runner.temp }}/microvm-smoke.json
           retention-days: 30

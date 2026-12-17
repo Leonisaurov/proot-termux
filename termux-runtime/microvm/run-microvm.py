@@ -113,6 +113,13 @@ def main():
         with open(args.json_out, "w") as fh:
             json.dump(out, fh, indent=2, sort_keys=True)
             fh.write("\n")
+    serial_path = os.path.join(args.image, "serial.log")
+    try:
+        with open(serial_path, "w") as fh:
+            fh.write(text)
+    except OSError:
+        pass
+    out["serial_log"] = serial_path
     print(json.dumps(out, indent=2, sort_keys=True))
     return 0 if ok else 1
 
