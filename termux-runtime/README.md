@@ -24,6 +24,10 @@ efficiently as possible.
 ./termux env clean work --arch aarch64
 ./termux run --profile android -- bash
 ./termux run --profile android --android-api-level 35 -- getprop ro.build.version.sdk
+./termux run --profile android --fidelity fast -- bash -c 'id -u; getprop ro.build.version.sdk'
+./termux run --profile android --fidelity fast --selinux simulated -- sh -c 'ln a b'
+./termux policy info
+./termux compatibility report
 ./termux run --profile android --storage-dir "$HOME/shared-files" -- ls /storage/emulated/0
 ./termux run --isolated=landlock -- ./build-script.sh
 ./termux env export work work.tar.gz
@@ -83,10 +87,30 @@ guest filesystem view but is not a complete security sandbox.
 - [x] Limited Android compatibility profile for app identity, filesystem and
       process visibility, devices, SysV IPC, selected kernel interfaces, and
       a read-only `getprop` subset
+- [x] Native Android Compatibility Engine:
+      - [x] versioned precompiled seccomp app policy packs (pinned AOSP Bionic
+            allowlist + SM-G781U device deltas, x86_64/aarch64)
+      - [x] fast Android profile on ns backend: seccomp pack, app uid 10001,
+            minimal devices, fs isolation, read-only getprop
+            (`termux run --profile android --fidelity fast`)
+      - [x] Termux Nix M11 differential regression (openat2/fchmodat2 SIGSYS
+            vs portable fallback)
+      - [x] userspace SELinux policy evaluator via libsepol (simulation only)
+            + policy pack format/manifest/validator
+      - [x] Landlock write confinement in the ns launcher
+      - [x] hybrid PRoot seccomp fast path when the host has no seccomp filter
+      - [x] differential probe/runner, paired compatibility benchmarks,
+            selective CI workflow (not yet executed on GitHub)
+      - [ ] real AOSP SELinux policy pack, kernel BPF LSM backend, microVM
+            backend (investigated; fail closed, see docs)
 
 Read `docs/ARCHITECTURE.md` for the evidence-based decision record,
 `docs/EXPERIMENTS.md` for what was actually run, `docs/LIMITATIONS.md` for
-what is explicitly not true yet.
+what is explicitly not true yet, and `docs/ANDROID_COMPAT_ENGINE.md`,
+`docs/POLICY_PACKS.md`, `docs/DIFFERENTIAL_TESTS.md`,
+`docs/KERNEL_ACCELERATION.md`, `docs/PROGRESS.md` for the Android
+compatibility engine, policy packs, differential suite, kernel/microVM
+status and current progress/evidence.
 
 ## Build
 

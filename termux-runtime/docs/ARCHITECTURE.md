@@ -138,6 +138,38 @@ runs use PRoot's `--qemu-no-host-root` mode, which requires QEMU without
 bindings. This controls the guest filesystem view, not access to the host
 kernel or a complete security sandbox.
 
+### Android compatibility engine (additive, backend-independent)
+
+The engine layers profiles/policy packs, analysis, evaluation, enforcement,
+simulation, diagnostics and differential validation independently of the
+execution backend (details in `ANDROID_COMPAT_ENGINE.md`):
+
+- **Seccomp packs:** precompiled classic BPF binaries in
+  `policies/seccomp/` generated offline from pinned AOSP Bionic
+  `android13-release` allow/block lists and Linux v6.6 syscall tables, with
+  SM-G781U device deltas. `termux-exec-ns` installs the filter immediately
+  before `execve` after chroot and uid drop (`--seccomp-profile`), so the
+  fast ns backend keeps one process and native execution.
+- **Fast Android profile:** `--profile android --fidelity fast` selects ns,
+  app uid 10001, minimal devices, no host `/sys`, filesystem isolation,
+  read-only getprop bind, and the versioned seccomp pack; `--selinux
+  simulated` selects the hardlink-EACCES approximation variant. Explicit
+  `--selinux real` and `--fidelity microvm` fail closed.
+- **SELinux evaluator:** `src/termux-selinux.c` links libsepol statically
+  from a private build prefix and answers userspace policy questions
+  (AV/MLS/contexts), always classified `simulated`; never loads kernel
+  policy.
+- **Landlock for ns:** `termux-exec-ns --landlock-write` applies write
+  confinement after chroot/uid drop because an external wrapper cannot mount
+  the user namespace with `no_new_privs` already set.
+- **Hybrid PRoot:** `PROOT_NO_SECCOMP` is applied only when the host has an
+  active seccomp filter; on `Seccomp: 0` hosts the Android PRoot profile uses
+  PRoot's seccomp fast path while extension syscalls remain in the filter.
+- **Diagnostics:** `terminal doctor --json` adds `seccomp_filter`,
+  `selinux_evaluator`, `android_fast_profile`, `kvm`, `bpf_lsm`;
+  `termux policy info|validate|eval` and `termux compatibility report`
+  expose packs, simulation classification and the honest coverage matrix.
+
 ## 4. Non-goals kept non-goals (spec §2 compliance)
 
 - No CPU emulation for matching arches (ns backend is native exec).

@@ -53,6 +53,35 @@ in this session; pointers alone are marked [source].
   policy support and a worker pool architecture — deferred, not required for
   the desktop use case where namespaces work.
 
+## Android compatibility engine findings (2026-12-16)
+
+- **Bionic seccomp policy** [verified in source]: AOSP `android13-release`
+  Bionic commit `0b981d1ec055efa86d8a5d402cf1b3167ba10b`;
+  `SYSCALLS.TXT` minus `SECCOMP_BLOCKLIST_{APP,COMMON}` plus
+  `SECCOMP_ALLOWLIST_{APP,COMMON}` forms the app allowlist; unmatched
+  syscalls hit `SECCOMP_RET_TRAP` (SIGSYS), which explains why probing
+  newer syscalls expecting ENOSYS is fatal on Android (Termux Nix M11).
+- **Linux syscall tables** [verified]: pinned v6.6 commit
+  `ffc253263a1375a65fa6c9f62a893e9767fbebfa` for x86_64/i386/arm64/arm;
+  generated BPF packs are deterministic (~530–650 instructions).
+- **SELinux userspace** [verified]: libsepol/checkpolicy v3.12.1 built from
+  release tarballs (sha256 checked) in a private prefix; libsepol provides
+  policydb/sidtab/AV evaluation in userspace; the evaluator is a simulation,
+  not kernel traffic enforcement. AOSP `untrusted_app_27` policy allows
+  `execute_no_trans` on `app_data_file` for targetApi ≤28; device hardlink
+  denial is SELinux `EACCES`.
+- **Host capabilities** [verified local]: Linux 7.3.8 x86_64, `Seccomp: 0`,
+  unprivileged userns works, Landlock ABI 11; `/dev/kvm` present with QEMU
+  11.1.4; `/sys/kernel/security/lsm` lists `bpf` but
+  `unprivileged_bpf_disabled=2` and `bpf(BPF_PROG_LOAD)` returns EPERM, so
+  BPF LSM acceleration is not viable unprivileged. Host kernel does not
+  list SELinux in active LSMs, so a microVM needs its own SELinux-enabled
+  kernel image (see `KERNEL_ACCELERATION.md`).
+- **Samsung SM-G781U device reference** [documented in termux-nix]:
+  Android 13/API 33, targetSdk 28, kernel 4.19.113, aarch64, SELinux
+  Enforcing, `Seccomp: 2`; lethal syscall list vs graceful list recorded in
+  `docs/ANDROID-CONSTRAINTS.md`; exact errno unknown for 7 graceful syscalls.
+
 ## Cross-architecture
 
 - **QEMU user-mode** [implemented; AArch64 verified]: PRoot `-q` runs foreign

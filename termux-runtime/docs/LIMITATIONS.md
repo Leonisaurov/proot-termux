@@ -86,6 +86,46 @@
    with paired measurements; flagged for the CI harness rather than claimed
    as a property.
 
+18. **Android fast profile seccomp packs are scoped.** The shipped packs target
+    Android 13 / API 33 / targetSdk 28 Bionic allow-list semantics plus deltas
+    measured on one physical SM-G781U. Lethal syscalls (SIGSYS) and
+    `close_range` ENOSYS are verified; the exact errno/return for the other
+    device "graceful" syscalls is not recorded, so the pack returns ENOSYS
+    and the reference marks them approximated. Secondary 32-bit ABIs use the
+    AOSP allowlist without device deltas. Vendor-specific seccomp additions
+    are not modeled. Fast fidelity is rejected for foreign target
+    architectures (QEMU user-mode sees host syscalls), and requires
+    unprivileged user namespaces; failure never silently downgrades.
+19. **Fast Android profile is not full Android isolation.** It applies app
+    uid 10001, minimal devices, no host `/sys`, filesystem isolation and a
+    read-only getprop shim, but leaves the host `/proc` process view visible
+    and does not implement Binder, Android framework APIs, FUSE/scoped
+    storage, permission controller, or W^X enforcement. PRoot's proc filter
+    remains available on the hybrid profile.
+20. **`--selinux simulated` is an approximation, not SELinux.** It uses a
+    seccomp `RET_ERRNO(EACCES)` rule on `link`/`linkat` to model the measured
+    `untrusted_app` hardlink denial globally. `termux-selinux` and the SELinux
+    policy packs evaluate AV/MLS/context questions in userspace with libsepol
+    (`classification:"simulated"`); they do not apply labels, compute
+    `seapp_contexts`/`file_contexts`, run domain transitions, or load policy
+    into the kernel. `--selinux real` is rejected; no output claims enforcing
+    SELinux for the ns/fast/hybrid backends.
+21. **SELinux AOSP policy pack is pending.** The only shipped SELinux pack is
+    a synthetic fixture (not AOSP, `aosp_derived:false`); the pack format and
+    validator are ready for AOSP platform+vendor policies compiled in CI.
+22. **Kernel acceleration and microVM are not implemented.** BPF LSM is
+    listed by the local kernel but requires `CAP_BPF`/`CAP_SYS_ADMIN`;
+    unprivileged BPF is disabled (`unprivileged_bpf_disabled=2`,
+    `bpf(BPF_PROG_LOAD)` EPERM). `--fidelity kernel` and `--fidelity microvm`
+    fail closed. No Android-compatible kernel with SELinux enforcing or
+    microVM image pipeline exists yet; see `KERNEL_ACCELERATION.md`.
+23. **Hybrid PRoot seccomp fast path is conditional.** It is enabled only
+    when `/proc/self/status` reports `Seccomp: 0`; with a stacked host
+    seccomp filter PRoot keeps the full ptrace path so extension emulation is
+    not bypassed by `SECCOMP_RET_ERRNO` precedence. The hybrid profile still
+    does not enforce the seccomp policy packs or simulated SELinux (reported
+    as `UNSUPPORTED` by the differential suite).
+
 ## Infrastructure
 
 12. `ghcr.io/leonisaurov/package-builder` image inspection deferred (GHCR

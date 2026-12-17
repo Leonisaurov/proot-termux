@@ -70,9 +70,32 @@ separately in B1/B3; the 4 s is dominated by download (606 kB/s observed).
   persistent session (see `termux shell`); its amortized per-command cost
   approaches the host reference and will be measured in CI.
 
+## B6 — Android compatibility engine overhead (paired, local host 2026-12-16)
+
+Raw rows: `termux-runtime/docs/bench-compat-results.csv` (15 reps, x86_64
+Linux 7.3.8, unprivileged user, `Seccomp: 0`). Script:
+`termux-runtime/tests/bench_compat.py`.
+
+| Measurement | p50 | Notes |
+|---|---:|---|
+| ns launcher cold start (no profile) | 15.67 ms | direct `termux-exec-ns` into guest `true` |
+| ns launcher cold start + seccomp profile | 16.64 ms | +6.2% / ~1 ms; includes profile read/validate/prctl |
+| seccomp profile read/validate alone | 0.78 ms | `termux-seccomp --describe` |
+| guest `stat` microbench (no profile vs profile) | ~1.9 µs/op | delta within noise (-12% in this sample) |
+| guest `open+close` microbench | ~6.1 vs ~6.3 µs/op | ~+4% |
+| guest `getpid` microbench | ~0.55 µs/op | delta within noise |
+| `termux run --profile android --fidelity fast -- true` | 37.9 ms | includes bash CLI parsing + namespace + profile |
+| SELinux evaluator `info` / one-shot `eval` | 0.93 / 0.95 ms | libsepol loads fixture (2.7 KB) per process; simulated, not enforcement |
+
+Caveat: these are single-host paired medians with noisy microbench p95; treat
+syscall deltas as "single-digit percent / within noise" rather than exact,
+and re-run in the dedicated CI job before drawing general conclusions. The
+profile adds no persistent process and no per-run policy compilation.
+
 ## Reproduce
 
 ```bash
 TERMUX_RUNTIME_STORE=~/.termux-runtime termux setup
 bash termux-runtime/tests/bench_backends.sh
+python3 termux-runtime/tests/bench_compat.py --reps 15
 ```
