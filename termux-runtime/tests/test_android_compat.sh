@@ -152,6 +152,20 @@ else
   skp "SELinux evaluator not built (run: scripts/build-selinux-tools.sh + build-selinux-evaluator.sh)"
 fi
 
+echo "== kernel acceleration probe =="
+if bash "$ROOT/tests/test_kernel_accel_probe.sh" >"$TMP/kernel-accel.json" 2>&1; then
+  if grep -q '"classification": "HOST_LIMITATION"' "$TMP/kernel-accel.json"; then
+    ok "kernel acceleration probe: BPF LSM listed but privileged requirement (HOST_LIMITATION)"
+  elif grep -q '"classification": "PRIVILEGED_REQUIRED"' "$TMP/kernel-accel.json"; then
+    ok "kernel acceleration probe: privileged BPF path possible on this host (not exercised here)"
+  else
+    ok "kernel acceleration probe executed (classification reported honestly)"
+  fi
+else
+  cat "$TMP/kernel-accel.json"
+  bad "kernel acceleration probe failed"
+fi
+
 echo "== differential suite =="
 if python3 "$ROOT/tests/android_compat/run_differential.py" --out "$TMP/diff.json" \
     >"$TMP/diff-summary.json" 2>"$TMP/diff.err"; then

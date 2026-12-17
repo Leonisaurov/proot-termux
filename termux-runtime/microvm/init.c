@@ -129,22 +129,31 @@ static int load_policy_file(const char *path) {
     int in = open(path, O_RDONLY);
     if (in < 0) return -1;
     off_t size = lseek(in, 0, SEEK_END);
-    if (size <= 0) { close(in); errno = EINVAL; return -1; }
+    if (size <= 0 || size > 8 * 1024 * 1024) { close(in); errno = EINVAL; return -1; }
     if (lseek(in, 0, SEEK_SET) < 0) { close(in); return -1; }
-    int out = open("/selinux/load", O_WRONLY);
-    if (out < 0) { int e = errno; close(in); errno = e; return -1; }
-    char buf[16384];
-    int rc = 0;
-    for (;;) {
-        ssize_t n = read(in, buf, sizeof(buf));
-        if (n == 0) break;
-        if (n < 0) { if (errno == EINTR) continue; rc = -1; break; }
-        if (write_all_fd(out, buf, (size_t)n) < 0) { rc = -1; break; }
+    char *buf = malloc((size_t)size);
+    if (!buf) { close(in); errno = ENOMEM; return -1; }
+    size_t got = 0;
+    while (got < (size_t)size) {
+        ssize_t n = read(in, buf + got, (size_t)size - got);
+        if (n <= 0) { int e = n < 0 ? errno : EIO; free(buf); close(in); errno = e; return -1; }
+        got += (size_t)n;
     }
+    close(in);
+    /* selinuxfs/load parses the policy in a single write; chunked writes are
+     * interpreted as separate/truncated policies ("ebitmap: truncated map"). */
+    int out = open("/selinux/load", O_WRONLY);
+    if (out < 0) { int e = errno; free(buf); errno = e; return -1; }
+    ssize_t w = write(out, buf, (size_t)size);
     int saved = errno;
-    close(in); close(out);
-    errno = saved;
-    return rc;
+    free(buf);
+    close(out);
+    if (w != (ssize_t)size) {
+        if (w >= 0) saved = EIO;
+        errno = saved;
+        return -1;
+    }
+    return 0;
 }
 
 static void get_context(char *buf, size_t n) {
@@ -185,7 +194,7 @@ static void stage3_child(void) {
     /* Still permissive: console writes are allowed for this diagnostic only;
      * enforcement is enabled immediately afterwards for the real tests. */
     logmsg("MICROVM_APP_CONTEXT context=%s\n", ctx);
-    if (write_file("/selinux/enforce", "1", 1) < 0)
+    if (write_file_str_nul("/selinux/enforce", "1", 0) < 0)
         _exit(5);
     char enf[16] = {0};
     if (read_file_str("/selinux/enforce", enf, sizeof(enf)) < 0)
@@ -246,7 +255,7 @@ static void stage1_bootstrap(void) {
     logmsg("MICROVM_STAGE1 loaded=0\n");
 
     if (load_policy_file("/policy") < 0) die_msg("policy_load");
-    if (write_file("/selinux/enforce", "0", 1) < 0) die_msg("enforce_zero");
+    if (write_file_str_nul("/selinux/enforce", "0", 0) < 0) die_msg("enforce_zero");
 
     if (copy_self("/proc/self/exe", "/tmp/init_exec") < 0) die_msg("copy_init_exec");
     if (label_file("/tmp/init_exec", INIT_EXEC_CONTEXT) < 0) die_msg("label_init_exec");

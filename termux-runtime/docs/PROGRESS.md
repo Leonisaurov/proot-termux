@@ -42,9 +42,12 @@ y sesiones. Mantener actualizado con cada avance real.
 | `49947036715` | Termux runtime architecture matrix | PASS 4/4 |
 | `49947036806` | Android compatibility engine | FAIL solo en `aosp-selinux-pack`: el job no compilaba `termux-seccomp` y el test exigía `host-seccomp`; corregido en `58e66a14ad` (build.sh + skip honesto si falta helper) |
 | `49948013165` | Android compatibility engine | PASS 6/6 (policy-packs, host-seccomp x86_64/aarch64, selinux-evaluator, aosp-selinux-pack, fast-runtime-x86_64) |
-| `49948013148` | Termux runtime microVM image | primera imagen Linux 6.6 + smoke QEMU (en curso al escribir; actualizar con resultado) |
-| `49948582185` | Android compatibility engine | rerun tras commit `594efc84ce` (en curso) |
-| `49948582047` | Termux runtime architecture matrix | rerun tras commit `594efc84ce` (en curso) |
+| `49948013148` | Termux runtime microVM image | kernel 6.6 construido, boot falló: initramfs `newc` con header de 112 bytes (magic 8) -> panic VFS; corregido en `3db815b65c` |
+| `49948582185` | Android compatibility engine | PASS 6/6 |
+| `49948582047` | Termux runtime architecture matrix | PASS 4/4 |
+| `49949460060` | Android compatibility engine | PASS 6/6 (incluye Android 14 pack en `aosp-selinux-pack`) |
+| `49949673986` | Termux runtime microVM image | cancelado para corregir montaje de selinuxfs |
+| `49949877028` | Termux runtime microVM image | nuevo intento con initramfs válido y selinuxfs en directorio plano (resultado pendiente de actualizar) |
 
 ## Hallazgos verificados
 
@@ -135,17 +138,18 @@ y sesiones. Mantener actualizado con cada avance real.
 
 ## Resultados locales (2026-12-16/17)
 
-- `bash tests/test_android_compat.sh`: **32 passed, 0 failed, 0 skipped**
-  (incluye M11, kernel419 close_range/pidfd_open ENOSYS, hardlink estándar vs
-  simulado, AOSP 13/14 link denegado + execute permitido/denegado,
-  plan fast, PRoot híbrido, fails-closed).
+- `bash tests/test_android_compat.sh`: **33 passed, 0 failed, 0 skipped**
+  (incluye probe kernel accel, M11, kernel419 close_range/pidfd_open ENOSYS,
+  hardlink estándar vs simulado, AOSP 13/14 link denegado + execute
+  permitido/denegado, plan fast, PRoot híbrido, fails-closed).
 - `bash tests/test_selinux_evaluator.sh`: **14 passed, 0 failed**.
 - `python3 scripts/termux_policy.py validate --evaluator ...`: todos los
   packs, plan y decisiones AOSP targetSdk 28/29/30/32 reproducidos por el
   evaluador (PASS).
 - `bash tests/test_kernel_accel_probe.sh`: clasificación
   `HOST_LIMITATION` (BPF LSM listado, CAP_BPF/SYS_ADMIN ausentes,
-  `BPF_PROG_LOAD` EPERM también en userns).
+  `BPF_PROG_LOAD` EPERM también en userns); incluido en
+  `test_android_compat.sh`.
 - Bench (`docs/bench-compat-results.csv`, 9 reps): seccomp overhead
   5.7–7.1% en stat/open+close/getpid (bajo objetivo 10%), +1.0% cold start,
   plan SELinux simulado +4.5% en CLI fast, evaluador AOSP one-shot 18–22 ms

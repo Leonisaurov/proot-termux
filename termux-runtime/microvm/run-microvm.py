@@ -67,11 +67,15 @@ def main():
                 if not chunk:
                     break
                 buf += chunk
-                if args.marker.encode() in buf or b"MICROVM_ERROR " in buf or b"MICROVM_CHAIN_BAD " in buf:
-                    marker_seen = args.marker.encode() in buf
-                    # Allow a short moment for the final line, then stop QEMU.
-                    time.sleep(0.1)
-                    break
+                text_so_far = buf.decode("utf-8", errors="replace")
+                markers = [m for m in (args.marker, "MICROVM_ERROR ", "MICROVM_CHAIN_BAD ") if m in text_so_far]
+                if markers:
+                    m = markers[0]
+                    after = text_so_far.split(m, 1)[1]
+                    if "\n" in after:
+                        marker_seen = args.marker in text_so_far
+                        time.sleep(0.1)
+                        break
             if proc.poll() is not None:
                 # drain remaining output
                 try:
