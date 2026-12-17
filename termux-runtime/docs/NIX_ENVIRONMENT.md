@@ -79,3 +79,17 @@ the workflow requires `RESULTADO: PASS>=10 FAIL=0` with exit code 0.
 - physical-device validation remains `NOT_TESTED` unless an authorized device
   is attached (`tests/android_compat/run_physical_device.py` records this
   honestly; current runs have no device attached).
+
+## Verified CI result
+
+- Run `49982427544` (commit `2bab487df2`, `ubuntu-24.04`): **PASS**.
+- Bootstrap download verified: `bootstrap-x86_64.tar.gz: OK` (SHA-256
+  `d452fbf8…`), ed25519 manifest signature verified with the pinned key.
+- Pinned termux-nix repository unit tests: `Ran 46 tests ... OK`.
+- Real functional suite inside `termux run --env termux-nix --backend proot`:
+  `RESULTADO: PASS=30 FAIL=0`, `ok=True rc=0 elapsed=804.6s` (includes
+  signed `pkg update`, `pkg install hello`, `pkg run hello` ->
+  `Hello, world!`, info/files, new profile generations on install and remove,
+  `pkg upgrade` no-op, removal verification and `pkg clean --dry-run`).
+- Artifact `nix-functional-x86_64` (30-day retention) contains
+  `nix-functional.json` and the provenance `termux-nix-prepare.json`.

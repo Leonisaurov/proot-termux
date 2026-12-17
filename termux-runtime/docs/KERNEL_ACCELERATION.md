@@ -178,17 +178,25 @@ Seccomp inside the microVM:
 - Local KVM (Linux 7.3.8 host): smoke PASS with `enforce_boot=1`; exec tests
   16/16 PASS; `prep_ms≈38 ms`, `boot_ms≈1.09 s` for a trivial command
   (KVM), versus ~2.0 s before the enforcing/block-image redesign.
-- CI x86_64 `49979171596` PASS (TCG, explicit `HOST_LIMITATION`): smoke
-  `enforce_boot=1`, 14/14 exec tests (the 16-test revision is run on the
-  following push), corpus `microvm` PASS 10 / VERIFIED_KERNEL 1 / NOT_TESTED 3;
-  runs without unprivileged userns report fast environments `HOST_LIMITATION`.
+- CI final `49989108226` **PASS x86_64 + aarch64** (TCG, explicit
+  `HOST_LIMITATION`): smoke `enforce_boot=1` (x86_64 `boot_ms=2619.7`,
+  `prep_ms=67.7`; aarch64 `boot_ms=5314.4`, `prep_ms=48.1`), **16/16** exec
+  tests on both architectures (signals, file-based stdio evaluation, timeout
+  cleanup, per-inode labels, seccomp profiles, M11 probes), corpus `microvm`
+  PASS 10 / `VERIFIED_KERNEL` 1 / `NOT_TESTED` 3 on both (`failed=false`), and
+  fast environments `HOST_LIMITATION` 14/14 on runners without userns.
+  Local aarch64 cross-check with the downloaded arm64 `Image`/`initrd.gz` and
+  clang probe under `qemu-system-aarch64` TCG also passed (`close_range rc=0`,
+  context `untrusted_app_27`, `enforce_boot=1`).
+- aarch64: build support via `--arch aarch64` (arm64 defconfig kernel with
+  `SECURITY_NETWORK`, `SECURITY_SELINUX`, `LSM="lockdown,yama,selinux"`,
+  `EXT4_FS_SECURITY`, `VIRTIO_BLK`/`VIRTIO_MMIO`, PL011 console;
+  `qemu-system-aarch64 -M virt`; `ttyAMA0`; `virtio-blk-device` via
+  virtio-mmio; device lookup by ext4 volume label; `android13-app-target28-aarch64`
+  profile); dedicated `ubuntu-24.04-arm` CI job builds/boots/smoke/exec/corpus.
 - `termux doctor --json` reports `kvm`/`bpf_lsm`/`microvm_image` hints;
   `--fidelity microvm` dispatches with `--seccomp-profile` derived from
   `--android-kernel` and fails closed if image/rootfs are missing.
-- aarch64: build support via `--arch aarch64` (arm64 defconfig kernel,
-  `qemu-system-aarch64 -M virt`, `ttyAMA0`, `virtio-blk-device` via
-  virtio-mmio, device lookup by ext4 volume label, `android13-app-target28-aarch64`
-  profile); dedicated `ubuntu-24.04-arm` CI job builds/boots/smoke/exec/corpus.
 - Explicit limits: x86_64/aarch64 images only; rootfs is read-only (Nix store
   installation runs in a writable env/other backend); per-file labels are
   computed at image build from the AOSP tables and do not dynamically relabel

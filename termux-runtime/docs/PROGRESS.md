@@ -65,6 +65,18 @@ y sesiones. Mantener actualizado con cada avance real.
 | `49960942196` … `49966176772` | Termux runtime microVM image | iteraciones de microVM exec; fallos en mapeo uid/userns, labels 9p y handshake de enforcing; `49966176772` falló de forma intermitente en `read()` del pipe heredado (ver bugs) |
 | `49967423643` | Termux runtime microVM image | cancelado por `concurrency` al publicar el fix del handshake |
 | `49967638030` | Termux runtime microVM image | **PASS** (commit `1cb963cbbe`): smoke + `test_microvm_exec.sh` 7/7 + corpus con `VERIFIED_KERNEL`; KVM ausente en runner => TCG `HOST_LIMITATION` |
+| `49979171596` | Termux runtime microVM image | **PASS** (commit `5a1278c4f1`): arranque enforcing=1 sin ventana permisiva (`enforce_boot=1`), 14/14 exec tests previos, per-inode labels ext4, seccomp en microVM, corpus microVM |
+| `49979959059` | Android compatibility engine | **PASS 6/6** (commit `1742c56409`; CLI/microVM previos) |
+| `49982427530` | Android compatibility engine | **PASS 6/6** (commit `2bab487df2`): `test_selinux_context.sh` 48/48 (batch, AOSP14, 155 decisiones TRDC vs libsepol), probe de shim ampliado, 36/36 compat |
+| `49982427554` | Termux runtime architecture matrix | **PASS 4/4** (x86_64, aarch64, i686, armv7) |
+| `49982427544` | Termux runtime Nix functional suite | **PASS** (commit `2bab487df2`): bootstrap `m13` firmado verificado, unit tests termux-nix 46/46, suite funcional real **PASS=30 FAIL=0** (`elapsed=804.6s`) |
+| `49982427669` | Termux runtime microVM image | job x86_64 **PASS** (16/16 exec + corpus); job aarch64 falló en smoke por `mount_selinuxfs ENODEV` (defconfig arm64 sin `selinux` en `CONFIG_LSM`/`SECURITY_NETWORK`); corregido en `97ba07b952` |
+| `49983827483` | Termux runtime microVM image | aarch64 smoke falló tras activar SELinux con kernel sin `EXT4_FS_SECURITY` (`has no security xattr handler`, labels unlabeled); corregido en `c28a3ad7d8` |
+| `49986242774` | Termux runtime microVM image | aarch64: smoke PASS (enforcing=1), exec 10/16: falló el probe freestanding por `_start` aarch64 GCC (`naked` ignorado → SIGSEGV); corregido a asm superior (`8731b025a3`) y build clang/lld (`0a7148441c`) |
+| `49987774520` | Android compatibility engine | **PASS 6/6** (commit `8731b025a3`; probe aarch64 corregido) |
+| `49988529300` | Termux runtime microVM image | **PASS x86_64 + aarch64**: smoke `enforce_boot=1` (`boot_ms` TCG 2.33 s / 5.22 s, `prep_ms` 93/44 ms), 16/16 exec tests en ambas, per-inode labels, seccomp, señales/cleanup y corpus microVM 10 PASS/1 VERIFIED_KERNEL/3 NOT_TESTED (corpus aarch64 aún sin `microvm` por binario QEMU hardcodeado) |
+| `49989108068` | Android compatibility engine | **PASS 6/6** (commit `e6f86c500e`; corpus `microvm` arreglado para QEMU aarch64) |
+| `49989108226` | Termux runtime microVM image | **PASS x86_64 + aarch64** final: smoke `enforce_boot=1`, **16/16** tests exec en ambas, corpus con `microvm` PASS 10 / `VERIFIED_KERNEL` 1 / `NOT_TESTED` 3 también en aarch64 (`failed=false`), fast envs `HOST_LIMITATION` 14/14 |
 
 ## Hallazgos verificados
 
@@ -429,14 +441,32 @@ y sesiones. Mantener actualizado con cada avance real.
 
 ### Estado CI y pendientes de esta fase
 
-- MicroVM x86_64 `49979171596` PASS (smoke `enforce_boot=1`, 14/14 tests de la
-  revisión previa; la revisión de 16 tests + aarch64 se ejecuta en el push
-  actual).
-- Compat engine `49979959059` PASS 6/6 (con CLI/microVM previos; la revisión con
-  48 tests SELinux/probe ampliado se ejecuta en el push actual).
-- Nix funcional CI: ver resultado en la tabla de CI de esta sección (en curso al
-  escribir); el job previo pasó descarga firmada, build PRoot/runtime, rootfs,
-  unit tests 46/46 y prepare del entorno, quedando la suite funcional real.
+- MicroVM `49989108226` **PASS** x86_64 + aarch64: smoke con `enforce_boot=1`
+  (TCG: x86_64 `boot_ms=2619.7`, `prep_ms=67.7`; aarch64 `boot_ms=5314.4`,
+  `prep_ms=48.1`), **16/16** tests exec en ambas arquitecturas (incluyendo
+  seccomp letal/allowlist/kernel419/off, M11 rev1/rev2, señales, stdio file
+  based y cleanup), corpus `microvm` PASS 10 / `VERIFIED_KERNEL` 1 /
+  `NOT_TESTED` 3 en ambas (`failed=false`); fast envs en runners sin userns
+  reportan `HOST_LIMITATION` 14/14. Validación local adicional aarch64 con el
+  `Image`/`initrd.gz` descargados y probe clang: `RESULT name=close_range rc=0
+  errno=0`, contexto `untrusted_app_27`, `enforce_boot=1`, perfil aarch64.
+- Compat engine `49989108068` **PASS 6/6** (commit `e6f86c500e`): 48/48
+  `test_selinux_context.sh`, 155 decisiones TRDC/libsepol, shim simulado
+  ampliado, packs AOSP 13/14, matriz de arquitecturas `49982427554` 4/4.
+- Nix `49982427544` **PASS**: ver resumen en Prioridad 3 y
+  `NIX_ENVIRONMENT.md`.
+- Dispositivo físico: `adb devices` sin dispositivos conectados;
+  `run_physical_device.py` reporta `NOT_TESTED` (sin tocar el dispositivo).
+  Se deja listo para ejecución cuando haya acceso autorizado.
+- Nix funcional CI `49982427544` **PASS** (commit `2bab487df2`): descarga
+  firmada m13 SHA fijado, build PRoot/runtime, rootfs, tests unitarios del
+  repo termux-nix **46/46 OK**, prepare del entorno y suite funcional real
+  **30 PASS / 0 FAIL** en 804.6 s (`nix eval`, prefetch local, flake `termux`,
+  `pkg update/install/run/info/files/upgrade/remove/clean --dry-run`,
+  generaciones verificadas). El primer intento `49979959148` fue cancelado
+  tras 18 min por incluir reinstall+rollback pesados (cada activación de
+  perfil recorre ~4k enlaces); la suite acotada install+remove cubre el ciclo
+  de vida real sin exceder el timeout.
 
 ## Bugs corregidos
 

@@ -150,7 +150,8 @@ and data image construction before QEMU starts):
 |---|---:|---:|---|
 | KVM local x86_64 (Linux 7.3.8) smoke | ~30 ms | ~1.15 s | tiny fixture image; `enforce_boot=1` |
 | KVM local x86_64 exec (`true`) | 38 ms | 1.09 s | vs ~2.0 s for the earlier 9p/userns/permissive-handshake image |
-| TCG CI x86_64 (`49979171596`) | included | ~3-4 s (runner log) | functional only, `HOST_LIMITATION`, no KVM performance claim |
+| TCG CI x86_64 `49989108226` smoke | 67.7 ms | 2619.7 ms | functional only, `HOST_LIMITATION`, no KVM claim; 16/16 exec + corpus |
+| TCG CI aarch64 `49989108226` smoke | 48.1 ms | 5314.4 ms | functional only, `HOST_LIMITATION`; 16/16 exec + corpus |
 
 Reusable artifacts: labeled rootfs image built once (~3.8 s for 6643 inodes,
 294 MB rootfs -> 549 MB sparse ext4; reused across commands and CI cache);
