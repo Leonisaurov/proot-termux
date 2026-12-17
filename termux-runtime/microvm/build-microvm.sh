@@ -56,6 +56,7 @@ if [ ! -s "$KERNEL_CACHE" ]; then
     -e BINFMT_ELF -e BINFMT_SCRIPT -e AUDIT -e RD_XZ -e XZ_DEC \
     -e PCI -e VIRTIO -e VIRTIO_PCI -e VIRTIO_PCI_LEGACY \
     -e NET -e NET_9P -e NET_9P_VIRTIO -e 9P_FS -e 9P_FS_POSIX_ACL \
+    -e NAMESPACES -e USER_NS -e MULTIUSER \
     --set-val SECURITY_SELINUX_BOOTPARAM_VALUE 0 \
     -d MODULES -d DEBUG_INFO -d DEBUG_INFO_DWARF5 -d DRM -d SOUND
   make -C "$KSRC" O="$BDIR/out" olddefconfig >/dev/null

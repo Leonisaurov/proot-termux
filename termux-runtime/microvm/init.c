@@ -24,6 +24,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -98,6 +99,16 @@ static int write_file_str_nul(const char *path, const char *s, int nul) {
     int fd = open(path, O_WRONLY);
     if (fd < 0) return -1;
     int rc = write_all_fd(fd, s, strlen(s) + (nul ? 1 : 0));
+    int saved = errno;
+    close(fd);
+    errno = saved;
+    return rc;
+}
+
+static int write_map_file(const char *path, const char *content) {
+    int fd = open(path, O_WRONLY);
+    if (fd < 0) return -1;
+    int rc = write_all_fd(fd, content, strlen(content));
     int saved = errno;
     close(fd);
     errno = saved;
@@ -216,6 +227,20 @@ static int cmdline_has(const char *needle) {
     return strstr(buf, needle) != NULL;
 }
 
+static unsigned long cmdline_ulong(const char *key, unsigned long dflt) {
+    char buf[2048];
+    char *p;
+    if (read_file_str("/proc/cmdline", buf, sizeof(buf)) < 0)
+        return dflt;
+    p = strstr(buf, key);
+    if (!p)
+        return dflt;
+    p += strlen(key);
+    if (*p < '0' || *p > '9')
+        return dflt;
+    return strtoul(p, NULL, 10);
+}
+
 static int exec_mode_requested(void) {
     return cmdline_has("termux.mode=exec");
 }
@@ -331,8 +356,10 @@ static void write_result(int exit_code, int sig, const char *ctx, int err) {
     }
 }
 
-static void stage3_exec(void) {
+static void stage3_exec(const char *host_uid_arg, const char *host_gid_arg) {
     char ctx[256];
+    char mapbuf[128];
+    unsigned long host_uid, host_gid;
     char ack;
     struct request req;
     unsigned char *reqbuf = NULL;
@@ -347,11 +374,41 @@ static void stage3_exec(void) {
         _exit(2);
     }
     /* Match Android's zygote child: drop to the app UID in the zygote domain,
-     * then dyntransition into the app domain. Enforcing is enabled by the
-     * init-domain parent only after this child reports the verified context
+     * then dyntransition into the app domain. The 9p rootfs files are owned by
+     * the host QEMU user, so map guest uid 10001 to that host uid through an
+     * unprivileged user namespace: getuid() reports the Android app uid 10001
+     * while DAC owner checks still match the rootfs files. Enforcing is enabled
+     * by the init-domain parent after this child reports the verified context
      * (the app UID cannot write selinuxfs/enforce itself). */
-    if (setresgid(10001, 10001, 10001) != 0 || setresuid(10001, 10001, 10001) != 0) {
+    errno = 0;
+    host_uid = strtoul(host_uid_arg ? host_uid_arg : "", NULL, 10);
+    host_gid = strtoul(host_gid_arg ? host_gid_arg : "", NULL, 10);
+    if (errno != 0 || host_uid == 0 || host_gid == 0 ||
+        setresgid((gid_t)host_gid, (gid_t)host_gid, (gid_t)host_gid) != 0 ||
+        setresuid((uid_t)host_uid, (uid_t)host_uid, (uid_t)host_uid) != 0) {
+        write_result(127, 0, ctx, errno ? errno : EINVAL);
+        _exit(3);
+    }
+    if (unshare(CLONE_NEWUSER) != 0) {
         write_result(127, 0, ctx, errno);
+        _exit(3);
+    }
+    if (write_map_file("/proc/self/setgroups", "deny\n") != 0) {
+        write_result(127, 0, ctx, errno);
+        _exit(3);
+    }
+    snprintf(mapbuf, sizeof(mapbuf), "10001 %lu 1\n", host_uid);
+    if (write_map_file("/proc/self/uid_map", mapbuf) != 0) {
+        write_result(127, 0, ctx, errno);
+        _exit(3);
+    }
+    snprintf(mapbuf, sizeof(mapbuf), "10001 %lu 1\n", host_gid);
+    if (write_map_file("/proc/self/gid_map", mapbuf) != 0) {
+        write_result(127, 0, ctx, errno);
+        _exit(3);
+    }
+    if (getuid() != 10001 || getgid() != 10001) {
+        write_result(127, 0, ctx, EINVAL);
         _exit(3);
     }
     if (write_file_str_nul("/proc/self/attr/current", APP_CONTEXT, 1) < 0) {
@@ -507,6 +564,9 @@ static void stage2_exec_parent(void) {
      * parent switches enforcing after the app child reports its context. */
     int enforce_fd = open("/selinux/enforce", O_RDWR);
     if (enforce_fd < 0) die_msg("open_enforce");
+    char host_uid_arg[32], host_gid_arg[32];
+    snprintf(host_uid_arg, sizeof(host_uid_arg), "%lu", cmdline_ulong("termux.hostuid=", 0));
+    snprintf(host_gid_arg, sizeof(host_gid_arg), "%lu", cmdline_ulong("termux.hostgid=", 0));
     setup_exec_rootfs();
     if (chroot(ROOTFS_DIR) != 0) die_msg("chroot_rootfs");
     if (chdir("/") != 0) die_msg("chdir_rootfs");
@@ -521,7 +581,8 @@ static void stage2_exec_parent(void) {
         if (dup2(ready_pipe[1], 10) < 0 || dup2(go_pipe[0], 11) < 0) _exit(20);
         if (ready_pipe[1] != 10 && ready_pipe[1] != 11) close(ready_pipe[1]);
         if (go_pipe[0] != 10 && go_pipe[0] != 11) close(go_pipe[0]);
-        execl("/run/zygote_exec", "zygote_exec", "--stage3-exec", (char *)NULL);
+        execl("/run/zygote_exec", "zygote_exec", "--stage3-exec",
+              host_uid_arg, host_gid_arg, (char *)NULL);
         _exit(7);
     }
     close(ready_pipe[1]);
@@ -677,7 +738,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc > 1 && strcmp(argv[1], "--stage3-exec") == 0) {
-        stage3_exec();
+        stage3_exec(argc > 2 ? argv[2] : NULL, argc > 3 ? argv[3] : NULL);
         return 0;
     }
     stage1_bootstrap();

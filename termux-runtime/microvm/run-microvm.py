@@ -251,7 +251,8 @@ def run_exec(args):
         cmd += [
             "-virtfs", f"local,path={rootfs},mount_tag=rootfs,security_model=none,readonly=on,multidevs=remap",
             "-virtfs", f"local,path={ctl_dir},mount_tag=ctl,security_model=none,multidevs=remap",
-            "-append", "console=ttyS0 rdinit=/init panic=-1 quiet selinux=1 enforcing=0 termux.mode=exec",
+            "-append", (f"console=ttyS0 rdinit=/init panic=-1 quiet selinux=1 enforcing=0 "
+                         f"termux.mode=exec termux.hostuid={os.getuid()} termux.hostgid={os.getgid()}"),
         ]
         t0 = time.monotonic()
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
