@@ -1,0 +1,89 @@
+# Minimal SELinux fixture policy for termux-runtime's user-space evaluator
+# tests. Created for this test suite; it is NOT derived from AOSP policy.
+#
+# Compile with:
+#   checkpolicy -M -c 35 -o fixture.policy fixture.te
+#
+# The policy models a small subset of Android's public SELinux domains:
+#   - untrusted_app_27 (untrusted app domain)
+#   - shell           (shell domain)
+#   - kernel          (initial SID)
+#   - app_data_file   (app private data)
+#   - system_file     (system files)
+# Permissions on file/dir/process are intentionally narrow, and `link` is
+# never allowed so implicit-deny behaviour can be tested.
+
+class file
+class dir
+class process
+class fd
+class chr_file
+class unix_stream_socket
+
+sid kernel
+sid security
+
+class file { ioctl read write create getattr setattr lock append map unlink link rename execute execute_no_trans entrypoint open audit_access execmod }
+class dir { ioctl read write create getattr setattr lock search add_name remove_name reparent execute execute_no_trans entrypoint open audit_access }
+class process { fork transition sigchld sigkill sigstop signull signal ptrace getsched setsched getsession getpgid setpgid getcap setcap share getattr setexec setfscreate noatsecure siginh setrlimit rlimitinh dyntransition setcurrent execmem execstack execheap }
+class fd { use }
+class chr_file { ioctl read write getattr setattr open }
+class unix_stream_socket { connectto read write ioctl getattr setattr shutdown bind create listen accept getopt setopt }
+
+sensitivity s0;
+dominance { s0 }
+category c0;
+category c1;
+category c2;
+category c3;
+level s0:c0.c3;
+
+# Multi-category security (MCS/MLS): a source category set must dominate the
+# target category set to read/write files or directories.
+mlsconstrain file { read write execute execute_no_trans open getattr setattr create unlink rename link map }
+    l1 dom l2;
+mlsconstrain dir { read write search open getattr setattr add_name remove_name }
+    l1 dom l2;
+
+attribute domain;
+attribute file_type;
+
+type untrusted_app_27, domain;
+type shell, domain;
+type kernel, domain;
+type app_data_file, file_type;
+type system_file, file_type;
+
+role r;
+role object_r;
+role r types { untrusted_app_27 shell kernel };
+role object_r types { app_data_file system_file };
+
+# untrusted_app_27 -> app_data_file: files can be read/written/executed.
+# Note: `link` is deliberately absent (implicit deny).
+allow untrusted_app_27 app_data_file:file { read write execute execute_no_trans };
+allow untrusted_app_27 app_data_file:dir { read write search open getattr setattr add_name remove_name };
+allow untrusted_app_27 system_file:file { read open getattr execute execute_no_trans map };
+allow untrusted_app_27 self:process { fork sigchld sigkill sigstop signull signal getsched setsched getsession getpgid setpgid getattr };
+allow untrusted_app_27 self:fd use;
+allow untrusted_app_27 self:chr_file { read write getattr ioctl };
+allow untrusted_app_27 self:unix_stream_socket { read write getattr ioctl };
+
+# shell can execute untrusted_app_27 and transition into it.
+allow shell untrusted_app_27:file { read open getattr execute execute_no_trans entrypoint map };
+allow shell untrusted_app_27:process { transition sigchld sigkill signull signal };
+allow shell untrusted_app_27:dir { read open getattr search };
+allow shell app_data_file:dir { read open getattr search };
+allow shell app_data_file:file { read open getattr };
+allow shell system_file:file { read open getattr execute execute_no_trans map };
+allow shell self:process { fork sigchld sigkill sigstop signull signal getattr };
+
+type_transition shell untrusted_app_27:process untrusted_app_27;
+allow untrusted_app_27 untrusted_app_27:file entrypoint;
+allow untrusted_app_27 untrusted_app_27:process { transition dyntransition };
+
+user u roles r level s0 range s0 - s0:c0.c3;
+
+# Initial SID contexts.
+sid kernel u:r:kernel:s0 - s0:c0.c3
+sid security u:object_r:system_file:s0 - s0:c0.c3

@@ -1,0 +1,73 @@
+{
+  "id": "termux-runtime-selinux-fixture",
+  "version": "1.0.0",
+  "classification": "simulated",
+  "provenance": {
+    "origin": "created-for-tests",
+    "source": "termux-runtime/tests/selinux/fixture.te",
+    "aosp_derived": false,
+    "notes": "Synthetic minimal Android-like policy created for termux-runtime evaluator unit tests; not an AOSP platform policy and not extracted from any device."
+  },
+  "sha256": "dcee76ec7836cc84edf7276e0bc46b0a346910feaccea07693498c2a8ac892af",
+  "android_api": null,
+  "archs": [
+    "any"
+  ],
+  "domains": [
+    "untrusted_app_27",
+    "shell",
+    "kernel"
+  ],
+  "target_sdk": null,
+  "selinux_policy": {
+    "type": "kernel-binary",
+    "path": "../../../tests/selinux/fixture.policy",
+    "source": "../../../tests/selinux/fixture.te",
+    "version": 35,
+    "mls": true,
+    "sha256": "dcee76ec7836cc84edf7276e0bc46b0a346910feaccea07693498c2a8ac892af",
+    "size_bytes": 2734,
+    "compile_command": "checkpolicy -M -c 35 -o fixture.policy fixture.te"
+  },
+  "contexts": {
+    "untrusted_app_27": "u:r:untrusted_app_27:s0:c0,c1",
+    "shell": "u:r:shell:s0:c0,c1",
+    "app_data_file": "u:object_r:app_data_file:s0:c0,c1",
+    "system_file": "u:object_r:system_file:s0:c0,c1",
+    "valid_examples": [
+      "u:r:untrusted_app_27:s0:c0,c1",
+      "u:r:untrusted_app_27:s0:c0",
+      "u:object_r:app_data_file:s0:c0,c1"
+    ],
+    "invalid_examples": {
+      "unknown_category": "u:r:untrusted_app_27:s0:c9",
+      "unknown_type": "u:r:no_such_type:s0:c0",
+      "malformed": "garbage"
+    }
+  },
+  "limitations": [
+    "simulated evaluation only: never loads or enforces policy in the kernel",
+    "no libselinux, no kernel interface, no labeling or restorecon behavior",
+    "no seapp_contexts/file_contexts/genfscon/portcon label computation",
+    "boolean values come from the compiled policy; runtime toggles are not exposed",
+    "policy is synthetic and not tied to an Android API level or target SDK",
+    "evaluator binary links libsepol statically from a private build prefix"
+  ],
+  "validation_evidence": {
+    "script": "termux-runtime/tests/test_selinux_evaluator.sh",
+    "last_run": "2026-12-16",
+    "result": "13 passed, 0 failed",
+    "checks": [
+      "info JSON classification/engine/version/mls/counts/policy_sha256",
+      "eval read allowed exit 0",
+      "eval link denied exit 1 (implicit TE deny)",
+      "eval execute_no_trans allowed exit 0",
+      "eval mixed perms read+link reports denied_perms [link]",
+      "eval MLS/MCS mismatch denied by constraint exit 1",
+      "validate-context valid and invalid (category/type/malformed) contexts",
+      "allowed command lists effective permissions without link",
+      "exit 2 with JSON error for unknown permission and missing policy"
+    ],
+    "libsepol_version": "3.12.1"
+  }
+}
