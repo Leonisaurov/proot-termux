@@ -630,6 +630,7 @@ cmd_setup() {
     mkdir -p "$STORE/runtime/bin" "$STORE/runtime/lib" || return 1
     [ -x "$here/src/termux-landlock" ] && cp -f "$here/src/termux-landlock" "$STORE/runtime/bin/"
     [ -f "$here/src/import_env_archive.py" ] && cp -f "$here/src/import_env_archive.py" "$STORE/runtime/bin/"
+    [ -f "$here/scripts/termux_policy.py" ] && cp -f "$here/scripts/termux_policy.py" "$STORE/runtime/bin/"
     [ -f "$here/src/android-getprop.sh" ] && cp -f "$here/src/android-getprop.sh" "$STORE/runtime/bin/"
     [ -x "$here/src/termux-seccomp" ] && cp -f "$here/src/termux-seccomp" "$STORE/runtime/bin/"
     if [ -d "$here/policies/seccomp" ]; then
@@ -729,6 +730,7 @@ PW
   local here; here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   [ -x "$here/src/termux-landlock" ] && cp -f "$here/src/termux-landlock" "$STORE/runtime/bin/"
   [ -f "$here/src/import_env_archive.py" ] && cp -f "$here/src/import_env_archive.py" "$STORE/runtime/bin/"
+  [ -f "$here/scripts/termux_policy.py" ] && cp -f "$here/scripts/termux_policy.py" "$STORE/runtime/bin/"
   [ -f "$here/src/android-getprop.sh" ] && cp -f "$here/src/android-getprop.sh" "$STORE/runtime/bin/"
   [ -x "$here/src/termux-seccomp" ] && cp -f "$here/src/termux-seccomp" "$STORE/runtime/bin/"
   if [ -d "$here/policies/seccomp" ]; then

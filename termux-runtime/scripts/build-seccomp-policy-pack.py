@@ -92,12 +92,20 @@ def cache_dir(args):
     return os.path.join(base, "termux-runtime", "policy-sources")
 
 
+def source_url(name):
+    url = SOURCES[name]
+    if "googlesource.com" in url and "format=" not in url:
+        url += "?format=TEXT"
+    return url
+
+
 def fetch_sources(args):
     cdir = cache_dir(args)
     os.makedirs(cdir, exist_ok=True)
     contents = {}
     hashes = {}
-    for name, url in SOURCES.items():
+    for name in SOURCES:
+        url = source_url(name)
         path = os.path.join(cdir, name)
         is_googlesource = "googlesource.com" in url
         if not os.path.exists(path) and not args.offline:
@@ -412,7 +420,7 @@ def main():
         "generator": "scripts/build-seccomp-policy-pack.py",
         "bionic_commit": BIONIC_COMMIT,
         "linux_uapi_commit": LINUX_COMMIT,
-        "sources": [{"name": k, "url": SOURCES[k], "sha256": hashes[k]} for k in SOURCES],
+        "sources": [{"name": k, "url": source_url(k), "sha256": hashes[k]} for k in SOURCES],
         "profiles": profiles,
     }
     os.makedirs(args.out_dir, exist_ok=True)

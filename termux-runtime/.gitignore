@@ -6,3 +6,5 @@
 /src/bionic-probe-*
 /src/libuidshim-*.so
 /src/termux-selinux
+__pycache__/
+*.pyc
