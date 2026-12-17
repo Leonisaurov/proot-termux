@@ -162,6 +162,18 @@ Computes the resulting context from compiled `type_transition`/MLS rules
 }
 ```
 
+## Shipped packs
+
+- `fixture-pack/` — synthetic minimal fixture (`aosp_derived:false`) used by
+  evaluator unit tests.
+- `aosp-android13-plat-vendor-ts28/` — authentic AOSP Android 13 policy built
+  from pinned `system/sepolicy` and `external/selinux` sources by
+  `scripts/build-aosp-selinux-pack.py` (platform + AOSP generic vendor rules,
+  version 30, MLS/MCS). Contains `plat_sepolicy.policy`,
+  `plat_vendor_sepolicy.policy`, `manifest.json` with contexts/decisions for
+  targetSdk 28/29/30/32, and `backend-plan.env/.json` consumed by the fast
+  backend. See `docs/POLICY_PACKS.md` for details and reproducibility checks.
+
 ## Policy pack format
 
 A policy pack is a directory containing a `manifest.json` and the referenced

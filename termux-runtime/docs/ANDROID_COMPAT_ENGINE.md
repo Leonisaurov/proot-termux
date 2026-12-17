@@ -42,20 +42,27 @@ capability carries an honest classification.
 
 ## Seccomp profiles
 
-Profiles currently shipped:
+Profiles currently shipped (8 BPF packs):
 
-| Profile | Android | API | targetSdk | Arch | Notes |
+| Profile family | Android | API | targetSdk | Arch | Notes |
 |---|---|---|---|---|---|
-| `android13-app-target28-x86_64` | 13 | 33 | 28 | x86_64 (+i686 secondary) | AOSP Bionic allowlist + device-measured deltas |
-| `android13-app-target28-x86_64-simulated-selinux` | 13 | 33 | 28 | x86_64 (+i686) | adds hardlink EACCES approximation |
-| `android13-app-target28-aarch64` | 13 | 33 | 28 | aarch64 (+arm secondary) | same, for arm64 hosts |
-| `android13-app-target28-aarch64-simulated-selinux` | 13 | 33 | 28 | aarch64 (+arm) | adds hardlink EACCES approximation |
+| `android13-app-target28-<arch>` | 13 | 33 | 28 | x86_64/i686, aarch64/arm | faithful AOSP Bionic allowlist; allowlisted syscalls reach the guest kernel |
+| `android13-app-target28-<arch>-simulated-selinux` | 13 | 33 | 28 | same | AOSP-policy-derived `link`/`linkat` -> `EACCES` (global approximation) |
+| `android13-app-target28-<arch>-kernel419` | 13 | 33 | 28 | same | emulates Linux 4.19 gaps: `close_range`/`pidfd_open` -> `ENOSYS` |
+| `android13-app-target28-<arch>-kernel419-simulated-selinux` | 13 | 33 | 28 | same | kernel419 gaps + hardlink denial |
 
-The filter is a compact balanced decision tree (~530–650 BPF instructions)
-with two AUDIT_ARCH sections. Syscalls not allowed by the policy return
-`SECCOMP_RET_TRAP` (SIGSYS). Device-measured lethal syscalls explicitly trap;
-device graceful syscalls return `ENOSYS` (exact errno for all but
-`close_range` is approximated; see `PROGRESS.md` and the reference JSON).
+The filter is a compact balanced decision tree (~500–630 BPF instructions)
+with two AUDIT_ARCH sections. Syscalls not allowed by the AOSP policy return
+`SECCOMP_RET_TRAP` (SIGSYS). The 12 measured lethal syscalls are verified to
+be outside the AOSP allowlist; the 8 "graceful" syscalls (`close_range`,
+`statx`, `memfd_create`, `copy_file_range`, `membarrier`, `capget`,
+`renameat2`, `pidfd_open`) are **allowlisted** by AOSP Bionic
+(`SECCOMP_ALLOWLIST_COMMON.TXT` / `SYSCALLS.TXT`), so the faithful profile
+lets the kernel decide. On the reference Linux 4.19 device those return
+ENOSYS/success depending on kernel version (`close_range`/`pidfd_open` are
+absent from 4.19 and return ENOSYS); the `-kernel419` variant reproduces
+those kernel gaps explicitly while `--android-kernel host` keeps host-kernel
+semantics (e.g., `close_range` succeeds on Linux 7.3).
 
 ## SELinux evaluator
 
@@ -67,11 +74,17 @@ changes host policy, does not execute transitions, and does not label files.
 The fixture policy under `tests/selinux/` is synthetic test data, not AOSP
 policy.
 
-Real AOSP policy packs are not yet shipped: constructing them requires
-building platform + vendor policy with pinned AOSP sources in CI. The pack
-format and validator support adding them without changing the evaluator or
-CLI. All evaluator output carries `"classification":"simulated"` and
-`"engine":"libsepol"`.
+Authentic AOSP Android 13 policy packs are now built from pinned sources by
+`scripts/build-aosp-selinux-pack.py` (see `POLICY_PACKS.md`):
+`aosp-android13-plat-vendor-ts28` ships `plat_sepolicy.policy` (platform) and
+`plat_vendor_sepolicy.policy` (platform + AOSP generic vendor rules), policy
+version 30, MLS/MCS, with contexts derived from AOSP `seapp_contexts` /
+`file_contexts` and decisions evaluated for `untrusted_app_27` (targetSdk 28)
+and newer target SDK domains. All evaluator output carries
+`"classification":"simulated"` and `"engine":"libsepol"`; the fast backend
+consumes the pack's `backend-plan.env` (AOSP-policy-derived hardlink denial +
+targetSdk 28 execute allowance) and reports the pack id/hash in its
+`android-compat:` line.
 
 ## CLI
 
@@ -83,8 +96,15 @@ termux run -- uname -a
 # minimal devices + filesystem isolation + read-only getprop
 termux run --profile android --fidelity fast -- bash -c 'id -u; getprop ro.build.version.sdk'
 
-# simulated SELinux hardlink denial (reported as simulation, never enforcing)
+# simulated SELinux hardlink denial driven by the AOSP policy backend plan
 termux run --profile android --fidelity fast --selinux simulated -- bash -c 'ln a b'
+
+# reproduce Linux 4.19 kernel gaps explicitly (close_range/pidfd_open ENOSYS)
+termux run --profile android --fidelity fast --android-kernel 4.19 -- uname -m
+
+# minimal QEMU microVM image smoke test (real SELinux enforcing, no GUI)
+termux microvm status
+termux microvm test --image /path/to/image --mode auto
 
 # existing default for --profile android remains the PRoot hybrid profile
 termux run --profile android -- getprop ro.build.version.sdk
@@ -113,9 +133,9 @@ not claim enforcing SELinux without a real SELinux-enforcing backend.
 | Device graceful syscalls -> ENOSYS | verified for close_range, approximated for the rest | reference JSON confidence fields |
 | Simulated hardlink denial -> EACCES | verified | ns-fast-selinux-sim passes 24/24 |
 | SELinux policy evaluator (libsepol) | verified on fixture | 14/14 tests, simulated classification |
-| Real AOSP policy pack | pending | needs CI policy compile (format ready) |
-| Real SELinux enforcing | not implemented | requires optional microVM backend |
+| Real AOSP policy pack | verified in CI (`aosp-selinux-pack` job) | AOSP 13 platform+generic vendor, evaluator reproduces manifest decisions for targetSdk 28/29/30/32 |
+| Real SELinux enforcing | verified in minimal QEMU microVM smoke image | independent Linux 6.6 kernel + AOSP policy, kernel denies `link()` with EACCES in `untrusted_app_27` |
 | ns backend Landlock write confinement | verified locally | rootfs/storage writes + read-only storage denial |
-| PRoot hybrid seccomp fast path | verified locally | `Seccomp: 0` host, ~22 ms vs ~30 ms startup, extension emulation intact |
-| Kernel BPF LSM acceleration | investigated, not viable unprivileged | see `KERNEL_ACCELERATION.md` |
-| MicroVM backend | designed only, fails closed | see `KERNEL_ACCELERATION.md` |
+| PRoot hybrid seccomp fast path | verified locally + CI | `Seccomp: 0` host, ~22 ms vs ~30 ms startup, extension emulation intact |
+| Kernel BPF LSM acceleration | controlled probe: HOST_LIMITATION | `bpf_lsm` listed, `unprivileged_bpf_disabled=2`, `BPF_PROG_LOAD` EPERM (also in userns) |
+| MicroVM arbitrary command backend | still pending | first image verifies boot+enforcing; `--fidelity microvm` still fails closed, `termux microvm test` verifies image |

@@ -49,6 +49,17 @@ def find_helper(name, store):
     return None
 
 
+def unshare_ok(rootfs):
+    if not os.path.isfile(os.path.join(rootfs, "system/bin/linker64")):
+        return False
+    try:
+        return subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "--", "true"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=10).returncode == 0
+    except Exception:
+        return False
+
+
 def parse_bench(stdout):
     for line in stdout.splitlines():
         if line.startswith("BENCH "):
@@ -169,6 +180,8 @@ def main():
             vals.append(d)
         add("policy-pack", "seccomp profile read/validate", "ms", vals,
             "offline BPF pack; no runtime compilation")
+    aosp_policy = os.path.join(RUNTIME_DIR, "policies", "selinux",
+                               "aosp-android13-plat-vendor-ts28", "plat_vendor_sepolicy.policy")
     if selinux_eval and os.path.isfile(FIXTURE_POLICY):
         vals_info, vals_eval = [], []
         for _ in range(args.reps):
@@ -185,6 +198,44 @@ def main():
             "fixture 2.7 KB; simulated evaluation, no kernel policy")
         add("selinux-evaluator", "eval decision (one-shot CLI)", "ms", vals_eval,
             "includes process start + policy load; not an enforcement path")
+    if selinux_eval and os.path.isfile(aosp_policy):
+        vals_info, vals_eval = [], []
+        for _ in range(args.reps):
+            d, rc, out, err = time_cmd([selinux_eval, "info", "--policy", aosp_policy])
+            assert rc == 0, err
+            vals_info.append(d)
+            d, rc, out, err = time_cmd([
+                selinux_eval, "eval", "--policy", aosp_policy,
+                "--source", "u:r:untrusted_app_27:s0:c512,c768",
+                "--target", "u:object_r:app_data_file:s0:c512,c768",
+                "--class", "file", "--perm", "read", "--perm", "execute_no_trans", "--perm", "link"])
+            assert rc in (0, 1), err
+            vals_eval.append(d)
+        add("selinux-evaluator", "AOSP 13 policy load (info)", "ms", vals_info,
+            "571 KB combined AOSP platform+vendor policy; simulated")
+        add("selinux-evaluator", "AOSP 13 eval decision (one-shot CLI)", "ms", vals_eval,
+            "Termux targetSdk28 context; read/execute_no_trans/link decision")
+
+    # Fast Android profile startup: selinux disabled vs simulated (plan + variant).
+    if unshare_ok(rootfs):
+        cli_off, cli_sim = [], []
+        for i in range(min(args.reps, 9)):
+            def run_cli(extra):
+                cmd = [cli, "run", "--profile", "android", "--fidelity", "fast"] + extra + ["--", "true"]
+                d, rc, out, err = time_cmd(cmd)
+                if rc != 0:
+                    raise RuntimeError(f"termux fast profile failed: {err[-300:]}")
+                return d
+            if i % 2 == 0:
+                cli_off.append(run_cli([])); cli_sim.append(run_cli(["--selinux", "simulated"]))
+            else:
+                cli_sim.append(run_cli(["--selinux", "simulated"])); cli_off.append(run_cli([]))
+        add("termux-cli", "fast profile selinux=off", "ms", cli_off)
+        add("termux-cli", "fast profile selinux=simulated (+AOSP plan)", "ms", cli_sim,
+            "sources backend-plan.env and selects AOSP-derived simulated seccomp variant")
+        med_off = statistics.median(cli_off); med_sim = statistics.median(cli_sim)
+        add("termux-cli", "simulated SELinux plan overhead", "%",
+            [(med_sim - med_off) / med_off * 100.0], "median paired delta")
 
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     with open(args.out, "w", newline="") as fh:

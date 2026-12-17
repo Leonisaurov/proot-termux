@@ -61,9 +61,31 @@ in this session; pointers alone are marked [source].
   `SECCOMP_ALLOWLIST_{APP,COMMON}` forms the app allowlist; unmatched
   syscalls hit `SECCOMP_RET_TRAP` (SIGSYS), which explains why probing
   newer syscalls expecting ENOSYS is fatal on Android (Termux Nix M11).
+- **Graceful syscall correction** [verified in source]: the 8 device
+  "graceful" syscalls are in `SECCOMP_ALLOWLIST_COMMON.TXT` or
+  `SYSCALLS.TXT` (`close_range`, `copy_file_range`, `membarrier` in the
+  allowlist-common file; `statx`, `memfd_create`, `capget`, `renameat2`,
+  `pidfd_open` in SYSCALLS). The device kernel 4.19 lacks `close_range` and
+  `pidfd_open`, so they returned ENOSYS there; the faithful profile must
+  allow them and let the guest kernel decide. The `-kernel419` variant
+  reproduces the 4.19 gaps explicitly.
+- **Authentic AOSP SELinux policy** [verified in CI]: pinned `system/sepolicy`
+  commit `6f6029407a5e7059e2ae2ac2e6cfd0c9b4e00509` and
+  `external/selinux` v3.3 commit
+  `485bf1839c176d68f2552912afee391de83c9714`; AOSP checkpolicy truncates
+  32-bit ioctl xperm constants to the low 16 bits (driver/function) as the
+  kernel uses them, while upstream checkpolicy 3.12 rejects >0xffff values.
+  The resulting version-30 policy evaluates `untrusted_app_27` (targetSdk 28):
+  `execute_no_trans` on app_data_file allowed, `link` denied (TE);
+  `untrusted_app_30` denies `execute_no_trans` (W^X), matching AOSP.
+- **MicroVM bootstrap** [verified in CI]: AOSP policy allows
+  `kernel --init_exec--> init`, `init --zygote_exec--> zygote`, and
+  `zygote appdomain:process dyntransition`; `untrusted_app_27` cannot write
+  console_device in evaluator output, so the smoke image reports results via
+  exit status to the init domain.
 - **Linux syscall tables** [verified]: pinned v6.6 commit
   `ffc253263a1375a65fa6c9f62a893e9767fbebfa` for x86_64/i386/arm64/arm;
-  generated BPF packs are deterministic (~530–650 instructions).
+  generated BPF packs are deterministic (~500–630 instructions).
 - **SELinux userspace** [verified]: libsepol/checkpolicy v3.12.1 built from
   release tarballs (sha256 checked) in a private prefix; libsepol provides
   policydb/sidtab/AV evaluation in userspace; the evaluator is a simulation,

@@ -1,8 +1,10 @@
 # Kernel acceleration and microVM — investigation record
 
-Status: investigated; neither backend is enabled by default or claimed as
-implemented. `--fidelity kernel` and `--fidelity microvm` currently fail
-closed with a clear message (no silent fallback).
+Status: BPF LSM remains investigated/unavailable unprivileged. A first
+minimal microVM image now exists (`microvm/`, built in CI) and is verified
+for real SELinux enforcing in the `untrusted_app_27` domain; arbitrary
+command execution through `--fidelity microvm` is still pending and fails
+closed. `--fidelity kernel` fails closed.
 
 ## BPF LSM / kernel-side policy
 
@@ -39,6 +41,34 @@ Conclusion:
   libsepol evaluator answers label questions in userspace for diagnostics and
   policy packs.
 
+### Controlled probe (`tests/test_kernel_accel_probe.sh`)
+
+The probe never loads a program: it reads `/sys/kernel/security/lsm`,
+`unprivileged_bpf_disabled`, `CapEff`, and attempts a zeroed
+`bpf(BPF_PROG_LOAD)` in a child (and inside an unprivileged user namespace).
+Local result:
+
+```json
+{
+  "arch": "x86_64",
+  "lsm": "capability,landlock,lockdown,yama,bpf",
+  "bpf_lsm_listed": true,
+  "unprivileged_bpf_disabled": "2",
+  "cap_eff": "0000000000000000",
+  "has_cap_bpf": false,
+  "has_cap_sys_admin": false,
+  "bpf_prog_load_probe": "errno=1(Operation not permitted)",
+  "userns_root_bpf_prog_load_probe": "errno=1(Operation not permitted)",
+  "classification": "HOST_LIMITATION"
+}
+```
+
+Entering a user namespace (even as namespace root) does not grant
+init-namespace `CAP_BPF`; the privileged path is therefore not viable
+without administrative changes (not authorized). Benefits vs the hybrid
+backend cannot be measured without a runnable implementation; the probe
+classifies the path as `HOST_LIMITATION` rather than claiming support.
+
 ## MicroVM (maximum fidelity, optional)
 
 Candidate engines evaluated from documentation and host availability:
@@ -49,27 +79,42 @@ Candidate engines evaluated from documentation and host availability:
 | Firecracker | small, fast boot, snapshots | limited virtio devices, requires matching Linux kernel, not Android kernel out of the box, KVM required |
 | crosvm | Rust virtio, snapshot support, Android-adjacent | heavier build/integration, also KVM-focused |
 
-Why no microVM image is shipped yet:
+### First minimal image (implemented in `microvm/`, built in CI)
 
-- A faithful microVM needs an Android-compatible kernel with SELinux enabled,
-  an AOSP/vendor policy compiled for that kernel, an enforcing init that
-  transitions to the Termux app domain, Bionic `/system` + Termux rootfs, and
-  a host-guest command channel. The development host kernel's active LSMs
-  (`capability,landlock,lockdown,yama,bpf`) do not include SELinux, so it
-  cannot serve as the guest kernel; building Android/Linux kernels and policy
-  images belongs in CI, not on the laptop, and requires a versioned image
-  pipeline that does not exist yet.
-- Required image contract for a future backend:
-  - `$STORE/microvm/<arch>/{kernel,initrd|rootfs,manifest.json}`;
-  - manifest declares kernel version, Android release/API, target SDK,
-    SELinux policy sha256, expected `getenforce`/context, and command channel;
-  - backend probes `/dev/kvm`, refuses without KVM unless explicitly allowed
-    to fall back (never silently), boots ephemeral or snapshot-restored guest,
-    runs the command inside the Termux app domain, verifies
-    `/proc/self/attr/current` is not privileged, and tears down.
-- Current behavior: `termux run --profile android --fidelity microvm ...`
-  exits with "not available ... no silent fallback"; `termux doctor --json`
-  exposes `kvm` and `bpf_lsm` fields for future selection.
-- Next steps: add an opt-in CI workflow that builds a pinned kernel + minimal
-  SELinux policy + initramfs from pinned sources, verifies enforcing inside
-  the guest, and publishes a versioned artifact consumed by this contract.
+`microvm/build-microvm.sh` builds a pinned independent Linux 6.6 kernel
+(`x86_64_defconfig` plus SELinux/SELINUX_DEVELOP/TMPFS_XATTR/initramfs,
+SHA-256 verified tarball), a static init (`microvm/init.c`), and a
+deterministic cpio+gzip initramfs carrying the authentic
+`aosp-android13-plat-vendor-ts28/plat_vendor_sepolicy.policy`. The image is
+built by `.github/workflows/termux-runtime-microvm.yml` and uploaded as an
+artifact (`bzImage`, `initrd.gz`, `microvm-init`, `manifest.json`).
+
+Boot flow in the smoke image:
+
+1. init starts in the kernel domain, loads the AOSP policy into selinuxfs,
+   creates tmpfs files labeled `init_exec`, `zygote_exec`, and
+   `app_data_file:s0:c512,c768` (permissive only during bootstrap setup).
+2. exec of `init_exec` -> `u:r:init:s0`; init forks and execs `zygote_exec`
+   -> `u:r:zygote:s0`; zygote writes `u:r:untrusted_app_27:s0:c512,c768` to
+   `/proc/self/attr/current` (all transitions are allowed by the AOSP policy).
+3. The child writes `1` to `/sys/fs/selinux/enforce` and runs tests under
+   real kernel SELinux enforcing: read an `app_data_file` succeeds, create in
+   the app data dir succeeds, `link()` fails with `EACCES`; the child encodes
+   the result in its exit status and the parent in init domain prints
+   `MICROVM_RESULT` to the console.
+
+`microvm/run-microvm.py` boots it with QEMU (`-m 128M -smp 1`, no GUI) and
+reports `accel=kvm` or `accel=tcg` with an explicit `HOST_LIMITATION` if KVM
+is absent (TCG is a functional smoke only, never a performance claim).
+`termux microvm test --image DIR` wraps the runner.
+
+Still pending for a full `--fidelity microvm` backend:
+
+- run an arbitrary Termux Bionic command (needs Termux rootfs/9p or virtio
+  transport and a command protocol; the current image only proves the
+  kernel+policy+domain enforcement path);
+- snapshot-restore modality (QEMU qcow2/savevm or migration snapshot) and
+  optional persistent session;
+- larger AOSP/Bionic rootfs image and faster boot measurements on KVM;
+- `--fidelity microvm` continues to fail closed until the command channel is
+  implemented; `termux doctor --json` reports `kvm`/`bpf_lsm` hints.

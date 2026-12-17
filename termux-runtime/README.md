@@ -27,6 +27,9 @@ efficiently as possible.
 ./termux run --profile android --fidelity fast -- bash -c 'id -u; getprop ro.build.version.sdk'
 ./termux run --profile android --fidelity fast --selinux simulated -- sh -c 'ln a b'
 ./termux policy info
+./termux policy validate
+./termux policy plan
+./termux microvm test --image /path/to/microvm-image
 ./termux compatibility report
 ./termux run --profile android --storage-dir "$HOME/shared-files" -- ls /storage/emulated/0
 ./termux run --isolated=landlock -- ./build-script.sh
@@ -96,13 +99,17 @@ guest filesystem view but is not a complete security sandbox.
       - [x] Termux Nix M11 differential regression (openat2/fchmodat2 SIGSYS
             vs portable fallback)
       - [x] userspace SELinux policy evaluator via libsepol (simulation only)
-            + policy pack format/manifest/validator
+            + authentic AOSP Android 13 platform+generic vendor policy pack
+            (version 30, targetSdk 28/29/30/32 decisions, reproducible CI build)
       - [x] Landlock write confinement in the ns launcher
       - [x] hybrid PRoot seccomp fast path when the host has no seccomp filter
+      - [x] Linux 4.19 kernel-gap seccomp variants (`--android-kernel 4.19`)
       - [x] differential probe/runner, paired compatibility benchmarks,
-            selective CI workflow (not yet executed on GitHub)
-      - [ ] real AOSP SELinux policy pack, kernel BPF LSM backend, microVM
-            backend (investigated; fail closed, see docs)
+            selective CI workflows (compat + QEMU matrix passing on GitHub)
+      - [x] minimal QEMU microVM smoke image (independent Linux 6.6 kernel,
+            real SELinux enforcing in untrusted_app_27 via AOSP policy)
+      - [ ] microVM arbitrary command/rootfs transport and snapshots, kernel
+            BPF LSM backend (privileged requirement; see docs)
 
 Read `docs/ARCHITECTURE.md` for the evidence-based decision record,
 `docs/EXPERIMENTS.md` for what was actually run, `docs/LIMITATIONS.md` for

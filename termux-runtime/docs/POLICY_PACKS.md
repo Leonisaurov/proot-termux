@@ -38,7 +38,45 @@ each invocation.
     (`syscall_64.tbl`, `syscall_32.tbl`, `arm/tools/syscall.tbl`,
     `asm-generic/unistd.h`).
 
+Seccomp profiles now include `-simulated-selinux` and `-kernel419` variants
+for both architectures (8 profiles). The `-kernel419` variants emulate only
+syscalls absent from Linux 4.19 among those allowlisted by AOSP
+(`close_range`, `pidfd_open`) as `ENOSYS`; the base profiles leave allowlisted
+syscalls to the guest kernel. The generator asserts that the measured lethal
+syscalls are outside the AOSP allowlist and the 8 graceful syscalls are inside
+it, failing loudly if a source pin changes those assumptions.
+
 ## SELinux packs
+
+### Shipped AOSP pack: `aosp-android13-plat-vendor-ts28`
+
+Built by `scripts/build-aosp-selinux-pack.py` from pinned AOSP `android13-release`
+sources (platform `system/sepolicy` commit
+`6f6029407a5e7059e2ae2ac2e6cfd0c9b4e00509`, Android `external/selinux` v3.3
+commit `485bf1839c176d68f2552912afee391de83c9714`; source tree SHA-256 digests
+recorded in manifest). Contents:
+
+- `plat_sepolicy.policy` — AOSP platform `public+private` compiled with AOSP
+  checkpolicy `-M -c 30` (policy version 30, MLS, 1 sensitivity, 1024 cats).
+- `plat_vendor_sepolicy.policy` — platform plus AOSP generic `vendor/*` rules.
+- `manifest.json` — provenance, source digests, contexts derived from AOSP
+  `private/seapp_contexts` / `private/file_contexts`, decisions matrix for
+  targetSdk 28 (`untrusted_app_27`), 29 (`untrusted_app_29`), 30
+  (`untrusted_app_30`), 32 (`untrusted_app`), limitations, validation checks.
+- `backend-plan.env` / `.json` — decisions consumed by the fast backend:
+  targetSdk 28 `untrusted_app_27` context
+  `u:r:untrusted_app_27:s0:c512,c768`, `link` denied (TE), `execute_no_trans`
+  on `app_data_file` allowed, system file read allowed, app data write allowed.
+- Reproducibility: `build-aosp-selinux-pack.py --check` rebuilds from cache and
+  compares all outputs byte-for-byte; `termux_policy.py validate --evaluator`
+  independently re-evaluates every manifest decision with `termux-selinux`.
+- Verified AOSP differences: targetSdk 30 (`untrusted_app_30`) denies
+  `execute_no_trans` on `app_data_file` (W^X), matching the platform policy
+  and why Termux targets SDK 28.
+
+The pack remains `classification:"simulated"` for userspace evaluation. Real
+kernel enforcement is only performed by the opt-in microVM image, which loads
+this same compiled policy.
 
 - Location: `termux-runtime/policies/selinux/<pack-id>/manifest.json` plus
   the compiled policy binary inside the pack directory.

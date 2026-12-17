@@ -632,6 +632,7 @@ cmd_setup() {
     [ -x "$here/src/termux-landlock" ] && cp -f "$here/src/termux-landlock" "$STORE/runtime/bin/"
     [ -f "$here/src/import_env_archive.py" ] && cp -f "$here/src/import_env_archive.py" "$STORE/runtime/bin/"
     [ -f "$here/scripts/termux_policy.py" ] && cp -f "$here/scripts/termux_policy.py" "$STORE/runtime/bin/"
+    [ -f "$here/microvm/run-microvm.py" ] && cp -f "$here/microvm/run-microvm.py" "$STORE/runtime/bin/"
     [ -f "$here/src/android-getprop.sh" ] && cp -f "$here/src/android-getprop.sh" "$STORE/runtime/bin/"
     [ -x "$here/src/termux-seccomp" ] && cp -f "$here/src/termux-seccomp" "$STORE/runtime/bin/"
     if [ -d "$here/policies/seccomp" ]; then
@@ -732,6 +733,7 @@ PW
   [ -x "$here/src/termux-landlock" ] && cp -f "$here/src/termux-landlock" "$STORE/runtime/bin/"
   [ -f "$here/src/import_env_archive.py" ] && cp -f "$here/src/import_env_archive.py" "$STORE/runtime/bin/"
   [ -f "$here/scripts/termux_policy.py" ] && cp -f "$here/scripts/termux_policy.py" "$STORE/runtime/bin/"
+  [ -f "$here/microvm/run-microvm.py" ] && cp -f "$here/microvm/run-microvm.py" "$STORE/runtime/bin/"
   [ -f "$here/src/android-getprop.sh" ] && cp -f "$here/src/android-getprop.sh" "$STORE/runtime/bin/"
   [ -x "$here/src/termux-seccomp" ] && cp -f "$here/src/termux-seccomp" "$STORE/runtime/bin/"
   if [ -d "$here/policies/seccomp" ]; then
@@ -2065,6 +2067,63 @@ cmd_policy() {
   esac
 }
 
+find_microvm_image() {
+  local dir
+  for dir in "${TERMUX_MICROVM_IMAGE:-}" "$STORE/microvm/x86_64" "$RUNTIME_DIR/microvm/out"; do
+    [ -n "$dir" ] || continue
+    if [ -f "$dir/bzImage" ] && [ -f "$dir/initrd.gz" ]; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+  done
+  return 1
+}
+
+cmd_microvm() {
+  local action="${1:-status}"
+  [ $# -gt 0 ] && shift
+  local image=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --image) image="$2"; shift 2;;
+      --image=*) image="${1#--image=}"; shift;;
+      -*) bad "usage: termux microvm status | test [--image DIR] [--mode auto|kvm|tcg] [--timeout S]"; return 2;;
+      *) image="$1"; shift;;
+    esac
+  done
+  if [ -z "$image" ]; then
+    image="$(find_microvm_image || true)"
+  fi
+  case "$action" in
+    status)
+      if [ -n "$image" ] && [ -f "$image/bzImage" ] && [ -f "$image/initrd.gz" ]; then
+        say "microvm image: $image"
+        [ -f "$image/manifest.json" ] && cat "$image/manifest.json"
+      else
+        say "microvm image: unavailable (no bzImage/initrd.gz; build with microvm/build-microvm.sh or set TERMUX_MICROVM_IMAGE)"
+        return 1
+      fi
+      ;;
+    test)
+      [ -n "$image" ] && [ -f "$image/bzImage" ] && [ -f "$image/initrd.gz" ] || {
+        bad "microVM image unavailable; set --image DIR or TERMUX_MICROVM_IMAGE"
+        return 126
+      }
+      local script=""
+      for script in "$STORE/runtime/bin/run-microvm.py" "$RUNTIME_DIR/microvm/run-microvm.py"; do
+        [ -f "$script" ] && break
+        script=""
+      done
+      [ -n "$script" ] || { bad "microvm/run-microvm.py is unavailable"; return 126; }
+      python3 "$script" --image "$image" "$@"
+      ;;
+    *)
+      bad "usage: termux microvm status | test [--image DIR] [--mode auto|kvm|tcg] [--timeout S]"
+      return 2
+      ;;
+  esac
+}
+
 cmd_compatibility() {
   local action="${1:-report}"
   [ $# -gt 0 ] && shift
@@ -2146,6 +2205,8 @@ termux — lightweight Termux compatibility layer for Linux (v0.1.0)
                              (SELinux eval is a userspace simulation, not enforcing)
   termux compatibility report [--json]
                              capabilities, active restrictions, and honest coverage matrix
+  termux microvm status | test [--image DIR] [--mode auto|kvm|tcg]
+                             verify the minimal QEMU microVM image (real SELinux enforcing smoke)
 
 Examples:
   termux run vim main.c
@@ -2180,6 +2241,7 @@ case "${1:-}" in
   apt)    shift; cmd_apt "$@";;
   cache)  shift; cmd_cache "$@";;
   policy) shift; cmd_policy "$@";;
+  microvm) shift; cmd_microvm "$@";;
   compatibility) shift; cmd_compatibility "$@";;
   ""|-h|--help) usage;;
   *) bad "unknown command: $1"; usage; exit 2;;

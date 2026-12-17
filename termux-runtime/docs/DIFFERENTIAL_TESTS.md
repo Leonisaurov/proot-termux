@@ -49,10 +49,18 @@ physical SM-G781U measurements (Android 13, API 33, targetSdk 28, kernel
 4.19.113, aarch64, `untrusted_app_27`, SELinux Enforcing, `Seccomp: 2`):
 
 - 12 lethal syscalls (plus the `m11_rev1` probe) -> SIGSYS (signal 31);
-- 8 graceful syscalls -> not killed (`close_range` -> ENOSYS verified;
-  exact return/errno for the rest marked `measured-device-not-killed`);
-- hardlink -> EACCES (SELinux), symlink -> OK;
+- 8 graceful syscalls -> not killed. They are allowlisted in AOSP Bionic;
+  the device kernel 4.19 returned ENOSYS for `close_range` (verified) and
+  lacks `pidfd_open`; other kernels may succeed. The reference marks these
+  `kernel_dependent:true`; `--android-kernel 4.19` reproduces the 4.19 gaps;
+- hardlink -> EACCES (SELinux, on device), symlink -> OK;
 - `m11_rev2` (portable fallback, Nix 0007 pattern) -> OK.
+
+The differential runner classifies `not_killed` as PASS for the base profile
+even when the host kernel returns success (e.g. `close_range` on Linux 7.3);
+this is an explicit kernel-version difference, not a seccomp mismatch. Guest
+tests additionally assert `--android-kernel 4.19` returns ENOSYS for
+`close_range` and `pidfd_open` and that the base profile does not kill them.
 
 Each case carries `confidence` and `evidence` fields so approximate values are
 distinguishable from verified ones.
@@ -100,10 +108,26 @@ and concurrency cancellation:
 3. `selinux-evaluator`: builds pinned libsepol/checkpolicy in a cached private
    prefix, builds `termux-selinux`, runs the 14 evaluator tests, validates
    packs including the evaluator.
-4. `fast-runtime-x86_64`: builds PRoot + helpers, provisions the x86_64
+4. `aosp-selinux-pack`: caches pinned AOSP sepolicy/selinux archives and
+   AOSP checkpolicy build, verifies `build-aosp-selinux-pack.py --check`,
+   re-evaluates every manifest decision with the live libsepol evaluator,
+   runs `test_android_compat.sh`, and uploads the AOSP pack artifact.
+5. `fast-runtime-x86_64`: builds PRoot + helpers, provisions the x86_64
    rootfs, runs guest fast/hybrid checks, and a lightweight paired benchmark.
    If the runner denies unprivileged user namespaces, guest checks are
    reported as `SKIP` with `HOST_LIMITATION`, never PASS.
 
-The workflow is added on the feature branch; GitHub Actions execution needs a
-push/PR (not performed without authorization), so run IDs are not recorded yet.
+A separate workflow `.github/workflows/termux-runtime-microvm.yml` builds the
+minimal Linux 6.6 microVM image in CI, boots it with QEMU, verifies real
+SELinux enforcing in `untrusted_app_27`, and uploads the reusable image
+artifact (`bzImage`, `initrd.gz`, `microvm-init`, manifest). If a runner has
+no KVM, the smoke result explicitly records `HOST_LIMITATION` and uses TCG
+only as a functional check (no performance claim).
+
+CI history on the feature branch: initial run `49944263958` failed
+`policy-packs` on a transient HTTP 429 fetching policy sources (fixed with
+retries/mirrors in `7b61f0b57c`); run `49944651670` passed all five jobs;
+run `49947036806` passed everything except the new `aosp-selinux-pack` job's
+host-seccomp check (the job had not built `termux-seccomp`, fixed in
+`58e66a14ad`). The architecture matrix workflow passed all four QEMU targets
+in runs `49944263548` and `49947036715`.
