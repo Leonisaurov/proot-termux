@@ -225,4 +225,5 @@ jobs:
         with:
           name: bench-compat-x86_64
           path: ${{ runner.temp }}/bench-compat.csv
+          if-no-files-found: ignore
           retention-days: 14
