@@ -32,12 +32,19 @@ jobs:
           sudo apt-get install --yes build-essential flex bison bc libssl-dev libelf-dev \
             xz-utils curl ca-certificates qemu-system-x86 python3
       - name: Cache pinned kernel tarball and bzImage
+        id: kernel-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/termux-runtime/microvm
           key: microvm-kernel-6.6-v2-${{ hashFiles('termux-runtime/microvm/build-microvm.sh') }}
       - name: Build minimal microVM image (Linux 6.6 + AOSP SELinux policy)
         run: bash termux-runtime/microvm/build-microvm.sh --out "$RUNNER_TEMP/microvm-image" --jobs 4
+      - name: Save kernel cache immediately after build
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/termux-runtime/microvm
+          key: microvm-kernel-6.6-v2-${{ hashFiles('termux-runtime/microvm/build-microvm.sh') }}
       - name: Boot and verify real SELinux enforcing (QEMU)
         run: |
           set -euo pipefail

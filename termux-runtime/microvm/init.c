@@ -131,7 +131,7 @@ static int load_policy_file(const char *path) {
     off_t size = lseek(in, 0, SEEK_END);
     if (size <= 0) { close(in); errno = EINVAL; return -1; }
     if (lseek(in, 0, SEEK_SET) < 0) { close(in); return -1; }
-    int out = open("/sys/fs/selinux/load", O_WRONLY);
+    int out = open("/selinux/load", O_WRONLY);
     if (out < 0) { int e = errno; close(in); errno = e; return -1; }
     char buf[16384];
     int rc = 0;
@@ -185,10 +185,10 @@ static void stage3_child(void) {
     /* Still permissive: console writes are allowed for this diagnostic only;
      * enforcement is enabled immediately afterwards for the real tests. */
     logmsg("MICROVM_APP_CONTEXT context=%s\n", ctx);
-    if (write_file("/sys/fs/selinux/enforce", "1", 1) < 0)
+    if (write_file("/selinux/enforce", "1", 1) < 0)
         _exit(5);
     char enf[16] = {0};
-    if (read_file_str("/sys/fs/selinux/enforce", enf, sizeof(enf)) < 0)
+    if (read_file_str("/selinux/enforce", enf, sizeof(enf)) < 0)
         _exit(6);
     if (strcmp(enf, "1") != 0)
         _exit(6);
@@ -236,16 +236,17 @@ static void stage1_bootstrap(void) {
     mkdir("/proc", 0755);
     mkdir("/sys", 0755);
     mkdir("/tmp", 0777);
-    mkdir("/sys/fs", 0755);
-    mkdir("/sys/fs/selinux", 0755);
+    mkdir("/selinux", 0755);
     if (mount("proc", "/proc", "proc", 0, NULL) < 0) die_msg("mount_proc");
     if (mount("sysfs", "/sys", "sysfs", 0, NULL) < 0) die_msg("mount_sys");
     if (mount("tmpfs", "/tmp", "tmpfs", 0, "mode=1777,size=32m") < 0) die_msg("mount_tmp");
-    if (mount("selinuxfs", "/sys/fs/selinux", "selinuxfs", 0, NULL) < 0) die_msg("mount_selinuxfs");
+    /* Mount selinuxfs on a plain rootfs directory: sysfs does not allow
+     * creating /sys/fs/selinux before the mount. */
+    if (mount("selinuxfs", "/selinux", "selinuxfs", 0, NULL) < 0) die_msg("mount_selinuxfs");
     logmsg("MICROVM_STAGE1 loaded=0\n");
 
     if (load_policy_file("/policy") < 0) die_msg("policy_load");
-    if (write_file("/sys/fs/selinux/enforce", "0", 1) < 0) die_msg("enforce_zero");
+    if (write_file("/selinux/enforce", "0", 1) < 0) die_msg("enforce_zero");
 
     if (copy_self("/proc/self/exe", "/tmp/init_exec") < 0) die_msg("copy_init_exec");
     if (label_file("/tmp/init_exec", INIT_EXEC_CONTEXT) < 0) die_msg("label_init_exec");

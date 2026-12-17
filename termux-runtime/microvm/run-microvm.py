@@ -67,8 +67,8 @@ def main():
                 if not chunk:
                     break
                 buf += chunk
-                if args.marker.encode() in buf:
-                    marker_seen = True
+                if args.marker.encode() in buf or b"MICROVM_ERROR " in buf or b"MICROVM_CHAIN_BAD " in buf:
+                    marker_seen = args.marker.encode() in buf
                     # Allow a short moment for the final line, then stop QEMU.
                     time.sleep(0.1)
                     break
