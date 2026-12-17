@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/types.h>
@@ -52,9 +53,9 @@
 #define RESULT_PATH  "/home/trvm-result"
 
 #define ROOTFS_DIR "/rootfs"
-#define CTL_MOUNT_OPTS "trans=virtio,version=9p2000.L,access=any,msize=262144,context=u:object_r:shell_data_file:s0"
-#define ROOTFS_MOUNT_OPTS "trans=virtio,version=9p2000.L,access=any,msize=262144,ro,context=u:object_r:app_data_file:s0"
-#define TMPFS_OPTS "mode=1777,context=u:object_r:app_data_file:s0"
+#define CTL_MOUNT_OPTS "trans=virtio,version=9p2000.L,access=any,msize=262144,fscontext=\"u:object_r:rootfs:s0\",context=\"u:object_r:shell_data_file:s0\""
+#define ROOTFS_MOUNT_OPTS "trans=virtio,version=9p2000.L,access=any,msize=262144,ro,fscontext=\"u:object_r:rootfs:s0\",context=\"u:object_r:app_data_file:s0:c1,c256,c512,c768\""
+#define TMPFS_OPTS "mode=1777,fscontext=\"u:object_r:tmpfs:s0\",context=\"u:object_r:app_data_file:s0:c1,c256,c512,c768\""
 
 static int logfd = 1;
 
@@ -356,6 +357,43 @@ static void write_result(int exit_code, int sig, const char *ctx, int err) {
     }
 }
 
+static void exec_with_env_path(char **argv, char **envp) {
+    const char *path = NULL;
+    int i;
+    if (strchr(argv[0], '/')) {
+        execve(argv[0], argv, envp);
+        return;
+    }
+    for (i = 0; envp && envp[i]; i++) {
+        if (strncmp(envp[i], "PATH=", 5) == 0) { path = envp[i] + 5; break; }
+    }
+    if (path) {
+        const char *p = path;
+        while (*p) {
+            const char *end = strchr(p, ':');
+            size_t dlen = end ? (size_t)(end - p) : strlen(p);
+            char cand[4096];
+            if (dlen == 0) {
+                snprintf(cand, sizeof(cand), "./%s", argv[0]);
+            } else if (dlen + 1 + strlen(argv[0]) + 1 < sizeof(cand)) {
+                memcpy(cand, p, dlen);
+                cand[dlen] = '/';
+                strcpy(cand + dlen + 1, argv[0]);
+            } else {
+                cand[0] = '\0';
+            }
+            if (cand[0] && access(cand, X_OK) == 0) {
+                execve(cand, argv, envp);
+                if (errno != ENOENT && errno != ENOTDIR)
+                    return;
+            }
+            if (!end) break;
+            p = end + 1;
+        }
+    }
+    execve(argv[0], argv, envp);
+}
+
 static void stage3_exec(const char *host_uid_arg, const char *host_gid_arg) {
     char ctx[256];
     char mapbuf[128];
@@ -367,56 +405,81 @@ static void stage3_exec(const char *host_uid_arg, const char *host_gid_arg) {
     int status = 0;
     pid_t pid;
 
-    get_context(ctx, sizeof(ctx));
-    if (strncmp(ctx, "u:r:zygote:", 11) != 0) {
-        logmsg("MICROVM_CHAIN_BAD initial_ctx=%s\n", ctx);
-        write_result(127, 0, ctx, EACCES);
-        _exit(2);
-    }
     /* Match Android's zygote child: drop to the app UID in the zygote domain,
      * then dyntransition into the app domain. The 9p rootfs files are owned by
      * the host QEMU user, so map guest uid 10001 to that host uid through an
      * unprivileged user namespace: getuid() reports the Android app uid 10001
      * while DAC owner checks still match the rootfs files. Enforcing is enabled
      * by the init-domain parent after this child reports the verified context
-     * (the app UID cannot write selinuxfs/enforce itself). */
+     * (the app UID cannot write selinuxfs/enforce itself). Do not access /proc
+     * before dropping uid: proc inode ownership is cached on first lookup. */
+    ctx[0] = '\0';
     errno = 0;
     host_uid = strtoul(host_uid_arg ? host_uid_arg : "", NULL, 10);
     host_gid = strtoul(host_gid_arg ? host_gid_arg : "", NULL, 10);
     if (errno != 0 || host_uid == 0 || host_gid == 0 ||
         setresgid((gid_t)host_gid, (gid_t)host_gid, (gid_t)host_gid) != 0 ||
         setresuid((uid_t)host_uid, (uid_t)host_uid, (uid_t)host_uid) != 0) {
+        logmsg("MICROVM_STAGE3_ERR step=setuid errno=%d host_uid=%lu host_gid=%lu\n", errno, host_uid, host_gid);
         write_result(127, 0, ctx, errno ? errno : EINVAL);
         _exit(3);
     }
+    /* setresuid from root clears the dumpable flag, which makes procfs inode
+     * ownership root instead of the mapped app/host uid and blocks uid_map
+     * writes; restore it before touching proc. */
+    if (prctl(PR_SET_DUMPABLE, 1, 0, 0, 0) != 0) {
+        logmsg("MICROVM_STAGE3_ERR step=dumpable errno=%d\n", errno);
+        write_result(127, 0, ctx, errno);
+        _exit(3);
+    }
     if (unshare(CLONE_NEWUSER) != 0) {
+        logmsg("MICROVM_STAGE3_ERR step=unshare errno=%d\n", errno);
         write_result(127, 0, ctx, errno);
         _exit(3);
     }
     if (write_map_file("/proc/self/setgroups", "deny\n") != 0) {
+        logmsg("MICROVM_STAGE3_ERR step=setgroups errno=%d\n", errno);
         write_result(127, 0, ctx, errno);
         _exit(3);
     }
     snprintf(mapbuf, sizeof(mapbuf), "10001 %lu 1\n", host_uid);
     if (write_map_file("/proc/self/uid_map", mapbuf) != 0) {
+        logmsg("MICROVM_STAGE3_ERR step=uid_map errno=%d\n", errno);
         write_result(127, 0, ctx, errno);
         _exit(3);
     }
     snprintf(mapbuf, sizeof(mapbuf), "10001 %lu 1\n", host_gid);
     if (write_map_file("/proc/self/gid_map", mapbuf) != 0) {
+        logmsg("MICROVM_STAGE3_ERR step=gid_map errno=%d\n", errno);
         write_result(127, 0, ctx, errno);
         _exit(3);
     }
     if (getuid() != 10001 || getgid() != 10001) {
+        logmsg("MICROVM_STAGE3_ERR step=getuid uid=%d gid=%d\n", getuid(), getgid());
         write_result(127, 0, ctx, EINVAL);
         _exit(3);
     }
+    /* User namespaces cannot be created after chroot (create_user_ns checks
+     * current_chrooted()), so create the namespace first and chroot here. */
+    if (chroot(ROOTFS_DIR) != 0 || chdir("/") != 0) {
+        logmsg("MICROVM_STAGE3_ERR step=chroot errno=%d\n", errno);
+        write_result(127, 0, ctx, errno);
+        _exit(3);
+    }
+    get_context(ctx, sizeof(ctx));
+    if (strncmp(ctx, "u:r:zygote:", 11) != 0) {
+        logmsg("MICROVM_CHAIN_BAD initial_ctx=%s\n", ctx);
+        write_result(127, 0, ctx, EACCES);
+        _exit(2);
+    }
     if (write_file_str_nul("/proc/self/attr/current", APP_CONTEXT, 1) < 0) {
+        logmsg("MICROVM_STAGE3_ERR step=setcon errno=%d\n", errno);
         write_result(127, 0, ctx, errno);
         _exit(3);
     }
     get_context(ctx, sizeof(ctx));
     if (strncmp(ctx, "u:r:untrusted_app_27:", strlen("u:r:untrusted_app_27:")) != 0) {
+        logmsg("MICROVM_STAGE3_ERR step=context ctx=%s\n", ctx);
         write_result(127, 0, ctx, EACCES);
         _exit(4);
     }
@@ -483,7 +546,7 @@ static void stage3_exec(const char *host_uid_arg, const char *host_gid_arg) {
                 _exit(126);
             }
         }
-        execvpe(req.argv[0], req.argv, req.envp);
+        exec_with_env_path(req.argv, req.envp);
         dprintf(2, "microvm-init: exec '%s': %s\n", req.argv[0], strerror(errno));
         _exit(127);
     }
@@ -540,15 +603,8 @@ static void setup_exec_rootfs(void) {
     mount_or_die("tmpfs", ROOTFS_DIR "/data/data/com.termux/files/usr/tmp", "tmpfs", 0,
                  TMPFS_OPTS, "mount_usr_tmp");
     mount_or_die("proc", ROOTFS_DIR "/proc", "proc", 0, NULL, "mount_rootfs_proc");
-    /* Private tmpfs without a mount context so the zygote_exec file can carry
-     * its real AOSP type label (mount-context filesystems reject relabeling). */
-    mount_or_die("tmpfs", ROOTFS_DIR "/run", "tmpfs", 0, "mode=0755", "mount_run");
     /* Control share: pre-created regular files exchanged with the host. */
     mount_or_die("ctl", ROOTFS_DIR "/home", "9p", 0, CTL_MOUNT_OPTS, "mount_ctl_9p");
-    if (copy_self("/proc/self/exe", ROOTFS_DIR "/run/zygote_exec") < 0)
-        die_msg("copy_zygote_exec");
-    if (label_file(ROOTFS_DIR "/run/zygote_exec", ZYGOTE_EXEC_CONTEXT) < 0)
-        die_msg("label_zygote_exec");
 }
 
 static void stage2_exec_parent(void) {
@@ -568,8 +624,6 @@ static void stage2_exec_parent(void) {
     snprintf(host_uid_arg, sizeof(host_uid_arg), "%lu", cmdline_ulong("termux.hostuid=", 0));
     snprintf(host_gid_arg, sizeof(host_gid_arg), "%lu", cmdline_ulong("termux.hostgid=", 0));
     setup_exec_rootfs();
-    if (chroot(ROOTFS_DIR) != 0) die_msg("chroot_rootfs");
-    if (chdir("/") != 0) die_msg("chdir_rootfs");
 
     int ready_pipe[2], go_pipe[2];
     if (pipe(ready_pipe) != 0 || pipe(go_pipe) != 0) die_msg("pipe");
@@ -581,7 +635,7 @@ static void stage2_exec_parent(void) {
         if (dup2(ready_pipe[1], 10) < 0 || dup2(go_pipe[0], 11) < 0) _exit(20);
         if (ready_pipe[1] != 10 && ready_pipe[1] != 11) close(ready_pipe[1]);
         if (go_pipe[0] != 10 && go_pipe[0] != 11) close(go_pipe[0]);
-        execl("/run/zygote_exec", "zygote_exec", "--stage3-exec",
+        execl("/tmp/zygote_exec", "zygote_exec", "--stage3-exec",
               host_uid_arg, host_gid_arg, (char *)NULL);
         _exit(7);
     }
