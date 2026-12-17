@@ -76,123 +76,141 @@ Candidate engines evaluated from documentation and host availability:
 
 | Engine | Pros | Cons / fit |
 |---|---|---|
-| QEMU/KVM (`qemu-system-x86_64` 11.1.4 present, `/dev/kvm` present) | broad device/kernel support, snapshot/migration, available locally and on GitHub runners with KVM | larger startup/complexity; CI KVM availability must be probed, not assumed |
+| QEMU/KVM (`qemu-system-x86_64`/`qemu-system-aarch64` 11.1.4, `/dev/kvm` when present) | broad device/kernel support, snapshot/migration available, native on x86_64 and arm64 CI runners | larger startup/complexity; CI KVM availability must be probed (`HOST_LIMITATION`), never assumed |
 | Firecracker | small, fast boot, snapshots | limited virtio devices, requires matching Linux kernel, not Android kernel out of the box, KVM required |
 | crosvm | Rust virtio, snapshot support, Android-adjacent | heavier build/integration, also KVM-focused |
 
-### First minimal image (implemented in `microvm/`, built in CI)
+### Image build and boot model (implemented in `microvm/`)
 
-`microvm/build-microvm.sh` builds a pinned independent Linux 6.6 kernel
-(`x86_64_defconfig` plus SELinux/SELINUX_DEVELOP/TMPFS_XATTR/initramfs plus
-built-in PCI/VIRTIO/VIRTIO_PCI, NET_9P, NET_9P_VIRTIO, 9P_FS,
-BINFMT_SCRIPT, NAMESPACES/USER_NS/MULTIUSER; SHA-256 verified tarball), a static init (`microvm/init.c`),
-and a deterministic cpio+gzip initramfs carrying the authentic
-`aosp-android13-plat-vendor-ts28/plat_vendor_sepolicy.policy`. The image is
-built by `.github/workflows/termux-runtime-microvm.yml` and uploaded as an
-artifact (`bzImage`, `initrd.gz`, `microvm-init`, `manifest.json`).
+`microvm/build-microvm.sh --arch x86_64|aarch64` builds a pinned independent
+Linux 6.6 kernel (SHA-256 verified tarball; x86_64 defconfig or arm64 defconfig
+plus SELinux, SELINUX_DEVELOP, TMPFS_XATTR, EXT4_FS, VIRTIO_BLK, VIRTIO_MMIO,
+BLK_DEV_INITRD/RD_GZIP, DEVTMPFS, NAMESPACES; x86_64 also PCI/VIRTIO_PCI/9P,
+arm64 SERIAL_AMBA_PL011 console), a static init (`microvm/init.c`, cross-built
+when needed) and a deterministic cpio+gzip initramfs with the authentic
+`aosp-android13-plat-vendor-ts28/plat_vendor_sepolicy.policy`. Output:
+`bzImage` (x86_64) or `Image` (aarch64), `initrd.gz`, `microvm-init`,
+`manifest.json` (`arch`, `kernel_image`, hashes). Kernel builds are cached per
+architecture in GitHub Actions; local verification reuses the artifacts.
 
-Boot flow in the smoke image:
+`microvm/build-rootfs-image.py` turns a provisioned Termux rootfs into a
+**labeled read-only ext4 image** (`rootfs.img`):
 
-1. init starts in the kernel domain, loads the AOSP policy into selinuxfs,
-   creates tmpfs files labeled `init_exec`, `zygote_exec`, and
-   `app_data_file:s0:c512,c768` (permissive only during bootstrap setup).
-2. exec of `init_exec` -> `u:r:init:s0`; init forks and execs `zygote_exec`
-   -> `u:r:zygote:s0`; zygote writes `u:r:untrusted_app_27:s0:c512,c768` to
-   `/proc/self/attr/current` (all transitions are allowed by the AOSP policy).
-3. The child writes `1` to `/sys/fs/selinux/enforce` and runs tests under
-   real kernel SELinux enforcing: read an `app_data_file` succeeds, create in
-   the app data dir succeeds, `link()` fails with `EACCES`; the child encodes
-   the result in its exit status and the parent in init domain prints
-   `MICROVM_RESULT` to the console.
+- every regular file/dir/symlink is owned by uid/gid **10001** (no guest user
+  namespace is needed or used); static `/dev` nodes are created with real AOSP
+  types (`console_device`, `null_device`, `zero_device`, `random_device`,
+  `owntty_device`, `ptmx_device`, `device`);
+- **per-inode SELinux labels**: every inode gets a `security.selinux` xattr
+  resolved from the TRCX/1 AOSP `file_contexts`/`seapp_contexts` table (uid
+  10001, targetSdk 28). The real rootfs `/data/com.termux` tree is labeled by
+  its guest logical path `/data/data/com.termux/...`; the `/system` symlink
+  target (`files/usr/opt/aosp/...`) is labeled by `/system/...` so the linker
+  and AOSP libs get their real `system_*` types while Termux prefix files stay
+  `app_data_file:s0:c1,c256,c512,c768`; unmatched legacy paths fall back
+  explicitly (`system_file` for `/bin,/lib,/lib64,/etc,/usr,/var`, `rootfs`
+  elsewhere). The image builder reports counts and uses `termux-context batch`;
+- injects `/run/trvm-zygote-exec` labeled `zygote_exec`, the TRBP seccomp
+  profiles under `/seccomp` (`system_file`), and optional test probe binaries.
+  Local build from the 294 MB rootfs: ~3.8 s, 6643 inodes, 549 MB sparse image.
 
-`microvm/run-microvm.py` boots it with QEMU (`-m 128M -smp 1`, no GUI) and
-reports `accel=kvm` or `accel=tcg` with an explicit `HOST_LIMITATION` if KVM
-is absent (TCG is a functional smoke only, never a performance claim).
-`termux microvm test --image DIR` wraps the runner.
+Boot flow uses **`selinux=1 enforcing=1` from the kernel command line and has
+no permissive enforcement window after policy load**:
 
-Measured verification:
+1. `/init` runs in the kernel domain while SELinux is still uninitialized. It
+   only mounts proc/sysfs/selinuxfs/devtmpfs and the ext4 block images
+   (rootfs read-only when executing commands), mounts proc inside the rootfs,
+   bind-mounts the ephemeral data dirs, and loads `/policy` into selinuxfs.
+2. Loading the policy flips the kernel to enforcing immediately. There is no
+   `setenforce(0)` and no permission bypass for setup: the only post-load
+   bootstrap operation is the `kernel.te`-allowed relabel of `/init` to
+   `init_exec`, whose exec triggers `domain_auto_trans(kernel, init_exec,
+   init)` (SELinux checks the transition under enforcing).
+3. The init-domain process opens `/rootfs/dev/console` (`console_device`),
+   forks, and the child chroots into `/rootfs`, drops to uid/gid 10001 and
+   execs `/run/trvm-zygote-exec` (`zygote_exec`) -> policy transition
+   `init -> zygote`. The zygote verifies `u:r:zygote:s0`, dyntransitions to
+   `u:r:untrusted_app_27:s0:c1,c256,c512,c768` (policy-allowed), verifies the
+   context and runs the command. No pipes, shared files, or handshake between
+   domains are used; the parent only waits and logs the final
+   `MICROVM_ENFORCE value=1` from selinuxfs.
 
-- CI run `49951531145` PASS (runner without KVM, explicit TCG
-  `HOST_LIMITATION`): `boot_ms=2168`, `MICROVM_ENFORCE value=1`,
-  `MICROVM_RESULT child_exit=95 expected=95 enforce=1 ok=1`; context
-  `u:r:untrusted_app_27:s0:c512,c768`; kernel cache saved by an explicit
-  `actions/cache/save` step right after building (key
-  `microvm-kernel-6.6-v2-…`).
-- Same artifact locally with KVM: `boot_ms≈936 ms` (ephemeral boot to marker),
-  QEMU max RSS ~127 MB, same enforcing result. Artifact: `bzImage` 10.4 MB,
-  `initrd.gz` 510 KB, static init 799 KB, manifest with kernel/policy/init
-  SHA-256 hashes.
+Exec mode I/O uses three QEMU virtio block devices (identified in the guest
+by their ext4 volume labels, so probe order does not matter):
 
-### Exec mode (implemented)
+- `trvm-rootfs`: the labeled read-only rootfs image;
+- `trvm-ctl`: a ~64 MB ephemeral ext4 control image built per invocation
+  (~tens of ms) with pre-created regular files labeled
+  `u:object_r:shell_data_file:s0`: `trvm-request` (`TRREQ1` argv/env/cwd),
+  `trvm-stdin`, `trvm-stdout`, `trvm-stderr`, `trvm-result`. The app domain
+  can read/write existing `shell_data_file` files but cannot create entries;
+  the host extracts stdout/stderr/result with `debugfs` after the guest
+  finished, and the runner validates context/environment from the result and
+  serial lines;
+- `trvm-data`: an ephemeral 256 MB ext4 data image built per invocation whose
+  `home`, `tmp`, `usr_tmp` dirs are labeled
+  `app_data_file:s0:c1,c256,c512,c768`, owned by 10001 and mode 1777, bind
+  mounted over `/data/data/com.termux/files/home`, `/tmp`, and
+  `$PREFIX/tmp`. New files inherit `app_data_file` with the app MCS level via
+  ext4 `fs_use_xattr` transitions; writes are discarded with the image.
+  Default execution remains completely ephemeral (no pool, no resident process).
+- `termux.mode=exec` runs this flow; smoke mode uses a tiny writable fixture
+  image generated from the initramfs `/init` (no extra artifact) and exits via
+  `MICROVM_RESULT child_exit=95 ... ok=1`.
 
-Kernel cmdline `termux.mode=exec` switches the init to command execution:
+Seccomp inside the microVM:
 
-- QEMU exports two 9p shares with `security_model=none` and host `access=any`:
-  the provisioned Termux rootfs (read-only, SELinux
-  `fscontext="u:object_r:rootfs:s0"` for the superblock and
-  `context="u:object_r:app_data_file:s0:c1,c256,c512,c768"` for every inode)
-  and a private control directory (`fscontext="u:object_r:rootfs:s0"`,
-  `context="u:object_r:shell_data_file:s0"`). Quoting is required so the
-  kernel SELinux mount-option parser keeps the MLS categories intact; the
-  `fscontext` type is in `fs_type`, which allows Bionic's `fstatfs` on
-  loaded libraries (`domain fs_type:filesystem getattr`). The runner
-  idempotently creates missing empty mountpoints (`tmp`, `home`, `proc`,
-  `dev`, `sys`, home and usr/tmp) in the host rootfs before boot; no user
-  files are modified.
-- Init mounts devtmpfs with real AOSP device labels (`null_device`,
-  `zero_device`, `random_device`), tmpfs over `/tmp`, home and usr/tmp
-  (`fscontext=tmpfs`, `context="u:object_r:app_data_file:s0:c1,c256,c512,c768"`,
-  mode 1777, ephemeral writes), proc and the control share. The init-domain
-  parent does not chroot; it keeps the `zygote_exec` file labeled in the
-  initramfs. It forks and the zygote-domain child drops to the host QEMU
-  uid/gid passed on the kernel cmdline, creates an unprivileged user namespace
-  **before chroot** (`create_user_ns` rejects chrooted callers) mapping inside
-  uid/gid **10001** to that host uid/gid, restores the dumpable flag (so proc
-  inodes are owned by the mapped uid), chroots into the 9p rootfs, verifies it
-  is in `u:r:zygote:s0`, dyntransitions to
-  `u:r:untrusted_app_27:s0:c1,c256,c512,c768` and verifies the context. It
-  signals the init-domain parent over a pipe and blocks in the go-pipe read;
-  the parent waits until `/proc/<pid>/syscall` shows the child blocked in
-  `read(fd 11)` (the pipe is `init`-labeled via `fs_use_task pipefs`, so that
-  read's SELinux check must happen while the kernel is still permissive —
-  enforcing it first would return `EACCES`), then switches the kernel to
-  enforcing through an enforce fd/`/selinux/enforce` and writes the go byte
-  before the command runs. Commands resolve `argv[0]` with the request's
-  `PATH` through `execve` (glibc `execvpe` ignores a caller-supplied `envp`
-  PATH).
-- Control protocol uses pre-created regular files (the app domain may read/
-  write existing `shell_data_file` files but cannot create entries):
-  `trvm-request` (length-prefixed magic `TRREQ1`, argv/env/cwd),
-  `trvm-stdin`, `trvm-stdout`, `trvm-stderr`, `trvm-result`
-  (`exit=`, `signal=`, `errno=`, `context=`, `done=1`). The control directory
-  is mode 0777 and files 0666 so guest uid 10001 can traverse/read/write the
-  9p share while SELinux restricts the labels to `shell_data_file` (existing
-  files only; the app domain cannot create names there). The host waits for
-  `done=1`, reads serial `MICROVM_ENFORCE value=1`, verifies the context
-  prefix, propagates stdout/stderr bytes and exit/signal status, and kills
-  QEMU + removes the control directory on timeout/cleanup.
-- Verified behavior: Bionic binary exec; argv/env/cwd; binary stdin/stdout/
-  stderr; real kernel SELinux hardlink denial (`ln` fails, target absent);
-  timeout returns 124 with no MICROVM_ERROR and clean QEMU termination;
-  `termux run --profile android --fidelity microvm -- CMD` dispatches here
-  and fails closed when image/rootfs are missing. The microVM workflow runs
-  `tests/test_microvm_exec.sh` and the consumer corpus; TCG runs are labelled
-  `HOST_LIMITATION`.
+- `run-microvm.py --seccomp-profile ID` (default
+  `android13-app-target28-<arch>`, or `off`/`-kernel419`/`-simulated-selinux`
+  variants) passes the profile id on the cmdline; the rootfs image carries all
+  TRBP packs under `/seccomp`. The untrusted_app stage reads/validates the
+  profile after the context check, and the forked command child resolves
+  `argv[0]` with the request `PATH` and installs the filter (`PR_SET_NO_NEW_PRIVS`
+  + `PR_SET_SECCOMP`) immediately before `execve`, so the guest program runs
+  with the selected Android seccomp profile from its first instruction.
+- Verified locally and in CI: lethal `openat2` dies with SIGSYS (signal 31,
+  runner rc 159); allowlisted `close_range` reaches Linux 6.6 (`rc=0`);
+  `-kernel419` returns ENOSYS(errno 38) for `close_range`; `off` leaves
+  `openat2` unfiltered (ENOENT); Nix M11 `rev1` probe dies SIGSYS while patched
+  `rev2` portable fallback succeeds under the same profile.
 
-Still pending / explicit limits:
+### Verification and limits
 
-- x86_64 image/rootfs only; 9p rootfs uses one mount label
-  (`app_data_file:s0`) instead of per-file AOSP labels; writable home/usr/tmp
-  are ephemeral tmpfs; the uid-mapping requires rootfs files to be owned by
-  the host QEMU user (normal provisioned rootfs, which is never chowned);
-  guest processes run inside a user namespace (uid 10001 maps to host QEMU
-  uid, so kernel-visible kuid is the host uid while the guest sees 10001);
-- stdio/stdin is captured through files per command, not an interactive
-  streaming channel;
-- the Android seccomp BPF profile is not installed inside the microVM yet
-  (real SELinux applies; corpus marks the seccomp case `NOT_TESTED` there);
-- snapshot-restore (QEMU savevm/migration) and persistent sessions are not
-  implemented;
-- `termux doctor --json` reports `kvm`/`bpf_lsm`/`microvm_image` hints and
-  SELinux context/decision table availability; KVM is used when available,
-  TCG is functional only.
+- Local KVM (Linux 7.3.8 host): smoke PASS with `enforce_boot=1`; exec tests
+  16/16 PASS; `prep_ms≈38 ms`, `boot_ms≈1.09 s` for a trivial command
+  (KVM), versus ~2.0 s before the enforcing/block-image redesign.
+- CI x86_64 `49979171596` PASS (TCG, explicit `HOST_LIMITATION`): smoke
+  `enforce_boot=1`, 14/14 exec tests (the 16-test revision is run on the
+  following push), corpus `microvm` PASS 10 / VERIFIED_KERNEL 1 / NOT_TESTED 3;
+  runs without unprivileged userns report fast environments `HOST_LIMITATION`.
+- `termux doctor --json` reports `kvm`/`bpf_lsm`/`microvm_image` hints;
+  `--fidelity microvm` dispatches with `--seccomp-profile` derived from
+  `--android-kernel` and fails closed if image/rootfs are missing.
+- aarch64: build support via `--arch aarch64` (arm64 defconfig kernel,
+  `qemu-system-aarch64 -M virt`, `ttyAMA0`, `virtio-blk-device` via
+  virtio-mmio, device lookup by ext4 volume label, `android13-app-target28-aarch64`
+  profile); dedicated `ubuntu-24.04-arm` CI job builds/boots/smoke/exec/corpus.
+- Explicit limits: x86_64/aarch64 images only; rootfs is read-only (Nix store
+  installation runs in a writable env/other backend); per-file labels are
+  computed at image build from the AOSP tables and do not dynamically relabel
+  files created by the app on the data image; file-based stdio is non-TTY and
+  delivered after command completion (no streaming PTY); timeout kills QEMU and
+  removes per-run temp images, guest signals propagate via `signal=`/rc
+  `128+sig`; no RAM snapshot/persistent session is implemented.
+
+### Snapshots and boot optimization audit
+
+The VM boot path is already minimal (direct kernel boot, no firmware/disk
+probing, static init, no network, read-only image reused across commands).
+Reusable state is split into (a) kernel/initrd cached by CI, (b) the labeled
+ext4 rootfs image built once and reused (`build-rootfs-image.py` ~3.8 s once),
+and (c) tiny per-run ctl/data images (~38 ms total host prep). QEMU
+`savevm`/migration snapshots were evaluated and rejected for the default path:
+VMM RAM state is tied to the block devices and machine configuration, while
+control/data images and the generated request are per-invocation ephemeral
+(restoring RAM across different drives would either require QMP backend
+re-attachment after restore or risk stale ext4 page-cache state), a 256 MiB
+migration stream is larger than the ~1.1 s KVM boot it would replace, and a
+pre-booted resident process or pool would violate the ephemeral/resident-free
+default. The implementation therefore keeps ephemeral boot as default and
+reuses images/kernel artifacts instead; an opt-in snapshot path would need a
+QMP blockdev reconnect design and is not claimed.

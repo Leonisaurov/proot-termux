@@ -48,25 +48,61 @@ def kvm_available():
     return os.access("/dev/kvm", os.R_OK | os.W_OK)
 
 
-def qemu_base(image, mode):
-    kernel = os.path.join(image, "bzImage")
+def detect_arch(image, cli_arch="auto"):
+    if cli_arch and cli_arch != "auto":
+        return cli_arch
+    manifest = os.path.join(image, "manifest.json")
+    try:
+        with open(manifest) as fh:
+            arch = json.load(fh).get("arch")
+        if arch in ("x86_64", "aarch64"):
+            return arch
+    except (OSError, ValueError):
+        pass
+    if os.path.isfile(os.path.join(image, "Image")):
+        return "aarch64"
+    return "x86_64"
+
+
+def kernel_image_path(image, arch):
+    name = "Image" if arch == "aarch64" else "bzImage"
+    cand = os.path.join(image, name)
+    if os.path.isfile(cand):
+        return cand
+    alt = os.path.join(image, "bzImage" if name == "Image" else "Image")
+    return alt if os.path.isfile(alt) else cand
+
+
+def qemu_base(image, mode, arch="x86_64"):
+    kernel = kernel_image_path(image, arch)
     initrd = os.path.join(image, "initrd.gz")
     if not (os.path.isfile(kernel) and os.path.isfile(initrd)):
-        return None, None, "missing bzImage or initrd.gz"
-    qemu = shutil.which("qemu-system-x86_64")
+        return None, None, f"missing kernel image ({os.path.basename(kernel)}) or initrd.gz"
+    qemu_name = "qemu-system-aarch64" if arch == "aarch64" else "qemu-system-x86_64"
+    qemu = shutil.which(qemu_name)
     if not qemu:
-        return None, None, "qemu-system-x86_64 not found"
+        return None, None, f"{qemu_name} not found"
     accel = ("kvm" if kvm_available() else "tcg") if mode == "auto" else mode
     if accel == "kvm" and not kvm_available():
         return None, None, "KVM requested but /dev/kvm is unavailable"
     cmd = [qemu, "-nodefaults", "-no-reboot", "-no-user-config", "-display", "none",
-           "-monitor", "none", "-serial", "stdio", "-m", "256M", "-smp", "1",
-           "-kernel", kernel, "-initrd", initrd]
+           "-monitor", "none", "-serial", "stdio", "-m", "256M", "-smp", "1"]
+    if arch == "aarch64":
+        cmd += ["-M", "virt"]
     if accel == "kvm":
         cmd += ["-enable-kvm", "-cpu", "host"]
     else:
         cmd += ["-accel", "tcg,thread=single", "-cpu", "max"]
+    cmd += ["-kernel", kernel, "-initrd", initrd]
     return cmd, accel, None
+
+
+def drive_args(path, readonly=False, idx=0, arch="x86_64"):
+    ro = ",readonly=on" if readonly else ""
+    if arch == "aarch64":
+        return ["-drive", f"file={path},if=none,id=hd{idx},format=raw{ro}",
+                "-device", f"virtio-blk-device,drive=hd{idx}"]
+    return ["-drive", f"file={path},if=virtio,format=raw{ro}"]
 
 
 def base_tmp():
@@ -76,8 +112,9 @@ def base_tmp():
     return t
 
 
-def kernel_cmdline(extra, enforcing=True, quiet=True):
-    parts = ["console=ttyS0", "rdinit=/init", "panic=-1"]
+def kernel_cmdline(extra, arch="x86_64", enforcing=True, quiet=True):
+    parts = ["console=ttyAMA0" if arch == "aarch64" else "console=ttyS0",
+             "rdinit=/init", "panic=-1"]
     if quiet and not os.environ.get("TRVM_NO_QUIET"):
         parts.append("quiet")
     parts.append("selinux=1")
@@ -119,7 +156,7 @@ def find_init_binary(image, tmpdir):
     return dest
 
 
-def ensure_rootfs_image(args, image, init_bin, tmpdir):
+def ensure_rootfs_image(args, image, init_bin, tmpdir, arch="x86_64"):
     if args.rootfs_image:
         p = os.path.abspath(args.rootfs_image)
         if not os.path.isfile(p):
@@ -141,7 +178,7 @@ def ensure_rootfs_image(args, image, init_bin, tmpdir):
        not os.path.islink(os.path.join(rootfs, "system", "bin", "linker64")):
         print(f"microVM rootfs missing /system/bin/linker64: {rootfs}", file=sys.stderr)
         return None
-    cached = os.path.join(os.path.dirname(rootfs), "microvm-rootfs.img")
+    cached = os.path.join(os.path.dirname(rootfs), f"microvm-rootfs-{arch}.img")
     if os.path.isfile(cached) and os.path.getsize(cached) > 0:
         return cached
     # Legacy convenience: build the labeled ext4 rootfs image once and cache it.
@@ -184,7 +221,7 @@ def _build_smoke_rootfs(init_bin, out_img, workdir, tmp_base):
     ]:
         fr.append(f"mknod -m {mode:o} {q(os.path.join(dev, name))} c {major} {minor}")
     fr.append(f"{q(mke)} -q -F -t ext4 -b 4096 -I 256 -O ^has_journal "
-              f"-L trvm-smoke -d {q(stage)} {q(out_img)}")
+              f"-L trvm-rootfs -d {q(stage)} {q(out_img)}")
     imageutil.make_ext4(out_img, 32 * 1024 * 1024, fakeroot_script="\n".join(fr))
     labels = [
         ("/", ROOTFS), ("/dev", DEVICE_DIR),
@@ -214,7 +251,9 @@ def _terminate(proc):
 
 
 def run_smoke(args):
-    cmd, accel, error = qemu_base(args.image, args.mode)
+    prep_t0 = time.monotonic()
+    arch = detect_arch(args.image, args.arch)
+    cmd, accel, error = qemu_base(args.image, args.mode, arch)
     if error:
         print(json.dumps({"ok": False, "error": error}))
         return 2
@@ -223,8 +262,9 @@ def run_smoke(args):
     try:
         init_bin = find_init_binary(args.image, work)
         _build_smoke_rootfs(init_bin, img, work, base_tmp())
-        cmd += ["-drive", f"file={img},if=virtio,format=raw",
-                "-append", kernel_cmdline(["termux.mode=smoke"])]
+        cmd += drive_args(img, readonly=False, idx=0, arch=arch)
+        cmd += ["-append", kernel_cmdline(["termux.mode=smoke"], arch=arch)]
+        prep_ms = round((time.monotonic() - prep_t0) * 1000, 1)
         t0 = time.monotonic()
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL)
@@ -278,7 +318,9 @@ def run_smoke(args):
               and enforce_boot == "1")
         out = {
             "ok": ok,
+            "arch": arch,
             "accel": accel,
+            "prep_ms": prep_ms,
             "boot_ms": boot_ms,
             "timed_out": timed_out,
             "kvm_available": kvm_available(),
@@ -370,7 +412,9 @@ def _build_data_image(out_img, workdir, tmp_base):
 
 
 def run_exec(args):
-    cmd, accel, error = qemu_base(args.image, args.mode)
+    prep_t0 = time.monotonic()
+    arch = detect_arch(args.image, args.arch)
+    cmd, accel, error = qemu_base(args.image, args.mode, arch)
     if error:
         print(json.dumps({"ok": False, "error": error}), file=sys.stderr)
         return 2
@@ -385,7 +429,7 @@ def run_exec(args):
     work = tempfile.mkdtemp(prefix="trvm-ctl-", dir=tmp_base)
     try:
         init_bin = find_init_binary(args.image, work)
-        rootfs_img = ensure_rootfs_image(args, args.image, init_bin, work)
+        rootfs_img = ensure_rootfs_image(args, args.image, init_bin, work, arch=arch)
         if not rootfs_img:
             return 2
 
@@ -430,16 +474,19 @@ def run_exec(args):
         }, tmp_base)
         _build_data_image(data_img, work, tmp_base)
 
-        profile = args.seccomp_profile or "android13-app-target28-x86_64"
+        profile = args.seccomp_profile
+        if not profile or profile == "auto":
+            profile = f"android13-app-target28-{arch}"
+        cmd += drive_args(rootfs_img, readonly=True, idx=0, arch=arch)
+        cmd += drive_args(ctl_img, readonly=False, idx=1, arch=arch)
+        cmd += drive_args(data_img, readonly=False, idx=2, arch=arch)
         cmd += [
-            "-drive", f"file={rootfs_img},if=virtio,format=raw,readonly=on",
-            "-drive", f"file={ctl_img},if=virtio,format=raw",
-            "-drive", f"file={data_img},if=virtio,format=raw",
             "-append", kernel_cmdline([
                 "termux.mode=exec",
                 f"termux.seccomp={profile}",
-            ]),
+            ], arch=arch),
         ]
+        prep_ms = round((time.monotonic() - prep_t0) * 1000, 1)
         t0 = time.monotonic()
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL)
@@ -533,7 +580,9 @@ def run_exec(args):
         meta = {
             "ok": ok,
             "mode": "exec",
+            "arch": arch,
             "accel": accel,
+            "prep_ms": prep_ms,
             "boot_ms": boot_ms,
             "timed_out": timed_out,
             "done": done,
@@ -584,8 +633,9 @@ def run_exec(args):
 
 def main():
     ap = argparse.ArgumentParser(description="Boot the Termux Runtime microVM image (smoke or exec)")
-    ap.add_argument("--image", required=True, help="directory with bzImage and initrd.gz")
+    ap.add_argument("--image", required=True, help="directory with bzImage/Image and initrd.gz")
     ap.add_argument("--mode", choices=["auto", "kvm", "tcg"], default="auto")
+    ap.add_argument("--arch", choices=["auto", "x86_64", "aarch64"], default="auto")
     ap.add_argument("--timeout", type=float, default=30.0)
     ap.add_argument("--json-out", default=None)
     ap.add_argument("--marker", default="MICROVM_RESULT")
@@ -593,8 +643,8 @@ def main():
                     help="host path to a provisioned Termux rootfs (legacy; builds cached image)")
     ap.add_argument("--rootfs-image", default=None,
                     help="labeled ext4 rootfs image built by build-rootfs-image.py")
-    ap.add_argument("--seccomp-profile", default="android13-app-target28-x86_64",
-                    help="TRBP profile id under /seccomp (or 'off') for exec mode")
+    ap.add_argument("--seccomp-profile", default=None,
+                    help="TRBP profile id under /seccomp (default per image arch, or 'off')")
     ap.add_argument("--cwd", default=None, help="guest working directory for exec mode")
     ap.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
                     help="override/add guest environment variable in exec mode")

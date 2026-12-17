@@ -588,6 +588,51 @@ static void mount_or_die(const char *src, const char *tgt, const char *fst,
         die_msg(what);
 }
 
+/* Identify ext4 images by their volume label instead of relying on the
+ * virtio-mmio / PCI probe order, which differs between x86_64 and aarch64. */
+static int read_ext4_label(const char *dev, char *out, size_t outlen) {
+    unsigned char sb[2048];
+    int fd = open(dev, O_RDONLY | O_CLOEXEC);
+    ssize_t n;
+    size_t i;
+    if (fd < 0) return -1;
+    n = pread(fd, sb, sizeof(sb), 0);
+    close(fd);
+    if (n != (ssize_t)sizeof(sb)) return -1;
+    /* ext4 superblock at byte 1024: s_magic 0xEF53 at +56, s_volume_name at +120. */
+    if (sb[1024 + 56] != 0x53 || sb[1024 + 57] != 0xEF) return -1;
+    if (out && outlen) {
+        for (i = 0; i < 16 && i + 1 < outlen; i++) {
+            char c = (char)sb[1024 + 120 + i];
+            if (c == '\0') break;
+            out[i] = c;
+        }
+        out[i] = '\0';
+    }
+    return 0;
+}
+
+static void mount_image_by_label(const char *label, const char *target,
+                                 unsigned long flags, const char *what) {
+    char path[64], found[32];
+    int attempt;
+    char letter;
+    for (attempt = 0; attempt < 100; attempt++) {
+        for (letter = 'a'; letter <= 'z'; letter++) {
+            snprintf(path, sizeof(path), "/dev/vd%c", letter);
+            if (read_ext4_label(path, found, sizeof(found)) == 0 &&
+                strcmp(found, label) == 0) {
+                if (mount(path, target, "ext4", flags, NULL) == 0)
+                    return;
+                die_msg(what);
+            }
+        }
+        usleep(20000);
+    }
+    errno = ENOENT;
+    die_msg(what);
+}
+
 static void stage2_parent(int exec_mode, const char *profile_id) {
     char ctx[256];
     char enf[32] = {0};
@@ -671,15 +716,15 @@ static void stage1_bootstrap(void) {
     if (!profile[0])
         snprintf(profile, sizeof(profile), "off");
 
-    mount_or_die("/dev/vda", ROOTFS_DIR, "ext4",
-                 exec_mode ? MS_RDONLY : 0, NULL, "mount_rootfs_ext4");
+    mount_image_by_label("trvm-rootfs", ROOTFS_DIR,
+                         exec_mode ? MS_RDONLY : 0, "mount_rootfs_ext4");
     mount_or_die("proc", ROOTFS_DIR "/proc", "proc", 0, NULL, "mount_rootfs_proc");
 
     if (exec_mode) {
-        mount_or_die("/dev/vdb", ROOTFS_DIR "/home", "ext4",
-                     MS_SYNCHRONOUS, NULL, "mount_ctl_ext4");
-        mount_or_die("/dev/vdc", ROOTFS_DIR "/.microvm-data", "ext4", 0,
-                     NULL, "mount_data_ext4");
+        mount_image_by_label("trvm-ctl", ROOTFS_DIR "/home",
+                             MS_SYNCHRONOUS, "mount_ctl_ext4");
+        mount_image_by_label("trvm-data", ROOTFS_DIR "/.microvm-data", 0,
+                             "mount_data_ext4");
         if (mount(ROOTFS_DIR "/.microvm-data/home",
                   ROOTFS_DIR "/data/com.termux/files/home", NULL, MS_BIND, NULL) < 0)
             die_msg("bind_home");

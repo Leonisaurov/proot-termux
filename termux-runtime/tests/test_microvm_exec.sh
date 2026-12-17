@@ -17,10 +17,16 @@ fi
 WORK="$(mktemp -d "$TMP/trvm-exec-test.XXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT INT TERM
 
-if [ -z "$IMAGE" ] || [ ! -f "$IMAGE/bzImage" ] || [ ! -f "$IMAGE/initrd.gz" ]; then
+if [ -z "$IMAGE" ] || { [ ! -f "$IMAGE/bzImage" ] && [ ! -f "$IMAGE/Image" ]; } || [ ! -f "$IMAGE/initrd.gz" ]; then
   echo "SKIP: microVM image unavailable (set MICROVM_IMAGE or pass DIR)"
   exit 0
 fi
+ARCH="${MICROVM_ARCH:-}"
+if [ -z "$ARCH" ] && [ -f "$IMAGE/manifest.json" ]; then
+  ARCH="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("arch",""))' "$IMAGE/manifest.json" 2>/dev/null || true)"
+fi
+[ -n "$ARCH" ] || { [ -f "$IMAGE/Image" ] && ARCH=aarch64 || ARCH=x86_64; }
+PROFILE="android13-app-target28-$ARCH"
 if [ -n "$ROOTFS_IMAGE" ]; then
   if [ ! -f "$ROOTFS_IMAGE" ]; then
     echo "SKIP: microVM rootfs image unavailable at $ROOTFS_IMAGE"
@@ -30,14 +36,18 @@ elif [ ! -x "$ROOTFS/system/bin/linker64" ]; then
   echo "SKIP: Termux x86_64 rootfs unavailable at $ROOTFS"
   exit 0
 fi
-prebuilt="$(command -v qemu-system-x86_64 || true)"
+QEMU_BIN="qemu-system-x86_64"
+[ "$ARCH" = aarch64 ] && QEMU_BIN="qemu-system-aarch64"
+prebuilt="$(command -v "$QEMU_BIN" || true)"
 if [ -z "$prebuilt" ]; then
-  echo "SKIP: qemu-system-x86_64 not installed (HOST_LIMITATION)"
+  echo "SKIP: $QEMU_BIN not installed (HOST_LIMITATION)"
   exit 0
 fi
 
 RUNNER="$ROOT/microvm/run-microvm.py"
 PREFIX=/data/data/com.termux/files/usr
+RUN_TMP="$WORK/runner-tmp"
+mkdir -p "$RUN_TMP"
 PASS=0 FAIL=0
 ok() { echo "PASS: $*"; PASS=$((PASS + 1)); }
 bad() { echo "FAIL: $*" >&2; FAIL=$((FAIL + 1)); }
@@ -52,7 +62,7 @@ run_mvm() {
   else
     rootargs=(--rootfs "$ROOTFS")
   fi
-  timeout -k 5 $((timeout + 20)) python3 "$RUNNER" --image "$IMAGE" "${rootargs[@]}" \
+  TMPDIR="$RUN_TMP" timeout -k 5 $((timeout + 20)) python3 "$RUNNER" --image "$IMAGE" "${rootargs[@]}" \
     --mode auto --timeout "$timeout" --json-out "$meta" "$@" \
     >"$out" 2>"$err" || rc=$?
   printf '%s' "$rc"
@@ -151,12 +161,12 @@ if [ "$rc" != 0 ]; then
 else
   rc="$(run_mvm sec_lethal 30 -- "$PROBE" openat2)"
   if [ "$rc" = 159 ] &&
-     python3 - "$WORK/sec_lethal.json" <<'PY'
+     python3 - "$WORK/sec_lethal.json" "$PROFILE" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert d.get("ok") is True and d.get("done") is True, d
 assert d.get("signal") == 31 and d.get("exit_code") == -1, d
-assert d.get("seccomp_profile") == "android13-app-target28-x86_64", d
+assert d.get("seccomp_profile") == sys.argv[2], d
 assert d.get("stdout_bytes") == 0, d
 PY
   then
@@ -173,9 +183,9 @@ PY
     bad "seccomp allowlist (rc=$rc out=$(cat "$WORK/sec_graceful.out") meta=$(cat "$WORK/sec_graceful.json" 2>/dev/null))"
   fi
 
-  rc="$(run_mvm sec_k419 30 --seccomp-profile android13-app-target28-x86_64-kernel419 -- "$PROBE" close_range)"
+  rc="$(run_mvm sec_k419 30 --seccomp-profile "$PROFILE-kernel419" -- "$PROBE" close_range)"
   if [ "$rc" = 0 ] && grep -q 'RESULT name=close_range rc=-1 errno=38' "$WORK/sec_k419.out" &&
-     check_meta sec_k419 exit_code=0 seccomp_profile=android13-app-target28-x86_64-kernel419; then
+     check_meta sec_k419 exit_code=0 "seccomp_profile=$PROFILE-kernel419"; then
     ok "kernel419 profile emulates Linux 4.19 gap (close_range ENOSYS)"
   else
     bad "seccomp kernel419 profile (rc=$rc out=$(cat "$WORK/sec_k419.out") meta=$(cat "$WORK/sec_k419.json" 2>/dev/null))"
@@ -212,7 +222,28 @@ PY
   fi
 fi
 
-echo "== timeout and cleanup =="
+echo "== signals, file-based stdio evaluation and timeout cleanup =="
+rc="$(run_mvm signal 30 -- bash -c 'kill -TERM $$')"
+if [ "$rc" = 143 ] && python3 - "$WORK/signal.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("ok") is True and d.get("done") is True, d
+assert d.get("signal") == 15 and d.get("exit_code") == -1, d
+PY
+then
+  ok "guest death by SIGTERM propagates as signal=15 and runner rc=143"
+else
+  bad "signal propagation (rc=$rc meta=$(cat "$WORK/signal.json" 2>/dev/null))"
+fi
+
+rc="$(run_mvm stdio_kind 30 -- bash -c '[ -t 0 ] && echo stdin_tty || echo stdin_notty; [ -t 1 ] && echo stdout_tty || echo stdout_notty; if [ -p /proc/self/fd/0 ]; then echo stdin_pipe; elif [ -f /proc/self/fd/0 ]; then echo stdin_file; else echo stdin_other; fi')"
+if [ "$rc" = 0 ] && [ "$(tr '\n' ' ' <"$WORK/stdio_kind.out")" = "stdin_notty stdout_notty stdin_file " ] &&
+   check_meta stdio_kind exit_code=0; then
+  ok "file-based stdio evaluated: non-TTY regular-file stdin/stdout (no streaming PTY in file mode)"
+else
+  bad "stdio evaluation (rc=$rc out=$(cat "$WORK/stdio_kind.out"))"
+fi
+
 rc="$(run_mvm timeout 6 -- bash -c 'sleep 30; echo should-not-run')"
 if [ "$rc" = 124 ] && python3 - "$WORK/timeout.json" <<'PY'
 import json, sys
@@ -222,7 +253,12 @@ assert d.get("ok") is False, d
 assert d.get("error_line") is None, d
 PY
 then
-  ok "command timeout returns 124 and kills QEMU cleanly"
+  left="$(find "$RUN_TMP" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)"
+  if [ "$left" -eq 0 ]; then
+    ok "command timeout returns 124, kills QEMU and removes control/data temp images"
+  else
+    bad "timeout cleanup left $left entries in $RUN_TMP"
+  fi
 else
   bad "timeout handling (rc=$rc meta=$(cat "$WORK/timeout.json" 2>/dev/null))"
 fi

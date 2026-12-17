@@ -322,14 +322,29 @@ if [ -x "$STORE/runtime/bin/termux-exec-ns" ] && [ -x "$rootfs$PREFIX/bin/bash" 
          printf '%s' "$out" | grep -qx 'linker=u:object_r:system_linker_exec:s0' &&
          printf '%s' "$out" | grep -qx "bash=u:object_r:app_data_file:s0:c1,c256,c512,c768" &&
          printf '%s' "$out" | grep -qx 'missing=ERR:2' &&
+         printf '%s' "$out" | grep -qx 'selabel_libc=u:object_r:system_lib_file:s0' &&
+         printf '%s' "$out" | grep -qx 'selabel_linker=u:object_r:system_linker_exec:s0' &&
+         printf '%s' "$out" | grep -qx "selabel_bash=u:object_r:app_data_file:s0:c1,c256,c512,c768" &&
+         printf '%s' "$out" | grep -qx 'selabel_missing=ERR:2' &&
+         printf '%s' "$out" | grep -qx 'matchpath=/data/local/tmp/x->u:object_r:shell_data_file:s0' &&
+         printf '%s' "$out" | grep -qx 'matchpath_linker=u:object_r:system_linker_exec:s0' &&
          printf '%s' "$out" | grep -qx 'access_read_data=0' &&
          printf '%s' "$out" | grep -qx 'access_link_data=-1 errno=13' &&
          printf '%s' "$out" | grep -qx 'access_read_system=0' &&
+         printf '%s' "$out" | grep -qx 'access_write_data=0' &&
+         printf '%s' "$out" | grep -qx 'access_exec_data=0' &&
+         printf '%s' "$out" | grep -qx 'access_read_rootfs_dir=-1 errno=13' &&
          printf '%s' "$out" | grep -qx 'access_unknown_type=-1 errno=95' &&
+         printf '%s' "$out" | grep -qx 'access_unknown_class=-1 errno=95' &&
+         printf '%s' "$out" | grep -qx 'access_unknown_perm=-1 errno=95' &&
+         printf '%s' "$out" | grep -qx 'access_unknown_domain=-1 errno=95' &&
          printf '%s' "$out" | grep -qx 'check_valid=0' &&
          printf '%s' "$out" | grep -qx 'check_invalid=-1 errno=22' &&
-         printf '%s' "$out" | grep -qx 'tmp_after_set=u:object_r:shell_data_file:s0'; then
-        ok "simulated libselinux shim: labels, check_context, TRDC access decisions and restore state overlay"
+         printf '%s' "$out" | grep -qx 'setfilecon_invalid=-1 errno=22' &&
+         printf '%s' "$out" | grep -qx 'tmp_after_set=u:object_r:shell_data_file:s0' &&
+         printf '%s' "$out" | grep -qx 'tmp_after_invalid=u:object_r:shell_data_file:s0' &&
+         printf '%s' "$out" | grep -qx "tmp_after_restore=u:object_r:app_data_file:s0:c1,c256,c512,c768"; then
+        ok "simulated libselinux shim: label APIs, TRDC allow/deny/unsupported matrix, invalid setfilecon and restore overlay"
       else
         bad "simulated libselinux shim probe unexpected: $out"
       fi

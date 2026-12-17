@@ -131,6 +131,27 @@ expect_context "AOSP14 targetSdk 34 -> untrusted_app" \
 expect_error "unknown uid with no passwd name fails cleanly" 1 2 \
   seapp --contexts "$P13" --kind domain --uid 1234 --seinfo default:targetSdkVersion=28
 
+echo "== batch resolver and AOSP 14 file contexts =="
+batch_in="$(printf 'file\t/system/bin/linker64\ndir\t/data/data/com.termux\nfile\t/no/such/path\n')"
+batch_out="$(printf '%s' "$batch_in" | "$BIN" batch --contexts "$P13" --uid 10001 --seinfo default:targetSdkVersion=28 2>"$TMP/batch.err")"
+if python3 - "$batch_out" <<'PY'
+import sys
+lines = sys.argv[1].splitlines()
+assert len(lines) == 3, lines
+assert lines[0] == "u:object_r:system_linker_exec:s0", lines
+assert lines[1] == "u:object_r:app_data_file:s0:c1,c256,c512,c768", lines
+assert lines[2].startswith("!2"), lines
+PY
+then ok "termux-context batch resolves ordered paths and reports per-line errno"; else bad "batch resolver: $batch_out $(cat "$TMP/batch.err")"; fi
+expect_context "AOSP14 exact literal /system/bin/linker64" \
+  "u:object_r:system_linker_exec:s0" file --contexts "$P14" --path /system/bin/linker64 --mode file
+expect_context "AOSP14 regex /system/lib64/libc.so" \
+  "u:object_r:system_lib_file:s0" file --contexts "$P14" --path /system/lib64/libc.so --mode file
+expect_context "AOSP14 app-data override with MCS" \
+  "$L28" file --contexts "$P14" --path /data/data/com.termux/files/usr/bin/bash --mode file --uid 10001 --seinfo default:targetSdkVersion=28
+expect_context "AOSP14 targetSdk34 -> app_data_file type" \
+  "$L28" seapp --contexts "$P14" --kind type --uid 10001 --seinfo default:targetSdkVersion=34
+
 echo "== plain file_contexts (selabel semantics from APKC differential) =="
 cat > "$TMP/fc" <<'EOF'
 /apkc/oreotest(/.*)? u:object_r:system_file:s0
@@ -231,6 +252,82 @@ expect_decide "TRDC MLS category mismatch is unsupported" 2 "supported=0,allowed
   --decisions "$D13" --source "$S28" --target "u:object_r:app_data_file:s0:c9,c9,c512,c768" --class file --perm read
 expect_decide "TRDC AOSP14 targetSdk32 domain untrusted_app_32 read allowed" 0 "supported=1,perm:read=1" \
   --decisions "$D14" --source "u:r:untrusted_app_32:s0:c1,c256,c512,c768" --target "$T28" --class file --perm read
+
+echo "== TRDC/1 decision table vs live libsepol AOSP policy =="
+EVAL="$ROOT/src/termux-selinux"
+if [ -x "$EVAL" ]; then
+  if python3 - "$BIN" "$EVAL" "$ROOT/policies/selinux" <<'PY'
+import json, os, subprocess, sys
+resolver, evaluator, selinux_dir = sys.argv[1:4]
+packs = [
+    ("aosp-android13-plat-vendor-ts28",
+     "u:r:untrusted_app_27:s0:c1,c256,c512,c768",
+     ["u:r:untrusted_app_27:s0:c1,c256,c512,c768",
+      "u:r:untrusted_app_30:s0:c1,c256,c512,c768"]),
+    ("aosp-android14-plat-vendor-ts28",
+     "u:r:untrusted_app_27:s0:c1,c256,c512,c768",
+     ["u:r:untrusted_app_27:s0:c1,c256,c512,c768",
+      "u:r:untrusted_app_32:s0:c1,c256,c512,c768",
+      "u:r:untrusted_app:s0:c1,c256,c512,c768"]),
+]
+app_data = "u:object_r:app_data_file:s0:c1,c256,c512,c768"
+targets = [
+    (app_data, "file", ["read", "write", "open", "create", "execute", "execute_no_trans", "link"]),
+    (app_data, "dir", ["search", "read", "write", "add_name", "remove_name"]),
+    ("u:object_r:system_file:s0", "file", ["read", "open", "execute", "execute_no_trans", "write"]),
+    ("u:object_r:system_lib_file:s0", "file", ["read", "open", "execute", "execute_no_trans"]),
+    ("u:object_r:shell_data_file:s0", "file", ["read", "write", "open", "link"]),
+    ("u:object_r:null_device:s0", "chr_file", ["open", "read", "write", "getattr"]),
+    ("u:object_r:rootfs:s0", "dir", ["search", "read", "open"]),
+    ("u:object_r:system_data_file:s0", "file", ["read", "open", "write"]),
+]
+compared = 0
+mismatches = []
+for pack, src_default, domains in packs:
+    d = os.path.join(selinux_dir, pack)
+    decisions = os.path.join(d, "decisions.bin")
+    policy = os.path.join(d, "plat_vendor_sepolicy.policy")
+    if not (os.path.isfile(decisions) and os.path.isfile(policy)):
+        continue
+    for src in domains:
+        for tgt, klass, perms in targets:
+            args = [resolver, "decide", "--decisions", decisions,
+                    "--source", src, "--target", tgt, "--class", klass]
+            for perm in perms:
+                args += ["--perm", perm]
+            r = subprocess.run(args, capture_output=True, text=True)
+            rd = json.loads(r.stdout)
+            assert rd.get("engine") == "decision-table", rd
+            trdc = {}
+            for item in rd["perms"]:
+                if item.get("supported", True):
+                    trdc[item["name"]] = item["allowed"]
+            if not trdc:
+                continue
+            eargs = [evaluator, "eval", "--policy", policy,
+                     "--source", src, "--target", tgt, "--class", klass]
+            for perm in perms:
+                eargs += ["--perm", perm]
+            er = subprocess.run(eargs, capture_output=True, text=True)
+            ed = json.loads(er.stdout)
+            assert ed.get("engine") == "libsepol" and ed.get("classification") == "simulated", ed
+            ep = {p["name"]: p["allowed"] for p in ed["perms"]}
+            for name, allowed in trdc.items():
+                compared += 1
+                if ep.get(name) is not allowed:
+                    mismatches.append((pack, src, tgt, klass, name, allowed, ep.get(name)))
+if compared < 20:
+    raise SystemExit(f"too few TRDC/evaluator comparisons: {compared}")
+if mismatches:
+    for m in mismatches[:10]:
+        print("MISMATCH", m, file=sys.stderr)
+    raise SystemExit(f"{len(mismatches)} TRDC/evaluator mismatches over {compared} decisions")
+print(f"TRDC vs libsepol AOSP decisions: {compared} compared, 0 mismatches")
+PY
+  then ok "TRDC/1 masks match live libsepol decisions across AOSP13/14 domains/classes"; else bad "TRDC vs libsepol cross-check failed"; fi
+else
+  echo "SKIP: termux-selinux evaluator not built; TRDC vs libsepol cross-check skipped"
+fi
 
 echo
 echo "SELinux context tests: $pass passed, $fail failed"

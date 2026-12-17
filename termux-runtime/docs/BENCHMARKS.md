@@ -127,3 +127,37 @@ TERMUX_RUNTIME_STORE=~/.termux-runtime termux setup
 bash termux-runtime/tests/bench_backends.sh
 python3 termux-runtime/tests/bench_compat.py --reps 15
 ```
+
+### Audit 2026-12-17 (priorities 1/2/5/7/9): microVM redesign and fast backend
+
+The microVM redesign (labeled ext4 block images, enforcing from boot, no user
+namespace/handshake, guest seccomp) does not touch the fast/hybrid hot paths:
+`src/termux-exec-ns.c`, `src/termux-seccomp*`, `src/termux-landlock.c` and the
+PRoot sources are unchanged. `termux-context` only gained the batch CLI used
+offline by the image builder; the shim and TRDC lookup path are unchanged.
+`bench-compat-results.csv` (9 reps) remains the authoritative paired table;
+an audit run with only 5 reps under host load showed expected variance in the
+`stat`/`open` microbench deltas (no fast-backend code changed) and is not
+published as a regression or improvement. Fast profile startup in the audit
+was ~39 ms (previous 40.05 ms), and simulated-SELinux overhead was within the
+same opt-in range (~8-11%); no microVM/SELinux cost is paid by default
+`--selinux off`/fast runs.
+
+MicroVM boot/exec (measured with the v2 image; `prep_ms` is host-side control
+and data image construction before QEMU starts):
+
+| Mode | prep_ms | boot_ms (to marker) | Notes |
+|---|---:|---:|---|
+| KVM local x86_64 (Linux 7.3.8) smoke | ~30 ms | ~1.15 s | tiny fixture image; `enforce_boot=1` |
+| KVM local x86_64 exec (`true`) | 38 ms | 1.09 s | vs ~2.0 s for the earlier 9p/userns/permissive-handshake image |
+| TCG CI x86_64 (`49979171596`) | included | ~3-4 s (runner log) | functional only, `HOST_LIMITATION`, no KVM performance claim |
+
+Reusable artifacts: labeled rootfs image built once (~3.8 s for 6643 inodes,
+294 MB rootfs -> 549 MB sparse ext4; reused across commands and CI cache);
+kernel/initrd cached per architecture; control/data images are sparse ~64/256
+MB images built per run in ~tens of ms and deleted after each command. QEMU
+RAM snapshots were evaluated and not adopted for the default: state is tied
+to block drives/machine config, while control/data/request are ephemeral;
+restoring a 256 MiB migration stream costs at least as much as the ~1.1 s KVM
+boot and would require a QEMU blockdev reconnect design or a resident process
+(the latter explicitly out of scope). Ephemeral boot remains the default.

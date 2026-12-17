@@ -24,9 +24,12 @@ capability carries an honest classification.
    - `src/termux-exec-ns.c`: fast ns backend installs the seccomp filter after
      chroot and uid drop, immediately before `execve`; also supports minimal
      devices, read-only file binds and in-launcher Landlock write confinement.
-   - `microvm/` (optional, max fidelity): QEMU/Linux 6.6 microVM with real
-     kernel SELinux enforcing; exec mode runs arbitrary Termux Bionic
-     commands through a read-only 9p rootfs and control-file protocol.
+   - `microvm/` (optional, max fidelity): QEMU/Linux 6.6 microVM (x86_64 and
+     aarch64 images) with real kernel SELinux enforcing from boot
+     (`selinux=1 enforcing=1`, no permissive post-load window); exec mode runs
+     arbitrary Termux Bionic commands over a read-only per-inode-labeled ext4
+     rootfs, ephemeral control/data ext4 images, and applies the selected
+     TRBP seccomp profile immediately before guest `execve`.
    - PRoot hybrid: existing Android profile switches to PRoot's seccomp fast
      path when the host itself has no seccomp filter (`Seccomp: 0`), while
      retaining all extension syscalls in PRoot's filter.
@@ -128,7 +131,11 @@ termux policy decide --source u:r:untrusted_app_27:s0:c1,c256,c512,c768 \
 # minimal QEMU microVM image test (real SELinux enforcing, no GUI)
 termux microvm status
 termux microvm test --image /path/to/image --mode auto
-termux microvm run --image /path/to/image -- bash -c 'id -u; echo hi'
+# labeled ext4 rootfs image built with microvm/build-rootfs-image.py; can be
+# passed via --rootfs-image/TERMUX_MICROVM_ROOTFS_IMAGE (or legacy --rootfs DIR)
+TERMUX_MICROVM_ROOTFS_IMAGE=/path/rootfs.img \
+  termux microvm run --image /path/to/image -- bash -c 'id -u; echo hi'
+termux microvm run --image /path/to/image --seccomp-profile off -- bash -c 'id -u'
 termux run --profile android --fidelity microvm -- bash -c 'id -u'
 
 # consumer corpus across available backends (Termux/Nix operations)
@@ -164,12 +171,12 @@ silently).
 | Simulated hardlink denial -> EACCES | verified | ns-fast-selinux-sim passes 24/24 |
 | SELinux policy evaluator (libsepol) | verified on fixture | 14/14 tests, simulated classification |
 | Real AOSP policy packs | verified in CI (`aosp-selinux-pack` job) | AOSP 13 (targetSdk 28/29/30/32) and AOSP 14 (28/29/30/32/34), evaluator reproduces manifest decisions |
-| Contextual label resolution (TRCX/1) | verified | 42/42 `test_selinux_context.sh`; AOSP 13/14 file_contexts/seapp/app-data/MCS/restorecon; APKC selabel text semantics |
-| Precomputed decisions (TRDC/1) | verified | 12000/15270 masks; validator compares against manifest/libsepol targetSdk 28/30; guest shim probe checks EACCES/EOPNOTSUPP |
+| Contextual label resolution (TRCX/1) | verified | 48/48 `test_selinux_context.sh`; AOSP 13/14 file_contexts/seapp/app-data/MCS/restorecon; batch resolver; APKC selabel text semantics |
+| Precomputed decisions (TRDC/1) | verified | 12000/15270 masks; validator + live cross-check of 155 TRDC/libsepol decisions across AOSP 13/14 (0 mismatches); guest shim probe checks label APIs, EACCES/EOPNOTSUPP and overlay separation |
 | Simulated libselinux shim (fast) | verified in guest (local; CI runners restrict userns) | `tests/test_android_compat.sh` guest probe: labels, check_context, selinux_check_access, setfilecon overlay, missing ENOENT; shim preload adds ~+8.8% cold start (opt-in) |
 | Termux/Nix consumer corpus | verified where backends available | fast/simulated/proot PASS where applicable; microVM VERIFIED_KERNEL; Nix itself `NOT_TESTED` when absent; physical device `NOT_TESTED` (documented reference) |
-| Real SELinux enforcing | verified in CI and locally with KVM | independent Linux 6.6 kernel + AOSP policy, `enforce=1`, kernel denies `link()` with EACCES in `untrusted_app_27`; smoke and exec modes |
+| Real SELinux enforcing | verified in CI and locally with KVM | independent Linux 6.6 kernel + AOSP policy, `selinux=1 enforcing=1` from boot (`enforce_boot=1`), kernel denies `link()` with EACCES in `untrusted_app_27`; per-inode ext4 labels; smoke and exec modes |
 | ns backend Landlock write confinement | verified locally | rootfs/storage writes + read-only storage denial |
 | PRoot hybrid seccomp fast path | verified locally + CI | `Seccomp: 0` host, ~22 ms vs ~30 ms startup, extension emulation intact |
 | Kernel BPF LSM acceleration | controlled probe: HOST_LIMITATION | `bpf_lsm` listed, `unprivileged_bpf_disabled=2`, `BPF_PROG_LOAD` EPERM (also in userns) |
-| MicroVM arbitrary command backend | implemented/verified (see PROGRESS for latest RUN_ID) | 9p rootfs + control files, argv/env/cwd/stdin/stdout/stderr, exit/signal, timeout cleanup, real SELinux check; `--fidelity microvm` wired. Limits: x86_64, file-based stdio, mount-context rootfs labels, no seccomp profile inside VM, no snapshots yet |
+| MicroVM arbitrary command backend | implemented/verified (see PROGRESS for latest RUN_IDs) | x86_64 (KVM/TCG) and aarch64 (CI TCG) images; labeled ext4 rootfs per inode, ephemeral ext4 control/data, no userns, enforcing from boot, TRBP seccomp profiles, argv/env/cwd/stdio, signals, timeout cleanup; `--fidelity microvm` wired. Limits: read-only rootfs, file-based non-TTY stdio, no interactive PTY streaming, no RAM snapshots |

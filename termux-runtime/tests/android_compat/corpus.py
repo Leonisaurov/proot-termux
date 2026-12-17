@@ -428,7 +428,8 @@ def main():
         if os.path.exists(proot_bin) or os.path.exists(os.path.join(args.store, "runtime", "bin", "proot")):
             env_specs.append(("proot-android", ["--backend", "proot"]))
     microvm_ok = (not args.no_microvm and args.microvm_image and
-                  os.path.isfile(os.path.join(args.microvm_image, "bzImage")) and
+                  (os.path.isfile(os.path.join(args.microvm_image, "bzImage")) or
+                   os.path.isfile(os.path.join(args.microvm_image, "Image"))) and
                   os.path.isfile(os.path.join(args.microvm_image, "initrd.gz")) and
                   shutil.which("qemu-system-x86_64") and rootfs_ok and
                   (not args.microvm_rootfs_image or os.path.isfile(args.microvm_rootfs_image)))

@@ -1759,8 +1759,8 @@ cmd_run() {
             return 2
           }
           case "$TARGET_ARCH:$HOST_ARCH" in
-            x86_64:x86_64) ;;
-            *) bad "--fidelity microvm currently supports x86_64 images and an x86_64 host (target=$TARGET_ARCH host=$HOST_ARCH)"; return 2;;
+            x86_64:x86_64|aarch64:aarch64) ;;
+            *) bad "--fidelity microvm requires matching native host/guest architecture (x86_64 or aarch64; target=$TARGET_ARCH host=$HOST_ARCH)"; return 2;;
           esac
           if [ "$android_selinux" = simulated ]; then
             bad "--fidelity microvm applies real SELinux enforcing in the guest kernel; --selinux simulated is only for --fidelity fast"
@@ -1777,7 +1777,7 @@ cmd_run() {
             mvm_runner=""
           done
           [ -n "$mvm_runner" ] || { bad "microvm/run-microvm.py is unavailable"; return 126; }
-          mvm_profile="android13-app-target28-x86_64"
+          mvm_profile="android13-app-target28-$TARGET_ARCH"
           [ "$android_kernel" = 4.19 ] && mvm_profile="$mvm_profile-kernel419"
           local -a mvm_root=()
           if [ -n "${TERMUX_MICROVM_ROOTFS_IMAGE:-}" ]; then
@@ -2244,11 +2244,15 @@ cmd_policy() {
   esac
 }
 
+microvm_has_kernel() {
+  [ -n "${1:-}" ] && { [ -f "$1/bzImage" ] || [ -f "$1/Image" ]; }
+}
+
 find_microvm_image() {
   local dir
-  for dir in "${TERMUX_MICROVM_IMAGE:-}" "$STORE/microvm/x86_64" "$RUNTIME_DIR/microvm/out"; do
+  for dir in "${TERMUX_MICROVM_IMAGE:-}" "$STORE/microvm/$TARGET_ARCH" "$STORE/microvm/x86_64" "$RUNTIME_DIR/microvm/out"; do
     [ -n "$dir" ] || continue
-    if [ -f "$dir/bzImage" ] && [ -f "$dir/initrd.gz" ]; then
+    if microvm_has_kernel "$dir" && [ -f "$dir/initrd.gz" ]; then
       printf '%s\n' "$dir"
       return 0
     fi
@@ -2278,16 +2282,16 @@ cmd_microvm() {
   fi
   case "$action" in
     status)
-      if [ -n "$image" ] && [ -f "$image/bzImage" ] && [ -f "$image/initrd.gz" ]; then
+      if [ -n "$image" ] && microvm_has_kernel "$image" && [ -f "$image/initrd.gz" ]; then
         say "microvm image: $image"
         [ -f "$image/manifest.json" ] && cat "$image/manifest.json"
       else
-        say "microvm image: unavailable (no bzImage/initrd.gz; build with microvm/build-microvm.sh or set TERMUX_MICROVM_IMAGE)"
+        say "microvm image: unavailable (no bzImage/Image + initrd.gz; build with microvm/build-microvm.sh --arch ARCH or set TERMUX_MICROVM_IMAGE)"
         return 1
       fi
       ;;
     test|exec|run)
-      [ -n "$image" ] && [ -f "$image/bzImage" ] && [ -f "$image/initrd.gz" ] || {
+      [ -n "$image" ] && microvm_has_kernel "$image" && [ -f "$image/initrd.gz" ] || {
         bad "microVM image unavailable; set --image DIR or TERMUX_MICROVM_IMAGE"
         return 126
       }

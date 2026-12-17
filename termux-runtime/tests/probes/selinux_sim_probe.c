@@ -24,6 +24,7 @@ extern void selabel_close(void *h);
 extern int matchpathcon_init(const char *path);
 extern int matchpathcon(const char *path, mode_t mode, char **con);
 extern void matchpathcon_fini(void);
+extern int selinux_android_restorecon(const char *file, unsigned int flags) __attribute__((weak));
 
 static void print_con(const char *key, const char *path) {
     char *con = NULL;
@@ -63,6 +64,20 @@ int main(void) {
             printf("selabel_libc=ERR:%d\n", errno);
         }
         con = NULL;
+        if (selabel_lookup(h, &con, "/system/bin/linker64", S_IFREG) == 0) {
+            printf("selabel_linker=%s\n", con);
+            freecon(con);
+        } else {
+            printf("selabel_linker=ERR:%d\n", errno);
+        }
+        con = NULL;
+        if (selabel_lookup(h, &con, "/data/data/com.termux/files/usr/bin/bash", S_IFREG) == 0) {
+            printf("selabel_bash=%s\n", con);
+            freecon(con);
+        } else {
+            printf("selabel_bash=ERR:%d\n", errno);
+        }
+        con = NULL;
         errno = 0;
         if (selabel_lookup(h, &con, "/no/such/file", S_IFREG) == 0)
             printf("selabel_missing=UNEXPECTED\n");
@@ -79,6 +94,13 @@ int main(void) {
             freecon(con);
         } else {
             printf("matchpath=ERR:%d\n", errno);
+        }
+        con = NULL;
+        if (matchpathcon("/system/bin/linker64", S_IFREG, &con) == 0) {
+            printf("matchpath_linker=%s\n", con);
+            freecon(con);
+        } else {
+            printf("matchpath_linker=ERR:%d\n", errno);
         }
         matchpathcon_fini();
     } else {
@@ -101,10 +123,26 @@ int main(void) {
                    selinux_check_access(cur, tdata, "file", "link", NULL), errno);
             printf("access_read_system=%d\n",
                    selinux_check_access(cur, tsys, "file", "read", NULL));
+            printf("access_write_data=%d\n",
+                   selinux_check_access(cur, tdata, "file", "write", NULL));
+            printf("access_exec_data=%d\n",
+                   selinux_check_access(cur, tdata, "file", "execute_no_trans", NULL));
+            errno = 0;
+            printf("access_read_rootfs_dir=%d errno=%d\n",
+                   selinux_check_access(cur, "u:object_r:rootfs:s0", "dir", "read", NULL), errno);
             errno = 0;
             printf("access_unknown_type=%d errno=%d\n",
                    selinux_check_access(cur, "u:object_r:no_such_type:s0", "file", "read", NULL),
                    errno);
+            errno = 0;
+            printf("access_unknown_class=%d errno=%d\n",
+                   selinux_check_access(cur, tdata, "bogus_class", "read", NULL), errno);
+            errno = 0;
+            printf("access_unknown_perm=%d errno=%d\n",
+                   selinux_check_access(cur, tdata, "file", "bogus_perm", NULL), errno);
+            errno = 0;
+            printf("access_unknown_domain=%d errno=%d\n",
+                   selinux_check_access("u:r:no_such_domain:s0", tdata, "file", "read", NULL), errno);
             freecon(cur);
         } else {
             printf("access_context=ERR\n");
@@ -119,6 +157,13 @@ int main(void) {
         int rc = setfilecon(tmp, "u:object_r:shell_data_file:s0");
         printf("setfilecon=%d\n", rc);
         print_con("tmp_after_set", tmp);
+        errno = 0;
+        printf("setfilecon_invalid=%d errno=%d\n",
+               setfilecon(tmp, "u:object_r:no_such_type:s0"), errno);
+        print_con("tmp_after_invalid", tmp);
+        printf("restorecon=%d\n",
+               selinux_android_restorecon ? selinux_android_restorecon(tmp, 0) : -999);
+        print_con("tmp_after_restore", tmp);
         unlink(tmp);
     } else {
         printf("tmp_open=ERR:%d\n", errno);

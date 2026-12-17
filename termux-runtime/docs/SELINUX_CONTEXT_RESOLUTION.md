@@ -190,6 +190,8 @@ termux policy resolve file --path /system/bin/linker64 --mode file
 termux policy resolve seapp --kind domain --uid 10001 \
   --seinfo default:targetSdkVersion=28 --package com.termux
 termux policy resolve restorecon --root /tmp/tree --state /tmp/state.tsv --dry-run
+# ordered batch resolution (stdin: mode<TAB>path; stdout: context or !errno)
+printf 'file\t/system/bin/linker64\n' | termux policy resolve batch
 termux policy decide --source u:r:untrusted_app_27:s0:c1,c256,c512,c768 \
   --target u:object_r:app_data_file:s0:c1,c256,c512,c768 --class file --perm link
 termux policy decide --source ... --target ... --class file --perm read --perm execute_no_trans
@@ -234,6 +236,20 @@ modeled) or use the evaluator/microVM for on-demand questions.
 - `security_check_context` validates syntax/types against the pack table, not
   full policy constraints; use `termux-selinux validate-context` for full
   libsepol validation.
-- The microVM applies real kernel SELinux; its 9p rootfs mount uses a mount
-  context (`app_data_file:s0`) rather than per-file labels from `file_contexts`
-  (documented in `KERNEL_ACCELERATION.md`).
+- The microVM applies real kernel SELinux over **per-inode ext4 xattrs**
+  computed by the image builder from TRCX/1 (uid 10001, targetSdk 28) — not a
+  single mount context: `/system` targets keep `system_*`/`system_linker_exec`
+  types, Termux app-data files carry `app_data_file` with the app MCS level,
+  control files are `shell_data_file`, and device nodes carry their AOSP
+  `*_device` labels. Files created at runtime on the ephemeral ext4 data image
+  inherit their label through ext4/SELinux transitions; the read-only rootfs
+  is not relabeled at runtime. See `KERNEL_ACCELERATION.md`.
+- `termux-context batch` delivers the same TRCX contextual resolution in one
+  process for ordered `(mode, path)` lines (used by the rootfs image builder)
+  and `test_selinux_context.sh` now cross-checks 155 TRDC masks against live
+  libsepol evaluations across AOSP 13/14 domains/classes with zero mismatches.
+  The guest shim probe covers label APIs (`selabel_lookup`, `matchpathcon`),
+  TRDC allow/deny/unsupported (`EACCES`/`EOPNOTSUPP`) and `setfilecon`/restore
+  overlay without touching real xattrs; these remain classification
+  `simulated`/`VERIFIED_SIMULATION`, while the microVM enforces the kernel
+  boundary (`VERIFIED_KERNEL`).

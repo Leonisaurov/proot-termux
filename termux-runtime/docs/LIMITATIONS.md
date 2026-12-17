@@ -129,17 +129,19 @@
     kernel but requires `CAP_BPF`/`CAP_SYS_ADMIN`; unprivileged BPF is
     disabled (`unprivileged_bpf_disabled=2`, `bpf(BPF_PROG_LOAD)` EPERM even
     inside a user namespace), classified `HOST_LIMITATION`. The QEMU/Linux
-    6.6 microVM image supports exec mode: arbitrary Termux Bionic commands
-    via a read-only 9p rootfs, writable tmpfs home/usr-tmp, pre-created
-    control files, argv/env/cwd/stdin/stdout/stderr, exit/signal status,
-    timeout/cleanup, and verification of `untrusted_app_27` + enforcing=1;
-    `--fidelity microvm` uses it directly. Limits: x86_64 only; rootfs mount
-    context is `app_data_file:s0` (not per-file AOSP labels); file-based
-    stdio rather than streaming; Android seccomp BPF not applied inside the
-    microVM; no snapshots/persistent sessions; guest uid 10001 is mapped to
-    the host QEMU user via an unprivileged guest user namespace so DAC matches
-    host-owned rootfs files; TCG is labelled `HOST_LIMITATION`.
-    `--fidelity kernel` fails closed. See `KERNEL_ACCELERATION.md`.
+    6.6 microVM (x86_64 and aarch64 images) supports smoke and exec mode:
+    arbitrary Termux Bionic commands via a read-only labeled ext4 rootfs
+    (per-inode AOSP xattrs, uid 10001, no guest user namespace), ephemeral
+    ext4 control/data images, argv/env/cwd/stdin/stdout/stderr, exit/signal
+    status, timeout/cleanup, TRBP seccomp profiles, and kernel SELinux
+    enforcing from boot (`enforcing=1` without a permissive post-load setup
+    window); `--fidelity microvm` uses it directly. Limits: rootfs is
+    read-only (Nix/pkg installation needs a writable env/backend); file-based
+    stdio is non-TTY and delivered after command completion (no interactive
+    PTY/streaming channel); aarch64 is TCG-functional in CI; no QEMU RAM
+    snapshots/persistent sessions (evaluated; ephemeral default kept); TCG is
+    labelled `HOST_LIMITATION`; `--fidelity kernel` fails closed. See
+    `KERNEL_ACCELERATION.md`.
 23. **Hybrid PRoot seccomp fast path is conditional.** It is enabled only
     when `/proc/self/status` reports `Seccomp: 0`; with a stacked host
     seccomp filter PRoot keeps the full ptrace path so extension emulation is

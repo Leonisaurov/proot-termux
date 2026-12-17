@@ -147,13 +147,19 @@ and concurrency cancellation:
    `SKIP`/`HOST_LIMITATION`, never PASS.
 
 A separate workflow `.github/workflows/termux-runtime-microvm.yml` builds the
-minimal Linux 6.6 microVM image in CI, boots it with QEMU, verifies real
-SELinux enforcing in `untrusted_app_27`, runs arbitrary Termux command tests
-(`tests/test_microvm_exec.sh`) and the consumer corpus with the microVM as
-reference, and uploads the reusable image artifact (`bzImage`, `initrd.gz`,
-`microvm-init`, manifest, serial log, logs/JSON). See `PROGRESS.md` for the
-latest RUN_IDs; TCG runs are labelled `HOST_LIMITATION` and carry no
-performance claim.
+minimal Linux 6.6 microVM image in CI for x86_64 and aarch64 (pinned kernel,
+labeled ext4 rootfs image, enforcing=1 from boot, TRBP seccomp inside the
+guest), boots it with QEMU, verifies real SELinux enforcing in
+`untrusted_app_27`, runs arbitrary Termux command tests
+(`tests/test_microvm_exec.sh`, 16 cases including seccomp lethal/graceful/
+kernel419/off, Nix M11 rev1/rev2 probes, per-inode labels, signals and
+timeout cleanup) and the consumer corpus with the microVM as reference, and
+uploads the reusable image artifact (`bzImage`/`Image`, `initrd.gz`,
+`microvm-init`, manifest, serial log, logs/JSON). `corpus.py` accepts
+`--microvm-rootfs-image FILE` (or `TERMUX_MICROVM_ROOTFS_IMAGE`). A separate
+`termux-runtime-nix.yml` workflow runs the real `termux-nix` bootstrap
+environment and functional suite. See `PROGRESS.md` for latest RUN_IDs; TCG
+runs are labelled `HOST_LIMITATION` and carry no performance claim.
 
 CI history on the feature branch: initial run `49944263958` failed
 `policy-packs` on a transient HTTP 429 fetching policy sources (fixed with
