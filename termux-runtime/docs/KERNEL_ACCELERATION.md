@@ -84,8 +84,8 @@ Candidate engines evaluated from documentation and host availability:
 
 `microvm/build-microvm.sh` builds a pinned independent Linux 6.6 kernel
 (`x86_64_defconfig` plus SELinux/SELINUX_DEVELOP/TMPFS_XATTR/initramfs plus
-built-in PCI/VIRTIO/VIRTIO_PCI, NET_9P, NET_9P_VIRTIO, 9P_FS and
-BINFMT_SCRIPT; SHA-256 verified tarball), a static init (`microvm/init.c`),
+built-in PCI/VIRTIO/VIRTIO_PCI, NET_9P, NET_9P_VIRTIO, 9P_FS,
+BINFMT_SCRIPT, NAMESPACES/USER_NS/MULTIUSER; SHA-256 verified tarball), a static init (`microvm/init.c`),
 and a deterministic cpio+gzip initramfs carrying the authentic
 `aosp-android13-plat-vendor-ts28/plat_vendor_sepolicy.policy`. The image is
 built by `.github/workflows/termux-runtime-microvm.yml` and uploaded as an
@@ -128,23 +128,46 @@ Measured verification:
 Kernel cmdline `termux.mode=exec` switches the init to command execution:
 
 - QEMU exports two 9p shares with `security_model=none` and host `access=any`:
-  the provisioned Termux rootfs (read-only, mount context
-  `u:object_r:app_data_file:s0`) and a private control directory (mount
-  context `u:object_r:shell_data_file:s0`). The runner idempotently creates
-  missing empty mountpoints (`tmp`, `home`, `proc`, `dev`, `sys`, home and
-  usr/tmp) in the host rootfs before boot; no user files are modified.
+  the provisioned Termux rootfs (read-only, SELinux
+  `fscontext="u:object_r:rootfs:s0"` for the superblock and
+  `context="u:object_r:app_data_file:s0:c1,c256,c512,c768"` for every inode)
+  and a private control directory (`fscontext="u:object_r:rootfs:s0"`,
+  `context="u:object_r:shell_data_file:s0"`). Quoting is required so the
+  kernel SELinux mount-option parser keeps the MLS categories intact; the
+  `fscontext` type is in `fs_type`, which allows Bionic's `fstatfs` on
+  loaded libraries (`domain fs_type:filesystem getattr`). The runner
+  idempotently creates missing empty mountpoints (`tmp`, `home`, `proc`,
+  `dev`, `sys`, home and usr/tmp) in the host rootfs before boot; no user
+  files are modified.
 - Init mounts devtmpfs with real AOSP device labels (`null_device`,
   `zero_device`, `random_device`), tmpfs over `/tmp`, home and usr/tmp
-  (`app_data_file:s0`, mode 1777, ephemeral writes), proc, selinuxfs, and the
-  control share. It chroots, forks, drops to app uid 10001 and execs labelled
-  `zygote_exec`; the child transitions to
-  `u:r:untrusted_app_27:s0:c1,c256,c512,c768`, enables enforcing, and runs
-  the command.
+  (`fscontext=tmpfs`, `context="u:object_r:app_data_file:s0:c1,c256,c512,c768"`,
+  mode 1777, ephemeral writes), proc and the control share. The init-domain
+  parent does not chroot; it keeps the `zygote_exec` file labeled in the
+  initramfs. It forks and the zygote-domain child drops to the host QEMU
+  uid/gid passed on the kernel cmdline, creates an unprivileged user namespace
+  **before chroot** (`create_user_ns` rejects chrooted callers) mapping inside
+  uid/gid **10001** to that host uid/gid, restores the dumpable flag (so proc
+  inodes are owned by the mapped uid), chroots into the 9p rootfs, verifies it
+  is in `u:r:zygote:s0`, dyntransitions to
+  `u:r:untrusted_app_27:s0:c1,c256,c512,c768` and verifies the context. It
+  signals the init-domain parent over a pipe and blocks in the go-pipe read;
+  the parent waits until `/proc/<pid>/syscall` shows the child blocked in
+  `read(fd 11)` (the pipe is `init`-labeled via `fs_use_task pipefs`, so that
+  read's SELinux check must happen while the kernel is still permissive —
+  enforcing it first would return `EACCES`), then switches the kernel to
+  enforcing through an enforce fd/`/selinux/enforce` and writes the go byte
+  before the command runs. Commands resolve `argv[0]` with the request's
+  `PATH` through `execve` (glibc `execvpe` ignores a caller-supplied `envp`
+  PATH).
 - Control protocol uses pre-created regular files (the app domain may read/
   write existing `shell_data_file` files but cannot create entries):
   `trvm-request` (length-prefixed magic `TRREQ1`, argv/env/cwd),
   `trvm-stdin`, `trvm-stdout`, `trvm-stderr`, `trvm-result`
-  (`exit=`, `signal=`, `errno=`, `context=`, `done=1`). The host waits for
+  (`exit=`, `signal=`, `errno=`, `context=`, `done=1`). The control directory
+  is mode 0777 and files 0666 so guest uid 10001 can traverse/read/write the
+  9p share while SELinux restricts the labels to `shell_data_file` (existing
+  files only; the app domain cannot create names there). The host waits for
   `done=1`, reads serial `MICROVM_ENFORCE value=1`, verifies the context
   prefix, propagates stdout/stderr bytes and exit/signal status, and kills
   QEMU + removes the control directory on timeout/cleanup.
@@ -160,7 +183,10 @@ Still pending / explicit limits:
 
 - x86_64 image/rootfs only; 9p rootfs uses one mount label
   (`app_data_file:s0`) instead of per-file AOSP labels; writable home/usr/tmp
-  are ephemeral tmpfs;
+  are ephemeral tmpfs; the uid-mapping requires rootfs files to be owned by
+  the host QEMU user (normal provisioned rootfs, which is never chowned);
+  guest processes run inside a user namespace (uid 10001 maps to host QEMU
+  uid, so kernel-visible kuid is the host uid while the guest sees 10001);
 - stdio/stdin is captured through files per command, not an interactive
   streaming channel;
 - the Android seccomp BPF profile is not installed inside the microVM yet

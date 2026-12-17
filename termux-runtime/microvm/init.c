@@ -33,6 +33,7 @@
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -394,6 +395,25 @@ static void exec_with_env_path(char **argv, char **envp) {
     execve(argv[0], argv, envp);
 }
 
+static int wait_child_reading(pid_t pid, int fd) {
+    char path[64];
+    char buf[512];
+    int i;
+    snprintf(path, sizeof(path), "/proc/%d/syscall", (int)pid);
+    for (i = 0; i < 5000; i++) {
+        if (read_file_str(path, buf, sizeof(buf)) == 0) {
+            long nr = -1;
+            unsigned long arg0 = 0;
+            if (sscanf(buf, "%ld %lu", &nr, &arg0) == 2 &&
+                nr == (long)SYS_read && arg0 == (unsigned long)fd)
+                return 0;
+        }
+        usleep(1000);
+    }
+    errno = ETIMEDOUT;
+    return -1;
+}
+
 static void stage3_exec(const char *host_uid_arg, const char *host_gid_arg) {
     char ctx[256];
     char mapbuf[128];
@@ -486,7 +506,11 @@ static void stage3_exec(const char *host_uid_arg, const char *host_gid_arg) {
     logmsg("MICROVM_APP_CONTEXT context=%s\n", ctx);
     /* Signal the parent init-domain process that the app context is active,
      * then wait for it to switch the kernel to enforcing (fd 10 ready, fd 11
-     * go; no CLOEXEC so they survive exec). */
+     * go; no CLOEXEC so they survive exec). The pipes are labeled with the
+     * creating init domain (pipefs fs_use_task), so this read's SELinux
+     * file_permission check must run while the kernel is still permissive:
+     * the parent waits until we are already blocked in read() before enabling
+     * enforcing (see stage2_exec_parent). */
     if (write_all_fd(10, "R", 1) != 0 || read(11, &ack, 1) != 1) {
         write_result(127, 0, ctx, errno);
         _exit(5);
@@ -646,6 +670,14 @@ static void stage2_exec_parent(void) {
         ssize_t rn;
         do { rn = read(ready_pipe[0], &rbuf, 1); } while (rn < 0 && errno == EINTR);
         if (rn == 1) {
+            /* Wait until the child is blocked in read(go_pipe[0]) so its
+             * SELinux check for that inherited pipe happens while permissive;
+             * a read called after enforcing=1 would be denied (init-labeled
+             * fifo). /proc/<pid>/syscall reports SYS_read on fd 11 only once
+             * the child is actually blocked in it (concurrent TCG scheduling
+             * in CI otherwise let the parent win the race). */
+            if (wait_child_reading(pid, 11) != 0)
+                logmsg("MICROVM_ERROR stage=init what=child_reading errno=%d\n", errno);
             if (lseek(enforce_fd, 0, SEEK_SET) < 0 || write(enforce_fd, "1", 1) != 1)
                 logmsg("MICROVM_ERROR stage=init what=enforce_write errno=%d\n", errno);
             else if (write_all_fd(go_pipe[1], "G", 1) != 0)

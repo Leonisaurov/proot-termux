@@ -136,9 +136,10 @@
     `--fidelity microvm` uses it directly. Limits: x86_64 only; rootfs mount
     context is `app_data_file:s0` (not per-file AOSP labels); file-based
     stdio rather than streaming; Android seccomp BPF not applied inside the
-    microVM; no snapshots/persistent sessions; TCG is labelled
-    `HOST_LIMITATION`. `--fidelity kernel` fails closed. See
-    `KERNEL_ACCELERATION.md`.
+    microVM; no snapshots/persistent sessions; guest uid 10001 is mapped to
+    the host QEMU user via an unprivileged guest user namespace so DAC matches
+    host-owned rootfs files; TCG is labelled `HOST_LIMITATION`.
+    `--fidelity kernel` fails closed. See `KERNEL_ACCELERATION.md`.
 23. **Hybrid PRoot seccomp fast path is conditional.** It is enabled only
     when `/proc/self/status` reports `Seccomp: 0`; with a stacked host
     seccomp filter PRoot keeps the full ptrace path so extension emulation is
