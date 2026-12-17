@@ -82,6 +82,9 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: |
           set -euo pipefail
+          cc -nostdlib -static -ffreestanding -fno-builtin -fno-stack-protector \
+            -fno-pie -no-pie -O2 -o "$RUNNER_TEMP/seccomp-probe" \
+            termux-runtime/tests/android_compat/probe.c
           python3 termux-runtime/microvm/build-rootfs-image.py \
             --rootfs "$HOME/.termux-runtime/rootfs" \
             --out "$RUNNER_TEMP/rootfs.img" \
@@ -89,7 +92,7 @@ jobs:
             --contexts termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/contexts.bin \
             --resolver termux-runtime/src/termux-context \
             --seccomp-dir termux-runtime/policies/seccomp \
-            --extra "$GITHUB_WORKSPACE/termux-runtime/tests/android_compat/probe:/data/data/com.termux/files/usr/bin/tr-seccomp-probe"
+            --extra "$RUNNER_TEMP/seccomp-probe:/data/data/com.termux/files/usr/bin/tr-seccomp-probe"
       - name: Run microVM arbitrary-command tests (real SELinux enforcing)
         env:
           TMPDIR: ${{ runner.temp }}
