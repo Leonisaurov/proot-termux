@@ -3,6 +3,7 @@
 syscall overhead, SELinux evaluator). Kept light enough for local runs and CI;
 intensive benchmarks belong in dedicated CI jobs."""
 import argparse
+import json
 import csv
 import os
 import shutil
@@ -216,6 +217,31 @@ def main():
         add("selinux-evaluator", "AOSP 13 eval decision (one-shot CLI)", "ms", vals_eval,
             "Termux targetSdk28 context; read/execute_no_trans/link decision")
 
+    # Precomputed AOSP label/decision table: in-process lookup cost (no CLI fork).
+    resolver = find_helper("termux-context", store)
+    ctx_bin = os.path.join(RUNTIME_DIR, "policies", "selinux",
+                           "aosp-android13-plat-vendor-ts28", "contexts.bin")
+    dec_bin = os.path.join(RUNTIME_DIR, "policies", "selinux",
+                           "aosp-android13-plat-vendor-ts28", "decisions.bin")
+    if resolver and os.path.isfile(ctx_bin) and os.path.isfile(dec_bin):
+        vals = []
+        for _ in range(args.reps):
+            d, rc, out, err = time_cmd([resolver, "bench", "--contexts", ctx_bin,
+                                        "--decisions", dec_bin, "--iterations", "20000"])
+            assert rc == 0, err
+            vals.append(d)
+        add("selinux-context", "TRCX/1 table open + 20k lookups (one-shot CLI)", "ms", vals,
+            "in-process file_contexts/seapp/TRDC lookups; CLI startup included")
+        try:
+            info = json.loads(out)
+            add("selinux-context", "TRCX/1 per lookup (in-process)", "ns/op",
+                [info["ns_per_file_lookup"], info["ns_per_seapp_resolve"]],
+                "paired sample from last run: file lookup, seapp resolve")
+            add("selinux-context", "TRDC/1 per decision (in-process)", "ns/op",
+                [info["ns_per_decision"]], "allowed mask lookup for app_data read")
+        except Exception:
+            pass
+
     # Fast Android profile startup: selinux disabled vs simulated (plan + variant).
     if unshare_ok(rootfs):
         cli_off, cli_sim = [], []
@@ -239,7 +265,7 @@ def main():
 
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     with open(args.out, "w", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+        writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
     try:

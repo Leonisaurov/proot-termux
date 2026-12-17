@@ -24,13 +24,23 @@ capability carries an honest classification.
    - `src/termux-exec-ns.c`: fast ns backend installs the seccomp filter after
      chroot and uid drop, immediately before `execve`; also supports minimal
      devices, read-only file binds and in-launcher Landlock write confinement.
+   - `microvm/` (optional, max fidelity): QEMU/Linux 6.6 microVM with real
+     kernel SELinux enforcing; exec mode runs arbitrary Termux Bionic
+     commands through a read-only 9p rootfs and control-file protocol.
    - PRoot hybrid: existing Android profile switches to PRoot's seccomp fast
      path when the host itself has no seccomp filter (`Seccomp: 0`), while
      retaining all extension syscalls in PRoot's filter.
 5. **Simulation**: `--selinux simulated` on the fast backend adds a
    seccomp `SECCOMP_RET_ERRNO(EACCES)` rule for `link`/`linkat` to model the
-   measured `untrusted_app` hardlink denial. It is a global approximation, not
-   label-aware SELinux; the CLI and JSON output call it simulated.
+   measured `untrusted_app` hardlink denial, and preloads a Bionic
+   libselinux shim backed by compact precomputed tables: TRCX/1
+   (`contexts.bin`, AOSP `file_contexts` + `seapp_contexts` + MCS/app-data
+   rules) and TRDC/1 (`decisions.bin`, access masks for supported app
+   domains). It resolves labels, `selabel_*`, `matchpathcon`,
+   `security_check_context`, `selinux_check_access`, and simulates
+   `setfilecon`/`restorecon` in a private overlay. It is still a simulation,
+   not label-aware kernel SELinux; the CLI and JSON outputs call it
+   simulated. See `SELINUX_CONTEXT_RESOLUTION.md`.
 6. **Backend selection and diagnostics**: `termux doctor --json`,
    `termux policy info/validate/eval`, `termux compatibility report`, and the
    per-run `android-compat:` stderr line. Explicitly requested higher fidelity
@@ -82,10 +92,15 @@ pinned sources by `scripts/build-aosp-selinux-pack.py` (see `POLICY_PACKS.md`):
 derived from AOSP `seapp_contexts` / `file_contexts` and decisions evaluated
 for `untrusted_app_27` (targetSdk 28) and newer target SDK domains (Android 14
 adds `untrusted_app_32` at targetSdk 32 and `untrusted_app` at 34). All evaluator output carries
-`"classification":"simulated"` and `"engine":"libsepol"`; the fast backend
-consumes the pack's `backend-plan.env` (AOSP-policy-derived hardlink denial +
-targetSdk 28 execute allowance) and reports the pack id/hash in its
-`android-compat:` line.
+`"classification":"simulated"` and `"engine":"libsepol"`. The same pinned
+sources also produce `contexts.bin` (TRCX/1 label table) and `decisions.bin`
+(TRDC/1 precomputed masks); `termux-selinux` adds `batch` and `class-perms`
+for offline mask generation and `termux-context` resolves labels/decisions
+without libsepol on the hot path. The fast backend consumes the pack's
+`backend-plan.env` (AOSP-policy-derived hardlink denial + targetSdk 28
+execute allowance + process/app-data contexts for uid 10001), binds the pack
+read-only and preloads the shim only for `--selinux simulated`; it reports
+the pack id and hashes in its `android-compat:` line.
 
 ## CLI
 
@@ -103,9 +118,19 @@ termux run --profile android --fidelity fast --selinux simulated -- bash -c 'ln 
 # reproduce Linux 4.19 kernel gaps explicitly (close_range/pidfd_open ENOSYS)
 termux run --profile android --fidelity fast --android-kernel 4.19 -- uname -m
 
-# minimal QEMU microVM image smoke test (real SELinux enforcing, no GUI)
+# contextual SELinux resolution / precomputed decisions (simulated)
+termux policy resolve file --path /data/data/com.termux/files/usr/bin/bash
+termux policy decide --source u:r:untrusted_app_27:s0:c1,c256,c512,c768 \
+  --target u:object_r:app_data_file:s0:c1,c256,c512,c768 --class file --perm link
+
+# minimal QEMU microVM image test (real SELinux enforcing, no GUI)
 termux microvm status
 termux microvm test --image /path/to/image --mode auto
+termux microvm run --image /path/to/image -- bash -c 'id -u; echo hi'
+termux run --profile android --fidelity microvm -- bash -c 'id -u'
+
+# consumer corpus across available backends (Termux/Nix operations)
+python3 termux-runtime/tests/android_compat/corpus.py --no-microvm
 
 # existing default for --profile android remains the PRoot hybrid profile
 termux run --profile android -- getprop ro.build.version.sdk
@@ -120,8 +145,10 @@ termux policy eval --policy tests/selinux/fixture.policy \
   --target u:object_r:app_data_file:s0:c0.c3 --class file --perm read --perm link
 ```
 
-`--selinux real` and `--fidelity microvm` fail closed today: the project does
-not claim enforcing SELinux without a real SELinux-enforcing backend.
+`--selinux real` is rejected for fast/hybrid backends (they never claim
+enforcing SELinux). `--fidelity microvm` requires a microVM image and
+provisioned x86_64 rootfs and fails closed when unavailable (never falls back
+silently).
 
 ## Fidelity matrix (verified vs pending)
 
@@ -135,8 +162,12 @@ not claim enforcing SELinux without a real SELinux-enforcing backend.
 | Simulated hardlink denial -> EACCES | verified | ns-fast-selinux-sim passes 24/24 |
 | SELinux policy evaluator (libsepol) | verified on fixture | 14/14 tests, simulated classification |
 | Real AOSP policy packs | verified in CI (`aosp-selinux-pack` job) | AOSP 13 (targetSdk 28/29/30/32) and AOSP 14 (28/29/30/32/34), evaluator reproduces manifest decisions |
-| Real SELinux enforcing | verified in CI (`49951531145`, TCG HOST_LIMITATION) and locally with KVM (~936 ms boot, ~127 MB RSS) | independent Linux 6.6 kernel + AOSP policy, `enforce=1`, kernel denies `link()` with EACCES in `untrusted_app_27` |
+| Contextual label resolution (TRCX/1) | verified | 42/42 `test_selinux_context.sh`; AOSP 13/14 file_contexts/seapp/app-data/MCS/restorecon; APKC selabel text semantics |
+| Precomputed decisions (TRDC/1) | verified | 12000/15270 masks; validator compares against manifest/libsepol targetSdk 28/30; guest shim probe checks EACCES/EOPNOTSUPP |
+| Simulated libselinux shim (fast) | verified in guest (local; CI runners restrict userns) | `tests/test_android_compat.sh` guest probe: labels, check_context, selinux_check_access, setfilecon overlay, missing ENOENT; shim preload adds ~+8.8% cold start (opt-in) |
+| Termux/Nix consumer corpus | verified where backends available | fast/simulated/proot PASS where applicable; microVM VERIFIED_KERNEL; Nix itself `NOT_TESTED` when absent; physical device `NOT_TESTED` (documented reference) |
+| Real SELinux enforcing | verified in CI and locally with KVM | independent Linux 6.6 kernel + AOSP policy, `enforce=1`, kernel denies `link()` with EACCES in `untrusted_app_27`; smoke and exec modes |
 | ns backend Landlock write confinement | verified locally | rootfs/storage writes + read-only storage denial |
 | PRoot hybrid seccomp fast path | verified locally + CI | `Seccomp: 0` host, ~22 ms vs ~30 ms startup, extension emulation intact |
 | Kernel BPF LSM acceleration | controlled probe: HOST_LIMITATION | `bpf_lsm` listed, `unprivileged_bpf_disabled=2`, `BPF_PROG_LOAD` EPERM (also in userns) |
-| MicroVM arbitrary command backend | still pending | first image verifies boot+enforcing; `--fidelity microvm` still fails closed, `termux microvm test` verifies image |
+| MicroVM arbitrary command backend | implemented/verified (see PROGRESS for latest RUN_ID) | 9p rootfs + control files, argv/env/cwd/stdin/stdout/stderr, exit/signal, timeout cleanup, real SELinux check; `--fidelity microvm` wired. Limits: x86_64, file-based stdio, mount-context rootfs labels, no seccomp profile inside VM, no snapshots yet |

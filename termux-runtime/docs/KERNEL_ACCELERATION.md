@@ -1,10 +1,11 @@
 # Kernel acceleration and microVM — investigation record
 
-Status: BPF LSM remains investigated/unavailable unprivileged. A first
-minimal microVM image now exists (`microvm/`, built in CI) and is verified
-for real SELinux enforcing in the `untrusted_app_27` domain; arbitrary
-command execution through `--fidelity microvm` is still pending and fails
-closed. `--fidelity kernel` fails closed.
+Status: BPF LSM remains investigated/unavailable unprivileged. The minimal
+microVM image (`microvm/`, built in CI) verifies real SELinux enforcing in
+the `untrusted_app_27` domain and now supports an exec mode that runs
+arbitrary Termux Bionic commands, wired to `termux microvm run` and
+`termux run --profile android --fidelity microvm`. `--fidelity kernel`
+fails closed.
 
 ## BPF LSM / kernel-side policy
 
@@ -82,9 +83,10 @@ Candidate engines evaluated from documentation and host availability:
 ### First minimal image (implemented in `microvm/`, built in CI)
 
 `microvm/build-microvm.sh` builds a pinned independent Linux 6.6 kernel
-(`x86_64_defconfig` plus SELinux/SELINUX_DEVELOP/TMPFS_XATTR/initramfs,
-SHA-256 verified tarball), a static init (`microvm/init.c`), and a
-deterministic cpio+gzip initramfs carrying the authentic
+(`x86_64_defconfig` plus SELinux/SELINUX_DEVELOP/TMPFS_XATTR/initramfs plus
+built-in PCI/VIRTIO/VIRTIO_PCI, NET_9P, NET_9P_VIRTIO, 9P_FS and
+BINFMT_SCRIPT; SHA-256 verified tarball), a static init (`microvm/init.c`),
+and a deterministic cpio+gzip initramfs carrying the authentic
 `aosp-android13-plat-vendor-ts28/plat_vendor_sepolicy.policy`. The image is
 built by `.github/workflows/termux-runtime-microvm.yml` and uploaded as an
 artifact (`bzImage`, `initrd.gz`, `microvm-init`, `manifest.json`).
@@ -121,13 +123,49 @@ Measured verification:
   `initrd.gz` 510 KB, static init 799 KB, manifest with kernel/policy/init
   SHA-256 hashes.
 
-Still pending for a full `--fidelity microvm` backend:
+### Exec mode (implemented)
 
-- run an arbitrary Termux Bionic command (needs Termux rootfs/9p or virtio
-  transport and a command protocol; the current image only proves the
-  kernel+policy+domain enforcement path);
-- snapshot-restore modality (QEMU qcow2/savevm or migration snapshot) and
-  optional persistent session;
-- larger AOSP/Bionic rootfs image and faster boot measurements on KVM;
-- `--fidelity microvm` continues to fail closed until the command channel is
-  implemented; `termux doctor --json` reports `kvm`/`bpf_lsm` hints.
+Kernel cmdline `termux.mode=exec` switches the init to command execution:
+
+- QEMU exports two 9p shares with `security_model=none` and host `access=any`:
+  the provisioned Termux rootfs (read-only, mount context
+  `u:object_r:app_data_file:s0`) and a private control directory (mount
+  context `u:object_r:shell_data_file:s0`). The runner idempotently creates
+  missing empty mountpoints (`tmp`, `home`, `proc`, `dev`, `sys`, home and
+  usr/tmp) in the host rootfs before boot; no user files are modified.
+- Init mounts devtmpfs with real AOSP device labels (`null_device`,
+  `zero_device`, `random_device`), tmpfs over `/tmp`, home and usr/tmp
+  (`app_data_file:s0`, mode 1777, ephemeral writes), proc, selinuxfs, and the
+  control share. It chroots, forks, drops to app uid 10001 and execs labelled
+  `zygote_exec`; the child transitions to
+  `u:r:untrusted_app_27:s0:c1,c256,c512,c768`, enables enforcing, and runs
+  the command.
+- Control protocol uses pre-created regular files (the app domain may read/
+  write existing `shell_data_file` files but cannot create entries):
+  `trvm-request` (length-prefixed magic `TRREQ1`, argv/env/cwd),
+  `trvm-stdin`, `trvm-stdout`, `trvm-stderr`, `trvm-result`
+  (`exit=`, `signal=`, `errno=`, `context=`, `done=1`). The host waits for
+  `done=1`, reads serial `MICROVM_ENFORCE value=1`, verifies the context
+  prefix, propagates stdout/stderr bytes and exit/signal status, and kills
+  QEMU + removes the control directory on timeout/cleanup.
+- Verified behavior: Bionic binary exec; argv/env/cwd; binary stdin/stdout/
+  stderr; real kernel SELinux hardlink denial (`ln` fails, target absent);
+  timeout returns 124 with no MICROVM_ERROR and clean QEMU termination;
+  `termux run --profile android --fidelity microvm -- CMD` dispatches here
+  and fails closed when image/rootfs are missing. The microVM workflow runs
+  `tests/test_microvm_exec.sh` and the consumer corpus; TCG runs are labelled
+  `HOST_LIMITATION`.
+
+Still pending / explicit limits:
+
+- x86_64 image/rootfs only; 9p rootfs uses one mount label
+  (`app_data_file:s0`) instead of per-file AOSP labels; writable home/usr/tmp
+  are ephemeral tmpfs;
+- stdio/stdin is captured through files per command, not an interactive
+  streaming channel;
+- the Android seccomp BPF profile is not installed inside the microVM yet
+  (real SELinux applies; corpus marks the seccomp case `NOT_TESTED` there);
+- snapshot-restore (QEMU savevm/migration) and persistent sessions are not
+  implemented;
+- `termux doctor --json` reports `kvm`/`bpf_lsm` hints; KVM is used when
+  available, TCG is functional only.

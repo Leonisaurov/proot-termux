@@ -70,32 +70,41 @@ separately in B1/B3; the 4 s is dominated by download (606 kB/s observed).
   persistent session (see `termux shell`); its amortized per-command cost
   approaches the host reference and will be measured in CI.
 
-## B6 — Android compatibility engine overhead (paired, local host 2026-12-16)
+## B6 — Android compatibility engine overhead (paired, local host 2026-12-17)
 
 Raw rows: `termux-runtime/docs/bench-compat-results.csv` (9 reps, x86_64
-Linux 7.3.8, unprivileged user, `Seccomp: 0`; a previous 15-rep run is in
-git history). Script: `termux-runtime/tests/bench_compat.py`.
+Linux 7.3.8, unprivileged user, `Seccomp: 0`; earlier 9/15-rep runs are in
+git history). Script: `termux-runtime/tests/bench_compat.py`. Measurements
+are paired/alternating where applicable; single-host medians.
 
 | Measurement | p50 | Notes |
 |---|---:|---|
-| ns launcher cold start (no profile) | 21.49 ms | direct `termux-exec-ns` into guest `true` |
-| ns launcher cold start + seccomp profile | 21.72 ms | +1.0% in this run (~0.2 ms); profile read/validate/prctl |
-| seccomp profile read/validate alone | 0.74 ms | `termux-seccomp --describe`; offline BPF |
-| guest `stat` microbench (no profile vs profile) | 2.37 vs 2.50 µs/op | +5.7% |
-| guest `open+close` microbench | 5.88 vs 6.25 µs/op | +6.2% |
-| guest `getpid` microbench | 0.80 vs 0.86 µs/op | +7.1% |
-| `termux run --profile android --fidelity fast -- true` | 36.97 ms | includes bash CLI parsing + namespace + profile |
-| fast profile `selinux=off` vs `--selinux simulated` | 37.29 vs 38.95 ms | +4.5% (sources AOSP plan env + hardlink variant) |
-| SELinux evaluator fixture `info` / `eval` | 0.89 / 0.91 ms | 2.7 KB fixture, simulated |
-| SELinux evaluator AOSP 13 `info` / `eval` | 21.5 / 18.1 ms | 571 KB combined AOSP platform+vendor policy; simulated |
+| ns launcher cold start (no profile) | 13.95 ms | direct `termux-exec-ns` into guest `true` |
+| ns launcher cold start + seccomp profile | 14.86 ms | +6.5% in this run; profile read/validate/prctl |
+| seccomp profile read/validate alone | 0.78 ms | `termux-seccomp --describe`; offline BPF |
+| guest `stat` microbench (no profile vs profile) | 1.50 vs 1.52 µs/op | +1.1% |
+| guest `open+close` microbench | 3.64 vs 3.77 µs/op | +3.4% |
+| guest `getpid` microbench | 0.48 vs 0.52 µs/op | +9.1% |
+| `termux run --profile android --fidelity fast -- true` | 40.05 ms | includes bash CLI parsing + namespace + profile |
+| fast profile `selinux=off` vs `--selinux simulated` | 40.79 vs 44.38 ms | +8.8% (plan sourcing, pack/shim read-only binds, Bionic shim preload + TRCX/TRDC open) |
+| SELinux evaluator fixture `info` / `eval` | 0.97 / 0.95 ms | 2.7 KB fixture, simulated |
+| SELinux evaluator AOSP 13 `info` / `eval` | 15.2 / 15.7 ms | 571 KB combined AOSP platform+vendor policy; simulated |
+| TRCX/1 contextual file lookup (in-process) | 3.2 µs/op | warm caches; includes app-data seapp override |
+| TRCX/1 seapp resolve (in-process) | 0.77 µs/op | |
+| TRDC/1 decision bit test (in-process) | 0.15 µs/op | allowed mask lookup |
+| TRCX/1 table open + 20k lookups (one-shot CLI) | 128.7 ms | includes process start; ~6 µs/lookup amortized |
 
-Reading: the seccomp filter overhead on common syscalls measured 5.7–7.1%
-in this paired run (under the 10% target), with cold-start profile overhead
-~1%; the fast backend leaves allowlisted syscalls to the kernel. The AOSP
-SELinux evaluator is a one-shot CLI loading a real policy (18–22 ms), not a
-hot-path mechanism; the fast backend reads the precomputed `backend-plan.env`
-instead. MicroVM boot numbers are recorded separately from the CI artifact
-run and include the explicit KVM/TCG mode (never presented as KVM when TCG).
+Reading: seccomp overhead on common syscalls stayed at/below ~9% in this
+run (under the 10% target), with cold-start profile cost ~1 ms; the fast
+backend leaves allowlisted syscalls to the kernel. Contextual SELinux is
+opt-in: `--selinux off` (default) pays nothing; `--selinux simulated` adds
+~3.6 ms cold start (~8.8%) for the richer label/decision simulation, of
+which plan sourcing, extra binds, shim load and table mmap are the fixed
+costs; per-query resolution itself is ~3 µs (TRCX) and ~0.15 µs (TRDC).
+The libsepol evaluator remains a one-shot CLI loading a real policy
+(~15-16 ms), not a hot-path mechanism. MicroVM boot/exec numbers are
+recorded separately from CI artifacts and include the explicit KVM/TCG mode
+(never presented as KVM when TCG).
 
 Caveat: single-host paired medians; re-run in the dedicated CI job and
 intensive benchmarks belong in CI, not the laptop. The profile adds no

@@ -96,6 +96,34 @@ to iterative `openat`). Under the Android profile it dies with SIGSYS
 (rc 159 in shell wrappers) on both host-seccomp and ns-fast. `m11_rev2`
 skips `openat2` and succeeds (`fallback=portable`), matching Nix patch 0007.
 
+## Consumer corpus (`tests/android_compat/corpus.py`)
+
+The raw-syscall probe above is complemented by a benign, reproducible corpus
+of real Termux operations: Bionic `true`/`echo`, shell pipeline/subprocess,
+app-data file create/read/rename, symlink, hardlink/SELinux semantics,
+`dpkg-query`/`apt-get` queries, app UID, and Nix (`nix --version`,
+`nix eval --expr '1+1'`) when Nix is installed. It runs across available
+backends and records the capability classification matrix:
+
+- `VERIFIED_KERNEL` — observed inside the microVM under real kernel SELinux
+  enforcing (e.g. hardlink denied);
+- `VERIFIED_SIMULATION` — fast `--selinux simulated` modeled behavior and
+  TRCX/1 contextual resolution;
+- `POLICY_EVALUATED` — AOSP decisions reproduced by libsepol;
+- `APPROXIMATE` — observed with a documented approximation (e.g. PRoot uid);
+- `UNSUPPORTED` — backend profile intentionally does not enforce the feature
+  (fast standard/proot for SELinux hardlink);
+- `HOST_LIMITATION` — runner lacks unprivileged user namespaces (all fast
+  guest cases reported explicitly, never PASS);
+- `NOT_TESTED` — Nix binary absent in that rootfs, seccomp covered by probe,
+  physical device not accessed in that run (documented SM-G781U reference).
+- `FAIL` only for unexpected mismatches in non-SELinux cases.
+
+`--microvm-image DIR` adds the microVM environment (exec mode in the CI
+microVM workflow). `--out file.json` stores observations, reasons and the
+matrix. The corpus is a consumer validation layer, not a replacement for the
+reference raw-syscall differential suite.
+
 ## CI
 
 `.github/workflows/termux-runtime-compat.yml` runs, with narrow path filters
@@ -113,16 +141,19 @@ and concurrency cancellation:
    re-evaluates every manifest decision with the live libsepol evaluator,
    runs `test_android_compat.sh`, and uploads the AOSP pack artifact.
 5. `fast-runtime-x86_64`: builds PRoot + helpers, provisions the x86_64
-   rootfs, runs guest fast/hybrid checks, and a lightweight paired benchmark.
-   If the runner denies unprivileged user namespaces, guest checks are
-   reported as `SKIP` with `HOST_LIMITATION`, never PASS.
+   rootfs, runs guest fast/hybrid checks, the Termux/Nix consumer corpus
+   across available backends, and a lightweight paired benchmark. If the
+   runner denies unprivileged user namespaces, guest checks are reported as
+   `SKIP`/`HOST_LIMITATION`, never PASS.
 
 A separate workflow `.github/workflows/termux-runtime-microvm.yml` builds the
 minimal Linux 6.6 microVM image in CI, boots it with QEMU, verifies real
-SELinux enforcing in `untrusted_app_27`, and uploads the reusable image
-artifact (`bzImage`, `initrd.gz`, `microvm-init`, manifest, serial log). It
-passed in run `49951531145` (TCG on a runner without KVM, `HOST_LIMITATION`
-recorded explicitly; the same artifact passed locally under KVM in ~936 ms).
+SELinux enforcing in `untrusted_app_27`, runs arbitrary Termux command tests
+(`tests/test_microvm_exec.sh`) and the consumer corpus with the microVM as
+reference, and uploads the reusable image artifact (`bzImage`, `initrd.gz`,
+`microvm-init`, manifest, serial log, logs/JSON). See `PROGRESS.md` for the
+latest RUN_IDs; TCG runs are labelled `HOST_LIMITATION` and carry no
+performance claim.
 
 CI history on the feature branch: initial run `49944263958` failed
 `policy-packs` on a transient HTTP 429 fetching policy sources (fixed with

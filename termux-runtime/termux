@@ -1266,7 +1266,7 @@ native32_pid_ns() {
 
 run_ns() {
   local ns_launcher rc=0
-  local selinux_state_host="" selinux_shim_host="" selinux_contexts_host=""
+  local selinux_state_guest="" selinux_state_host="" selinux_shim_host=""
   # Fast path: the C launcher does unshare, mounts, chroot and exec in one
   # process.
   if ns_launcher="$(find_ns_launcher)"; then
@@ -1284,17 +1284,16 @@ run_ns() {
           bad "simulated SELinux shim for $TARGET_ARCH is unavailable"
           return 126
         }
-        selinux_contexts_host="$ANDROID_SELINUX_PACK_DIR/contexts.bin"
-        [ -f "$selinux_contexts_host" ] || { bad "missing SELinux contexts table"; return 126; }
-        local selinux_decisions_host="$ANDROID_SELINUX_PACK_DIR/decisions.bin"
-        [ -f "$selinux_decisions_host" ] || { bad "missing SELinux decision table"; return 126; }
-        selinux_state_host="$(mktemp -d "${TMPDIR:-/tmp/opencode}/tr-selinux-state.XXXXXX")" || {
-          bad "could not create simulated SELinux state directory"; return 126;
-        }
+        [ -f "$ANDROID_SELINUX_PACK_DIR/contexts.bin" ] || { bad "missing SELinux contexts table"; return 126; }
+        [ -f "$ANDROID_SELINUX_PACK_DIR/decisions.bin" ] || { bad "missing SELinux decision table"; return 126; }
+        # One read-only bind for the precomputed pack tables, one for the shim.
+        # The restore/setfilecon overlay state lives in the guest prefix tmp
+        # (created only if the guest calls setfilecon/restorecon) and is
+        # removed after the run; no host mktemp process or extra mount is paid.
         launcher_args+=(--bind "$selinux_shim_host:/tmp/tr-selinux-shim.so:ro")
-        launcher_args+=(--bind "$selinux_contexts_host:/tmp/tr-selinux-contexts.bin:ro")
-        launcher_args+=(--bind "$selinux_decisions_host:/tmp/tr-selinux-decisions.bin:ro")
-        launcher_args+=(--bind "$selinux_state_host:/tmp/tr-selinux-state")
+        launcher_args+=(--bind "$ANDROID_SELINUX_PACK_DIR:/tmp/tr-selinux-pack:ro")
+        selinux_state_guest="$TERMUX_PREFIX/tmp/tr-selinux-state-$$-$RANDOM.tsv"
+        selinux_state_host="$ROOTFS$selinux_state_guest"
       fi
       launcher_args+=(--seccomp-profile "$ANDROID_FAST_PROFILE")
     else
@@ -1331,9 +1330,9 @@ run_ns() {
         selinux_ldp="/tmp/tr-selinux-shim.so"
       fi
       guest_env+=("TERMUX_SELINUX_MODE=simulated"
-          "TERMUX_SELINUX_CONTEXTS=/tmp/tr-selinux-contexts.bin"
-          "TERMUX_SELINUX_DECISIONS=/tmp/tr-selinux-decisions.bin"
-          "TERMUX_SELINUX_STATE=/tmp/tr-selinux-state/state"
+          "TERMUX_SELINUX_CONTEXTS=/tmp/tr-selinux-pack/contexts.bin"
+          "TERMUX_SELINUX_DECISIONS=/tmp/tr-selinux-pack/decisions.bin"
+          "TERMUX_SELINUX_STATE=$selinux_state_guest"
           "TERMUX_SELINUX_CONTEXT=${SELINUX_PROCESS_CONTEXT:-u:r:untrusted_app_27:s0:c1,c256,c512,c768}"
           "TERMUX_SELINUX_APP_UID=${SELINUX_APP_UID:-10001}"
           "TERMUX_SELINUX_SEINFO=default:targetSdkVersion=${SELINUX_TARGET_SDK:-28}"
@@ -1342,8 +1341,7 @@ run_ns() {
     [ -n "$selinux_ldp" ] && guest_env+=(LD_PRELOAD="$selinux_ldp")
     PATH="$TERMUX_PREFIX/bin" "$ns_launcher" "${launcher_args[@]}" "${guest_env[@]}" "$@" || rc=$?
     if [ -n "$selinux_state_host" ]; then
-      rm -f -- "$selinux_state_host/state" "$selinux_state_host"/state.tmp.* 2>/dev/null
-      rmdir -- "$selinux_state_host" 2>/dev/null || true
+      rm -f -- "$selinux_state_host" "$selinux_state_host".tmp.* 2>/dev/null
     fi
     # 125 means the launcher died before exec (e.g. uid_map blocked).
     [ "$rc" = 125 ] || return "$rc"

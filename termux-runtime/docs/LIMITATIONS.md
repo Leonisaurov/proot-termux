@@ -101,33 +101,44 @@
     and does not implement Binder, Android framework APIs, FUSE/scoped
     storage, permission controller, or W^X enforcement. PRoot's proc filter
     remains available on the hybrid profile.
-20. **`--selinux simulated` is an approximation, not SELinux.** It uses a
-    seccomp `RET_ERRNO(EACCES)` rule on `link`/`linkat` to model the measured
-    `untrusted_app` hardlink denial globally. `termux-selinux` and the SELinux
-    policy packs evaluate AV/MLS/context questions in userspace with libsepol
-    (`classification:"simulated"`); they do not apply labels, compute
-    `seapp_contexts`/`file_contexts`, run domain transitions, or load policy
-    into the kernel. `--selinux real` is rejected; no output claims enforcing
-    SELinux for the ns/fast/hybrid backends.
+20. **`--selinux simulated` is a simulation, not SELinux enforcement.** The
+    fast backend still approximates hardlink denial with a seccomp
+    `RET_ERRNO(EACCES)` rule, and additionally preloads a Bionic shim that
+    resolves AOSP `file_contexts`/`seapp_contexts` labels and precomputed
+    TRDC masks from compact tables. It does not load policy into the kernel,
+    run real domain transitions, mediate syscalls by label, or act as a
+    security boundary; `setfilecon`/`restorecon` only update a private
+    per-run overlay file (never `security.selinux` xattrs or selinuxfs).
+    Unlisted TRDC domains/types/classes/perms and MLS mismatches return
+    `EOPNOTSUPP`, never allow. `--selinux real` is rejected outside the
+    microVM; no fast/hybrid output claims enforcing SELinux. See
+    `SELINUX_CONTEXT_RESOLUTION.md`.
 21. **SELinux AOSP policy pack scope.** The authentic packs
     `aosp-android13-plat-vendor-ts28` and `aosp-android14-plat-vendor-ts28`
     combine AOSP platform `public+private` with AOSP generic `vendor/*` rules
-    (not an OEM policy), policy version 30. Decisions are reproduced by the
-    evaluator for targetSdk 28/29/30/32 (Android 13) and 28/29/30/32/34
-    (Android 14), but userspace evaluation remains `simulated`; only the
-    microVM smoke image loads the Android 13 policy into a real
-    SELinux-enforcing kernel. The fast-backend plan is pinned to Android 13
-    targetSdk 28.
+    (not an OEM policy), policy version 30. Label resolution mirrors AOSP
+    `libselinux` semantics but uses POSIX ERE with translated PCRE shorthands
+    (not PCRE2) and expands leading alternations; patterns outside the pinned
+    corpus using PCRE2-only constructs fail with `EINVAL` rather than matching
+    incorrectly. TRDC covers the listed app domains, target types, six
+    file-like classes and the documented source MLS level. Evaluator/batch
+    decisions remain `classification:"simulated"`; only the microVM loads the
+    Android 13 policy into a real SELinux-enforcing kernel. The fast plan is
+    pinned to Android 13 targetSdk 28.
 22. **Kernel acceleration and microVM scope.** BPF LSM is listed by the local
     kernel but requires `CAP_BPF`/`CAP_SYS_ADMIN`; unprivileged BPF is
     disabled (`unprivileged_bpf_disabled=2`, `bpf(BPF_PROG_LOAD)` EPERM even
-    inside a user namespace), classified `HOST_LIMITATION`. A first minimal
-    QEMU/Linux 6.6 microVM image is built in CI and verifies real SELinux
-    enforcing in `untrusted_app_27` (read/create allowed, `link` EACCES), but
-    it has no arbitrary Termux command transport, no Bionic rootfs yet, and
-    no snapshot/persistent-session modality; `--fidelity microvm` still fails
-    closed while `termux microvm test` verifies an image. `--fidelity kernel`
-    also fails closed. See `KERNEL_ACCELERATION.md`.
+    inside a user namespace), classified `HOST_LIMITATION`. The QEMU/Linux
+    6.6 microVM image supports exec mode: arbitrary Termux Bionic commands
+    via a read-only 9p rootfs, writable tmpfs home/usr-tmp, pre-created
+    control files, argv/env/cwd/stdin/stdout/stderr, exit/signal status,
+    timeout/cleanup, and verification of `untrusted_app_27` + enforcing=1;
+    `--fidelity microvm` uses it directly. Limits: x86_64 only; rootfs mount
+    context is `app_data_file:s0` (not per-file AOSP labels); file-based
+    stdio rather than streaming; Android seccomp BPF not applied inside the
+    microVM; no snapshots/persistent sessions; TCG is labelled
+    `HOST_LIMITATION`. `--fidelity kernel` fails closed. See
+    `KERNEL_ACCELERATION.md`.
 23. **Hybrid PRoot seccomp fast path is conditional.** It is enabled only
     when `/proc/self/status` reports `Seccomp: 0`; with a stacked host
     seccomp filter PRoot keeps the full ptrace path so extension emulation is

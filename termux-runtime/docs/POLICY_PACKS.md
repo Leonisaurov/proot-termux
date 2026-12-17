@@ -63,10 +63,22 @@ recorded in manifest). Contents:
   `private/seapp_contexts` / `private/file_contexts`, decisions matrix for
   targetSdk 28 (`untrusted_app_27`), 29 (`untrusted_app_29`), 30
   (`untrusted_app_30`), 32 (`untrusted_app`), limitations, validation checks.
+- `contexts.bin` — TRCX/1 compact table precomputed from AOSP
+  `private/file_contexts` + `vendor/file_contexts` and
+  `private/seapp_contexts` (978 file rules, 36 seapp rules, 529 type names;
+  app-data contextual override and MCS level computation included). Detail:
+  `docs/SELINUX_CONTEXT_RESOLUTION.md`.
+- `decisions.bin` — TRDC/1 precomputed access masks for the supported app
+  domains (4 domains x 500 target types x 6 classes = 12000 masks), generated
+  through `termux-selinux batch`/`class-perms` in one policy load and
+  cross-checked against libsepol on every validation run.
 - `backend-plan.env` / `.json` — decisions consumed by the fast backend:
   targetSdk 28 `untrusted_app_27` context
-  `u:r:untrusted_app_27:s0:c512,c768`, `link` denied (TE), `execute_no_trans`
-  on `app_data_file` allowed, system file read allowed, app data write allowed.
+  `u:r:untrusted_app_27:s0:c512,c768`, process/app-data contexts for uid
+  10001 (`u:r:untrusted_app_27:s0:c1,c256,c512,c768`,
+  `u:object_r:app_data_file:s0:c1,c256,c512,c768`), `link` denied (TE),
+  `execute_no_trans` on `app_data_file` allowed, system file read allowed, app
+  data write allowed, contexts/decisions artifact names and SHA-256 hashes.
 - Reproducibility: `build-aosp-selinux-pack.py --check` rebuilds from cache and
   compares all outputs byte-for-byte; `termux_policy.py validate --evaluator`
   independently re-evaluates every manifest decision with `termux-selinux`.
@@ -92,6 +104,14 @@ future backend selection.
 The packs remain `classification:"simulated"` for userspace evaluation. Real
 kernel enforcement is only performed by the opt-in microVM image, which loads
 the Android 13 compiled policy.
+
+`termux_policy.py validate --context-resolver termux-context` validates the
+TRCX/1 table hash/header, reproduces every manifest context-resolution example
+via the C resolver, validates TRDC/1 hash/header and compares its precomputed
+masks against the manifest/libsepol decisions for targetSdk 28/30. CI jobs
+build `termux-context` (always, host gcc) and the Bionic shim when an NDK is
+available (`scripts/build-selinux-shim.sh`); the shim binaries are build
+artifacts, not committed.
 
 - Location: `termux-runtime/policies/selinux/<pack-id>/manifest.json` plus
   the compiled policy binary inside the pack directory.
@@ -120,5 +140,8 @@ the Android 13 compiled policy.
   copy) and falls back to the source tree. `termux setup` refreshes store
   copies from the source tree.
 - SELinux evaluator reads the policy file for each invocation (no stale
-  cross-policy cache); a future decision cache must key on policy sha256,
-  context strings, class and permissions.
+  cross-policy cache). The fast-backend label/decision tables are content
+  addressed by policy SHA-256 in the manifest and embedded in each TRCX/1 and
+  TRDC/1 header; the runtime never mixes tables from different policy packs.
+  Shims resolve labels/decisions from those read-only tables, with a
+  per-invocation overlay only for simulated relabels.

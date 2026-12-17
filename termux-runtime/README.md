@@ -26,10 +26,15 @@ efficiently as possible.
 ./termux run --profile android --android-api-level 35 -- getprop ro.build.version.sdk
 ./termux run --profile android --fidelity fast -- bash -c 'id -u; getprop ro.build.version.sdk'
 ./termux run --profile android --fidelity fast --selinux simulated -- sh -c 'ln a b'
+./termux run --profile android --fidelity microvm -- bash -c 'echo real-selinux'
 ./termux policy info
 ./termux policy validate
 ./termux policy plan
+./termux policy resolve file --path /system/bin/linker64
+./termux policy decide --source u:r:untrusted_app_27:s0:c1,c256,c512,c768 \
+  --target u:object_r:app_data_file:s0:c1,c256,c512,c768 --class file --perm link
 ./termux microvm test --image /path/to/microvm-image
+./termux microvm run --image /path/to/microvm-image -- bash -c 'id -u'
 ./termux compatibility report
 ./termux run --profile android --storage-dir "$HOME/shared-files" -- ls /storage/emulated/0
 ./termux run --isolated=landlock -- ./build-script.sh
@@ -106,17 +111,26 @@ guest filesystem view but is not a complete security sandbox.
       - [x] Linux 4.19 kernel-gap seccomp variants (`--android-kernel 4.19`)
       - [x] differential probe/runner, paired compatibility benchmarks,
             selective CI workflows (compat + QEMU matrix passing on GitHub)
-      - [x] minimal QEMU microVM smoke image (independent Linux 6.6 kernel,
-            real SELinux enforcing in untrusted_app_27 via AOSP policy)
-      - [ ] microVM arbitrary command/rootfs transport and snapshots, kernel
-            BPF LSM backend (privileged requirement; see docs)
+      - [x] AOSP contextual SELinux label resolution (TRCX/1 `file_contexts`
+            + `seapp_contexts`, MCS levels, app-data override), precomputed
+            TRDC/1 access masks, simulated libselinux Bionic shim and
+            simulated `restorecon` overlay (opt-in `--selinux simulated`)
+      - [x] Termux/Nix consumer corpus across fast/simulated/proot/microVM
+            backends with honest classification matrix
+      - [x] minimal QEMU microVM image (independent Linux 6.6 kernel, real
+            SELinux enforcing in untrusted_app_27 via AOSP policy)
+      - [x] microVM arbitrary Termux Bionic command execution (9p rootfs,
+            stdio/exit/env/cwd, real SELinux enforcing, `--fidelity microvm`)
+      - [ ] microVM snapshots/persistent sessions, seccomp filter inside
+            microVM, kernel BPF LSM backend (privileged; see docs)
 
 Read `docs/ARCHITECTURE.md` for the evidence-based decision record,
 `docs/EXPERIMENTS.md` for what was actually run, `docs/LIMITATIONS.md` for
 what is explicitly not true yet, and `docs/ANDROID_COMPAT_ENGINE.md`,
 `docs/POLICY_PACKS.md`, `docs/DIFFERENTIAL_TESTS.md`,
-`docs/KERNEL_ACCELERATION.md`, `docs/PROGRESS.md` for the Android
-compatibility engine, policy packs, differential suite, kernel/microVM
+`docs/KERNEL_ACCELERATION.md`, `docs/SELINUX_CONTEXT_RESOLUTION.md`,
+`docs/PROGRESS.md` for the Android compatibility engine, policy packs,
+contextual SELinux/libselinux simulation, differential suite, kernel/microVM
 status and current progress/evidence.
 
 ## Build

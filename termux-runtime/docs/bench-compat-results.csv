@@ -1,0 +1,25 @@
+component,metric,unit,reps,p50,p95,p99,min,max,note
+ns-launcher,cold-start base (no seccomp),ms,9,13.947,18.729,18.729,13.028,18.729,
+ns-launcher,cold-start +seccomp-profile,ms,9,14.855,16.045,16.045,13.646,16.045,includes policy read/validate/prctl plus 1 BPF eval per syscall
+ns-launcher,delta profile vs base,%,1,6.516,6.516,6.516,6.516,6.516,"median delta, same host/run"
+seccomp-bpf,guest bench_stat without profile,ns/op,9,1504.000,1585.000,1585.000,1398.000,1585.000,
+seccomp-bpf,guest bench_stat with profile,ns/op,9,1521.000,2595.000,2595.000,1462.000,2595.000,
+seccomp-bpf,guest bench_stat overhead,%,1,1.130,1.130,1.130,1.130,1.130,median paired delta; BPF filter evaluation cost
+seccomp-bpf,guest bench_open without profile,ns/op,9,3643.000,4062.000,4062.000,3494.000,4062.000,
+seccomp-bpf,guest bench_open with profile,ns/op,9,3766.000,4765.000,4765.000,3632.000,4765.000,
+seccomp-bpf,guest bench_open overhead,%,1,3.376,3.376,3.376,3.376,3.376,median paired delta; BPF filter evaluation cost
+seccomp-bpf,guest bench_getpid without profile,ns/op,9,475.000,551.000,551.000,465.000,551.000,
+seccomp-bpf,guest bench_getpid with profile,ns/op,9,518.000,649.000,649.000,500.000,649.000,
+seccomp-bpf,guest bench_getpid overhead,%,1,9.053,9.053,9.053,9.053,9.053,median paired delta; BPF filter evaluation cost
+termux-cli,android --fidelity fast startup,ms,9,40.045,41.483,41.483,38.510,41.483,"includes bash CLI parsing, seccomp profile, app uid, ns mounts"
+policy-pack,seccomp profile read/validate,ms,9,0.781,0.996,0.996,0.740,0.996,offline BPF pack; no runtime compilation
+selinux-evaluator,libsepol policy load (info),ms,9,0.968,1.252,1.252,0.864,1.252,"fixture 2.7 KB; simulated evaluation, no kernel policy"
+selinux-evaluator,eval decision (one-shot CLI),ms,9,0.951,1.361,1.361,0.902,1.361,includes process start + policy load; not an enforcement path
+selinux-evaluator,AOSP 13 policy load (info),ms,9,15.233,18.054,18.054,14.884,18.054,571 KB combined AOSP platform+vendor policy; simulated
+selinux-evaluator,AOSP 13 eval decision (one-shot CLI),ms,9,15.672,17.729,17.729,14.998,17.729,Termux targetSdk28 context; read/execute_no_trans/link decision
+selinux-context,TRCX/1 table open + 20k lookups (one-shot CLI),ms,9,128.658,137.457,137.457,119.804,137.457,in-process file_contexts/seapp/TRDC lookups; CLI startup included
+selinux-context,TRCX/1 per lookup (in-process),ns/op,2,3211.300,5655.300,5655.300,767.300,5655.300,"paired sample from last run: file lookup, seapp resolve"
+selinux-context,TRDC/1 per decision (in-process),ns/op,1,145.100,145.100,145.100,145.100,145.100,allowed mask lookup for app_data read
+termux-cli,fast profile selinux=off,ms,9,40.785,41.882,41.882,39.562,41.882,
+termux-cli,fast profile selinux=simulated (+AOSP plan),ms,9,44.380,44.957,44.957,43.238,44.957,sources backend-plan.env and selects AOSP-derived simulated seccomp variant
+termux-cli,simulated SELinux plan overhead,%,1,8.815,8.815,8.815,8.815,8.815,median paired delta

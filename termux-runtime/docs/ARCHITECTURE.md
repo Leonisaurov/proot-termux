@@ -46,7 +46,9 @@ runtime store (~/.termux-runtime/)
   runtime/bin  termux-exec-ns, proot
   runtime/lib  libtalloc, libuidshim.so (Bionic-compatible uid interposer),
                libbionic-compat.so (LIBC_R unwinder/memfd shim for the old
-               Android 9 system libraries shipped by the OCI rootfs)
+               Android 9 system libraries shipped by the OCI rootfs),
+               libtermux-selinux-sim-<arch>.so (opt-in simulated libselinux
+               shim for --selinux simulated)
   envs/        reflink-first independent environments, scoped by architecture
   snapshots/   atomic rootfs + package-state snapshots, retained after deletion
   shared-cache/apt/ARCH/archives  apt archive cache shared by that architecture

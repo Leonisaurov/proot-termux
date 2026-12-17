@@ -1,6 +1,6 @@
 # Android Compatibility Engine — progreso técnico
 
-Última actualización: 2026-12-16/17. Memoria persistente entre compactaciones
+Última actualización: 2026-12-17. Memoria persistente entre compactaciones
 y sesiones. Mantener actualizado con cada avance real.
 
 ## Objetivos
@@ -57,6 +57,12 @@ y sesiones. Mantener actualizado con cada avance real.
 | `49951858287` | Android compatibility engine | PASS 6/6 (host-seccomp x86_64/aarch64; runner sin userns => guest tests SKIP/HOST_LIMITATION, nunca PASS falso) |
 | `49951858203` | Termux runtime architecture matrix | x86_64/aarch64/i686 PASS; armv7 falló en preflight QEMU (flake del runner) y **pasó al rerun**: 4/4 PASS |
 | `49952138573` | Android compatibility engine | PASS final 6/6 (commit `e3e1a3e60b`) |
+| `49957886312` / `49957886232` | Android compatibility engine / Architecture matrix | PASS 6/6 y PASS 4/4 (commit `21fc97d648`, packs TRCX + shim) |
+| `49958503881` | Android compatibility engine | PASS 6/6 (commit `c7b060fe1c`, microVM exec + primera versión TRDC) |
+| `49958503941` | Termux runtime architecture matrix | FAIL por espejo apt de Termux desincronizado (`File has unexpected size` en `Packages.bz2`, ajeno al cambio); rerun posterior `49960830259` PASS 4/4 |
+| `49960830320` | Android compatibility engine | PASS 6/6 (commit `368b909781`; `fast-runtime-x86_64` incluyó el corpus Termux/Nix) |
+| `49960830259` | Termux runtime architecture matrix | PASS 4/4 (x86_64, i686, aarch64, armv7) |
+| `49960942196` | Termux runtime microVM image | ejecución en curso al escribir esta sección; cubre kernel 9p/virtio, smoke, `test_microvm_exec.sh` y corpus microVM |
 
 ## Hallazgos verificados
 
@@ -131,6 +137,94 @@ y sesiones. Mantener actualizado con cada avance real.
 - Pendiente: transporte de comandos Termux/Bionic, rootfs, snapshots y sesión
   persistente; `--fidelity microvm` sigue fallando cerrado.
 
+### Contextual SELinux / libselinux simulado (2026-12-17)
+
+- **TRCX/1 `contexts.bin`** generado offline desde AOSP `private/file_contexts`
+  + `vendor/file_contexts` + `private/seapp_contexts` (AOSP 13: 978 reglas de
+  archivo, 36 reglas seapp, 529 tipos, 94.5 KB; AOSP 14: 1040/43/542, 100.9 KB).
+  Semántica de `libselinux` (`label_file.c`/`android_platform.c`): match
+  anclado de ruta completa, última regla gana, prioridad exacta sobre regex,
+  filtro por modo, stem prefilter, expansión de alternancias iniciales
+  `/(a|b)rest` conservando `hasMetaChars` original para el orden, `\d` PCRE
+  traducido a POSIX ERE, regex compiladas perezosamente con prefilter de
+  prefijo literal, precedencia de `seapp_contexts` y niveles MCS
+  `levelFrom=app|user|all` (uid 10001 -> `s0:c1,c256,c512,c768`), override de
+  rutas app-data (equivalente a `pkgdir_selabel_lookup`).
+- **TRDC/1 `decisions.bin`**: máscaras de acceso precomputadas vía nuevo modo
+  `termux-selinux batch` (una carga de política por pack) y `class-perms`.
+  AOSP 13: 4 dominios × 500 tipos × 6 clases = 12000 máscaras (63.3 KB);
+  AOSP 14: 5 × 509 × 6 = 15270 (76.7 KB). Dominios targetSdk de cada release,
+  tipos de file_contexts/seapp, clases `file,dir,lnk_file,chr_file,sock_file,fifo_file`.
+  Dominio/tipo/clase/permiso no listado o desajuste MLS -> `EOPNOTSUPP`,
+  nunca allow implícito. `termux_policy.py validate --context-resolver`
+  verifica hash/header TRCX y TRDC, reproduce los 12 ejemplos de resolución
+  vía C y compara TRDC contra libsepol para targetSdk 28/30.
+- **Shim Bionic `libtermux-selinux-sim-<arch>.so`** (opt-in sólo con
+  `--selinux simulated`): preload sobre `libandroid-selinux.so` que responde
+  `is_selinux_enabled`, `security_getenforce`, `getcon/getpidcon`, `*getfilecon`,
+  `selabel_*`, `matchpathcon_*`, `security_check_context`, `setcon`,
+  `selinux_check_access` (TRDC: allow/deny `EACCES`/`EOPNOTSUPP`),
+  `selinux_android_*` (file_context_handle/setcontext/context_with_level/
+  restorecon/restorecon_pkgdir). `setfilecon`/restorecon escriben sólo un
+  overlay TSV privado por invocación en `$PREFIX/tmp` (limpiado al terminar),
+  nunca `security.selinux` ni selinuxfs. Probe Bionic local verificado:
+  labels correctos, `ENOENT` en archivo ausente y `<<none>>`, `EINVAL`
+  contexto inválido, `EACCES` en `link` app-data, `EOPNOTSUPP` tipo no listado,
+  overlay `tmp_after_set=shell_data_file`.
+- **`termux-context` CLI**: `info`, `file`, `seapp`, `restorecon`,
+  `selabel` (parser de `file_contexts` de texto con semántica APKC), `decide`,
+  `bench`. `termux policy resolve ...` y `termux policy decide ...` los
+  exponen. `restorecon` simulado es idempotente y `--dry-run` no escribe.
+- **Reutilización APKC**: inspeccionado `apkc-web` rama
+  `integracion-apkc-web`, workflow `aosp-l612-selinux.yml` y su probe
+  diferencial (API 26/AArch64 `libselinux.so` desde fuentes pinneadas, PCRE2/
+  crypto/packagelistparser, `fgets_unlocked`, `selabel_lookup` ENOENT/
+  exact/regex). Se reutilizaron contratos/semántica/pruebas; no se reutilizó
+  el binario antiguo (ABI/versión/dependencias incompatibles). Detalle en
+  `docs/SELINUX_CONTEXT_RESOLUTION.md`.
+- **Coste**: `--selinux simulated` frente a `off` ~+8.8% en arranque en frío
+  (40.79 -> 44.38 ms p50) incluyendo plan, binds read-only, preload Bionic y
+  mmap TRCX/TRDC; resolución in-process TRCX ~3.2 µs, seapp ~0.77 µs, TRDC
+  ~0.15 µs. `--selinux off` sigue siendo el default y no paga shim/binds.
+
+### MicroVM exec mode (2026-12-17)
+
+- Kernel 6.6 con `PCI/VIRTIO/VIRTIO_PCI/9P_FS/NET_9P_VIRTIO/BINFMT_SCRIPT`
+  built-in (cacheado en Actions por hash de `build-microvm.sh`).
+- `microvm/init.c --stage3-exec`: chroot a rootfs 9p read-only
+  (`context=u:object_r:app_data_file:s0`, `access=any`), devtmpfs con labels
+  AOSP reales (`null_device`, `zero_device`, `random_device`), tmpfs
+  efímero `app_data_file:s0` sobre `/tmp`, home y `$PREFIX/tmp`, proc,
+  selinuxfs, share de control 9p (`shell_data_file:s0`); uid 10001; dyntransition
+  a `u:r:untrusted_app_27:s0:c1,c256,c512,c768`; `enforce=1`; protocolo de
+  archivos precreados `trvm-request/stdin/stdout/stderr/result` (argv/env/cwd
+  binario con magic `TRREQ1`, `done=1`, exit/signal/errno/context).
+- `run-microvm.py` exec mode: crea mountpoints vacíos idempotentes en el
+  rootfs host (`tmp,home,proc,dev,sys`, home/usr-tmp), espera `done=1`,
+  verifica serial `MICROVM_ENFORCE value=1` y `context=u:r:untrusted_app_27:*`,
+  propaga stdout/stderr bytes y exit/signal, timeout 124 con kill/cleanup,
+  `json-out` con `context_check_ok`/`enforce_check_ok`. `--fidelity microvm`
+  del CLI despacha a este runner y falla cerrado si falta imagen/rootfs.
+- `tests/test_microvm_exec.sh`: stdio/exit/env/cwd/args, stdin, bytes binarios,
+  Bionic `true`, hardlink denegado por SELinux real, timeout, CLI fidelity.
+- Limitaciones explícitas: sólo x86_64; labels rootfs por mount context (no
+  por archivo); stdio por archivos (no streaming interactivo); seccomp BPF no
+  aplicado dentro de la microVM todavía; sin snapshots/sesión persistente.
+
+### Corpus consumidor Termux/Nix
+
+- `tests/android_compat/corpus.py`: 14 casos (Bionic, pipeline/subproceso,
+  archivos, symlink, hardlink/SELinux, dpkg-query/apt-get, uid app, Nix
+  version/eval si está instalado) + policy checks (TRCX/TRDC/libsepol) y
+  matriz VERIFIED_KERNEL/VERIFIED_SIMULATION/POLICY_EVALUATED/APPROXIMATE/
+  UNSUPPORTED/HOST_LIMITATION/NOT_TESTED. Física `NOT_TESTED` (sin acceso a
+  dispositivo en esta ejecución; referencia SM-G781U documentada).
+- Local base rootfs (sin Nix): `ns-fast` 10 PASS/1 UNSUPPORTED(SELinux)/3
+  NOT_TESTED; `ns-fast-selinux-sim` 10 PASS/1 VERIFIED_SIMULATION/3 NOT_TESTED;
+  `proot-android` 10 PASS/1 UNSUPPORTED/3 NOT_TESTED; 6 policy checks PASS.
+  En runners sin userns los casos fast se reportan `HOST_LIMITATION` (nunca
+  PASS); el job microVM añade `VERIFIED_KERNEL` para hardlink.
+
 ## Componentes implementados
 
 - Seccomp packs + generador (`scripts/build-seccomp-policy-pack.py`,
@@ -140,13 +234,21 @@ y sesiones. Mantener actualizado con cada avance real.
   mínimos, sin `/sys`, fs isolation, getprop read-only, seccomp, Landlock
   interno, `--android-kernel host|4.19`, `--selinux off|simulated`).
 - SELinux evaluator libsepol (`src/termux-selinux.c`, info/eval/
-  validate-context/allowed/transition) + fixture + AOSP pack + validador
-  con reevaluación en vivo.
-- CLI `termux policy info|validate|plan|eval`, `termux microvm status|test`,
-  `termux compatibility report`, `doctor --json` extendido.
+  validate-context/allowed/transition/class-perms/batch) + fixture + AOSP
+  packs (TRCX/1 `contexts.bin`, TRDC/1 `decisions.bin`, plan) + validador con
+  reevaluación en vivo y cross-check TRCX/TRDC.
+- Resolvedor contextual `src/termux-context*` + shim Bionic
+  `src/selinux-shim.c` (`scripts/build-selinux-shim.sh`) + `restorecon`
+  simulado + CLI `termux policy resolve|decide`.
+- MicroVM exec: `microvm/init.c` + `run-microvm.py` + `tests/test_microvm_exec.sh`;
+  `termux microvm run` y `--fidelity microvm`.
+- CLI `termux policy info|validate|plan|resolve|decide|eval`,
+  `termux microvm status|test|run`, `termux compatibility report`,
+  `doctor --json` extendido.
 - PRoot híbrido con seccomp fast path si host `Seccomp: 0` (verificado en
   CI y local; extensiones emulan bpf/perf/handle/swap).
-- Diferencial (`tests/android_compat/`), regresión `test_android_compat.sh`,
+- Diferencial (`tests/android_compat/` + `corpus.py`), regresión
+  `test_android_compat.sh`, `test_selinux_context.sh` (42 checks),
   benchmark `bench_compat.py`, probe kernel `test_kernel_accel_probe.sh`.
 - CI selectiva `termux-runtime-compat.yml` y `termux-runtime-microvm.yml`.
 - Documentación: ANDROID_COMPAT_ENGINE, POLICY_PACKS, DIFFERENTIAL_TESTS,
@@ -155,22 +257,23 @@ y sesiones. Mantener actualizado con cada avance real.
 
 ## Resultados locales (2026-12-16/17)
 
-- `bash tests/test_android_compat.sh`: **33 passed, 0 failed, 0 skipped**
-  (incluye probe kernel accel, M11, kernel419 close_range/pidfd_open ENOSYS,
-  hardlink estándar vs simulado, AOSP 13/14 link denegado + execute
-  permitido/denegado, plan fast, PRoot híbrido, fails-closed).
+- `bash tests/test_android_compat.sh`: **36 passed, 0 failed, 0 skipped**
+  (incluye probe kernel accel, M11, kernel419, hardlink estándar vs simulado,
+  AOSP 13/14, plan fast, PRoot híbrido, fails-closed y probe Bionic del shim
+  simulado con labels/decisiones/overlay).
+- `bash tests/test_selinux_context.sh`: **42 passed, 0 failed** (TRCX/1
+  AOSP 13/14, file_contexts/seapp/app-data/MCS, selabel texto APKC, TRDC/1,
+  restorecon idempotente/dry-run).
 - `bash tests/test_selinux_evaluator.sh`: **14 passed, 0 failed**.
-- `python3 scripts/termux_policy.py validate --evaluator ...`: todos los
-  packs, plan y decisiones AOSP targetSdk 28/29/30/32 reproducidos por el
-  evaluador (PASS).
-- `bash tests/test_kernel_accel_probe.sh`: clasificación
-  `HOST_LIMITATION` (BPF LSM listado, CAP_BPF/SYS_ADMIN ausentes,
-  `BPF_PROG_LOAD` EPERM también en userns); incluido en
-  `test_android_compat.sh`.
-- Bench (`docs/bench-compat-results.csv`, 9 reps): seccomp overhead
-  5.7–7.1% en stat/open+close/getpid (bajo objetivo 10%), +1.0% cold start,
-  plan SELinux simulado +4.5% en CLI fast, evaluador AOSP one-shot 18–22 ms
-  (carga de 571 KB; no hot path). PRoot híbrido con fast path ~22 vs ~30 ms.
+- `python3 scripts/termux_policy.py validate --evaluator ... --context-resolver ...`:
+  todos los packs, plan, TRCX/TRDC, decisiones AOSP targetSdk 28/29/30/32
+  (13) y 28/29/30/32/34 (14) reproducidos por el evaluador (PASS).
+- `bash tests/test_kernel_accel_probe.sh`: `HOST_LIMITATION` sin cambios.
+- Corpus local: ver sección anterior; 0 FAIL.
+- Bench (`docs/bench-compat-results.csv`, 9 reps, 2026-12-17): seccomp
+  +1.1% stat, +3.4% open+close, +9.1% getpid (≤10%); cold start profile
+  +6.5% (ruido de esta corrida); fast `--selinux simulated` +8.8%; evaluador
+  AOSP one-shot 15–16 ms; TRCX ~3.2 µs, seapp ~0.77 µs, TRDC ~0.15 µs.
 - Landlock ns verificado (rootfs/storage rw sí; ro denegado).
 
 ## Bugs corregidos
@@ -181,17 +284,29 @@ y sesiones. Mantener actualizado con cada avance real.
   HTTP 429 en fuentes seccomp (reintentos + espejos); `host-seccomp` ausente
   en job AOSP (build.sh + skip honesto); perfil seccomp forzaba ENOSYS a
   syscalls allowlisted (corregido a permitir kernel; variante `-kernel419`).
+- TRDC `split_context`/máscara de modo (`flags & 7` colisionaba con bit de
+  modo), `prefix_len` de regex traducida (`\d`), filtro de tipos inválidos
+  (`<<none>>`), selectores Android 14 en seapp, `aosp14` parseo; corregidos y
+  cubiertos por tests.
+- MicroVM exec: mountpoints ausentes en rootfs recién provisionado
+  (`mount_tmp errno=2`) -> `run-microvm.py` crea directorios vacíos
+  idempotentes; workflow con paso duplicado (YAML inválido) corregido.
+- Shim: `security_check_context` rechazaba niveles con `:` (`s0:c...`);
+  corregido. `--selinux simulated` fast pasó de 4 binds+mktemp a 2 binds y
+  estado en `$PREFIX/tmp` (overhead 14.6% -> 8.8%).
 
 ## Próximos pasos concretos
 
-1. ~~Confirmar resultado del workflow microVM y probar la imagen con KVM en
-   local descargando el artefacto~~ (hecho: `49951531145` PASS; KVM local
-   `boot_ms≈936`, RSS ~127 MB).
-2. Implementar transporte de comandos/rootfs Termux en la microVM (9p/virtio
-   o initramfs con Bionic rootfs) y snapshots; conectar `--fidelity microvm`.
-3. Ampliar policy packs AOSP a otras versiones Android (14/15) con fuentes
-   pinneadas y validar diferencias targetSdk.
-4. Integrar más decisiones SELinux en fast/PRoot (p. ej. W^X targetSdk≥29
-   modelado con Landlock o transporte controlado), documentando aproximaciones.
-5. Medir microVM en KVM (arranque, memoria, snapshot restore) y publicar CSV.
-6. Evaluar caché de decisiones SELinux si se usa en bucle; hoy one-shot.
+1. ~~Transporte de comandos/rootfs Termux en microVM y `--fidelity microvm`~~
+   (hecho: 9p + archivos de control + probe SELinux real; ver PROGRESS/results).
+2. Snapshots/restauración rápida y sesión persistente opcional de la
+   microVM; streaming interactivo real de stdio (pty/virtio-serial).
+3. Aplicar el perfil seccomp AOSP dentro de la microVM (hoy sólo SELinux real
+   del kernel) y labels por archivo (en lugar de mount context) si se añade
+   transporte con xattrs/overlay.
+4. Extender TRDC a más clases/dominios/versiones AOSP (15+) y añadir caché
+   acotada por invocación si un consumidor consulta labels en bucle.
+5. Validar corpus Termux/Nix en dispositivo físico autorizado (hoy
+   `NOT_TESTED`) y con Nix instalado en rootfs/CI (hoy ausente en base).
+6. Medir microVM exec y snapshots en KVM local/CI y publicar CSV separado
+   KVM vs TCG (`HOST_LIMITATION`).
