@@ -160,9 +160,19 @@ def make_envs(args, probe, reference):
     host_guest_probe = os.path.join(rootfs, guest_probe.lstrip("/"))
     guest_work = GUEST_PREFIX + "/tmp/tr-compat-work-" + str(os.getpid())
     host_guest_work = os.path.join(rootfs, guest_work.lstrip("/"))
-    can_ns = (arch in ("x86_64", "aarch64") and os.path.exists(os.path.join(rootfs, "system/bin/linker64")))
+    can_guest = (arch in ("x86_64", "aarch64") and
+                 os.path.exists(os.path.join(rootfs, "system/bin/linker64")))
+    userns_ok = False
+    if can_guest:
+        try:
+            userns_ok = subprocess.run(
+                ["unshare", "--user", "--map-root-user", "--mount", "--", "true"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10
+            ).returncode == 0
+        except Exception:
+            userns_ok = False
 
-    if can_ns:
+    if can_guest:
         os.makedirs(os.path.dirname(host_guest_probe), exist_ok=True)
         shutil.copy2(probe, host_guest_probe)
         os.chmod(host_guest_probe, 0o755)
@@ -175,23 +185,24 @@ def make_envs(args, probe, reference):
                 return run_once(cmd, timeout=60)
             return runner
 
-        envs.append({
-            "name": "ns-fast",
-            "kind": "android-seccomp",
-            "android_profile": True,
-            "selinux_simulated": False,
-            "seccomp_profile": profile_id,
-            "run": cli_runner(["--fidelity", "fast"]),
-        })
-        if os.path.exists(os.path.join(policy_dir or "", profile_id + "-simulated-selinux.bpf")):
+        if userns_ok:
             envs.append({
-                "name": "ns-fast-selinux-sim",
+                "name": "ns-fast",
                 "kind": "android-seccomp",
                 "android_profile": True,
-                "selinux_simulated": True,
-                "seccomp_profile": profile_id + "-simulated-selinux",
-                "run": cli_runner(["--fidelity", "fast", "--selinux", "simulated"]),
+                "selinux_simulated": False,
+                "seccomp_profile": profile_id,
+                "run": cli_runner(["--fidelity", "fast"]),
             })
+            if os.path.exists(os.path.join(policy_dir or "", profile_id + "-simulated-selinux.bpf")):
+                envs.append({
+                    "name": "ns-fast-selinux-sim",
+                    "kind": "android-seccomp",
+                    "android_profile": True,
+                    "selinux_simulated": True,
+                    "seccomp_profile": profile_id + "-simulated-selinux",
+                    "run": cli_runner(["--fidelity", "fast", "--selinux", "simulated"]),
+                })
         proot_bin = None
         for cand in (os.path.join(RUNTIME_DIR, "..", "proot", "src", "proot"),
                      os.path.join(store, "runtime", "bin", "proot")):

@@ -28,7 +28,12 @@ Environments built by the runner:
 | `host-seccomp` | static probe under the precompiled profile via `termux-seccomp` (no namespaces/rootfs needed) |
 | `ns-fast` | `termux run --profile android --fidelity fast` inside the real Termux rootfs |
 | `ns-fast-selinux-sim` | same with `--selinux simulated` |
-| `proot-android` | `termux run --profile android --backend proot` (hybrid) |
+| `proot-android` | `termux run --profile android --backend proot` (hybrid, no userns required) |
+
+`ns-fast*` environments are created only when the rootfs exists and
+`unshare --user --map-root-user --mount` actually succeeds; restricted CI
+runners report the guest checks as `SKIP`/`HOST_LIMITATION` instead of false
+failures or false PASSes.
 
 For a physical device, DroidLoom, official emulator, or Cuttlefish, build the
 probe for the target arch, copy it to a writable app-data dir, and run the
