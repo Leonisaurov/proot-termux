@@ -74,13 +74,14 @@ changes host policy, does not execute transitions, and does not label files.
 The fixture policy under `tests/selinux/` is synthetic test data, not AOSP
 policy.
 
-Authentic AOSP Android 13 policy packs are now built from pinned sources by
-`scripts/build-aosp-selinux-pack.py` (see `POLICY_PACKS.md`):
-`aosp-android13-plat-vendor-ts28` ships `plat_sepolicy.policy` (platform) and
-`plat_vendor_sepolicy.policy` (platform + AOSP generic vendor rules), policy
-version 30, MLS/MCS, with contexts derived from AOSP `seapp_contexts` /
-`file_contexts` and decisions evaluated for `untrusted_app_27` (targetSdk 28)
-and newer target SDK domains. All evaluator output carries
+Authentic AOSP Android 13 and Android 14 policy packs are now built from
+pinned sources by `scripts/build-aosp-selinux-pack.py` (see `POLICY_PACKS.md`):
+`aosp-android13-plat-vendor-ts28` and `aosp-android14-plat-vendor-ts28` ship
+`plat_sepolicy.policy` (platform) and `plat_vendor_sepolicy.policy` (platform
++ AOSP generic vendor rules), policy version 30, MLS/MCS, with contexts
+derived from AOSP `seapp_contexts` / `file_contexts` and decisions evaluated
+for `untrusted_app_27` (targetSdk 28) and newer target SDK domains (Android 14
+adds `untrusted_app_32` at targetSdk 32 and `untrusted_app` at 34). All evaluator output carries
 `"classification":"simulated"` and `"engine":"libsepol"`; the fast backend
 consumes the pack's `backend-plan.env` (AOSP-policy-derived hardlink denial +
 targetSdk 28 execute allowance) and reports the pack id/hash in its
@@ -133,7 +134,7 @@ not claim enforcing SELinux without a real SELinux-enforcing backend.
 | Device graceful syscalls -> ENOSYS | verified for close_range, approximated for the rest | reference JSON confidence fields |
 | Simulated hardlink denial -> EACCES | verified | ns-fast-selinux-sim passes 24/24 |
 | SELinux policy evaluator (libsepol) | verified on fixture | 14/14 tests, simulated classification |
-| Real AOSP policy pack | verified in CI (`aosp-selinux-pack` job) | AOSP 13 platform+generic vendor, evaluator reproduces manifest decisions for targetSdk 28/29/30/32 |
+| Real AOSP policy packs | verified in CI (`aosp-selinux-pack` job) | AOSP 13 (targetSdk 28/29/30/32) and AOSP 14 (28/29/30/32/34), evaluator reproduces manifest decisions |
 | Real SELinux enforcing | verified in minimal QEMU microVM smoke image | independent Linux 6.6 kernel + AOSP policy, kernel denies `link()` with EACCES in `untrusted_app_27` |
 | ns backend Landlock write confinement | verified locally | rootfs/storage writes + read-only storage denial |
 | PRoot hybrid seccomp fast path | verified locally + CI | `Seccomp: 0` host, ~22 ms vs ~30 ms startup, extension emulation intact |

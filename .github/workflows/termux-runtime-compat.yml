@@ -126,7 +126,8 @@ jobs:
           set -euo pipefail
           SELINUX_PREFIX="$PWD/.ci/selinux-prefix" bash termux-runtime/scripts/build-selinux-tools.sh
           SELINUX_PREFIX="$PWD/.ci/selinux-prefix" bash termux-runtime/build.sh
-          python3 termux-runtime/scripts/build-aosp-selinux-pack.py --check
+          python3 termux-runtime/scripts/build-aosp-selinux-pack.py --release 13 --check
+          python3 termux-runtime/scripts/build-aosp-selinux-pack.py --release 14 --check
       - name: Validate AOSP pack decisions with live evaluator
         run: |
           set -euo pipefail
@@ -145,6 +146,11 @@ jobs:
             termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/plat_vendor_sepolicy.policy
             termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/backend-plan.env
             termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/backend-plan.json
+            termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/manifest.json
+            termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/plat_sepolicy.policy
+            termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/plat_vendor_sepolicy.policy
+            termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/backend-plan.env
+            termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/backend-plan.json
           retention-days: 30
 
   selinux-evaluator:

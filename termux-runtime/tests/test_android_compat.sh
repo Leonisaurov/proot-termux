@@ -127,6 +127,22 @@ if [ -x "$ROOT/src/termux-selinux" ]; then
   else
     bad "AOSP Android 13 policy pack binary missing"
   fi
+  AOSP14_POLICY="$ROOT/policies/selinux/aosp-android14-plat-vendor-ts28/plat_vendor_sepolicy.policy"
+  if [ -f "$AOSP14_POLICY" ]; then
+    out="$("$ROOT/src/termux-selinux" eval --policy "$AOSP14_POLICY" \
+        --source 'u:r:untrusted_app_27:s0:c512,c768' \
+        --target 'u:object_r:app_data_file:s0:c512,c768' \
+        --class file --perm read --perm execute_no_trans --perm link 2>/dev/null)"
+    rc=$?
+    if [ $rc -eq 1 ] && printf '%s' "$out" | grep -q '"name":"execute_no_trans","allowed":true' &&
+        printf '%s' "$out" | grep -q '"name":"link","allowed":false'; then
+      ok "authentic AOSP 14 policy: targetSdk28 execution allowed, link denied"
+    else
+      bad "AOSP 14 targetSdk28 decision mismatch (rc=$rc out=$out)"
+    fi
+  else
+    bad "AOSP Android 14 policy pack binary missing"
+  fi
   if "$CLI" policy plan --json 2>/dev/null | grep -q '"hardlink_app_data_deny": true'; then
     ok "fast-backend SELinux enforcement plan derived from AOSP policy pack"
   else

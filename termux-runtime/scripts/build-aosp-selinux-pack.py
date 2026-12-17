@@ -29,17 +29,32 @@ import time
 import urllib.error
 import urllib.request
 
-SEPOLICY_COMMIT = "6f6029407a5e7059e2ae2ac2e6cfd0c9b4e00509"
-SELINUX_COMMIT = "485bf1839c176d68f2552912afee391de83c9714"
-SEPOLICY_URL = f"https://android.googlesource.com/platform/system/sepolicy/+archive/{SEPOLICY_COMMIT}.tar.gz"
-SELINUX_URL = f"https://android.googlesource.com/platform/external/selinux/+archive/{SELINUX_COMMIT}.tar.gz"
-SEPOLICY_TREE_SHA256 = "6fe2f209333ca1e1511e834c9f194799d981d4d867e69624a8ac1fe61d9f86bb"
-SELINUX_TREE_SHA256 = "f5d38b8b0a6e9367831d252204e7e7bb0618098501cd1628db2e315500177ed4"
+RELEASES = {
+    "13": {
+        "sepolicy_commit": "6f6029407a5e7059e2ae2ac2e6cfd0c9b4e00509",
+        "selinux_commit": "485bf1839c176d68f2552912afee391de83c9714",
+        "sepolicy_tree_sha256": "6fe2f209333ca1e1511e834c9f194799d981d4d867e69624a8ac1fe61d9f86bb",
+        "selinux_tree_sha256": "f5d38b8b0a6e9367831d252204e7e7bb0618098501cd1628db2e315500177ed4",
+        "android_api": 33,
+        "policy_version": 30,
+        "selinux_version": "3.3",
+        "domains": [(28, "untrusted_app_27"), (29, "untrusted_app_29"),
+                    (30, "untrusted_app_30"), (32, "untrusted_app")],
+    },
+    "14": {
+        "sepolicy_commit": "7595d4f4c36d27150d247701f3f87fb512b68d18",
+        "selinux_commit": "48691508f03d1b3861522fdbf7536a9c4d325700",
+        "sepolicy_tree_sha256": "05548e288c0626f52372e43f45df2df92cb2d372918e419c834235fabb0b5b9f",
+        "selinux_tree_sha256": "a131d6ab458915cca89f686ea8833d2b3dcd38a51fdc5de3a0cda66fda8453c4",
+        "android_api": 34,
+        "policy_version": 30,
+        "selinux_version": "3.5",
+        "domains": [(28, "untrusted_app_27"), (29, "untrusted_app_29"),
+                    (30, "untrusted_app_30"), (32, "untrusted_app_32"),
+                    (34, "untrusted_app")],
+    },
+}
 
-PACK_ID = "aosp-android13-plat-vendor-ts28"
-ANDROID_RELEASE = "13"
-ANDROID_API = 33
-POLICY_VERSION = 30
 MLS_SENS = 1
 MLS_CATS = 1024
 TARGET_ARCH = "arm64"
@@ -70,13 +85,6 @@ M4_COMMON = [
     "-D", "target_enforce_debugfs_restriction=true",
     "-D", "target_recovery=false",
     "-s",
-]
-
-DOMAINS = [
-    (28, "untrusted_app_27"),
-    (29, "untrusted_app_29"),
-    (30, "untrusted_app_30"),
-    (32, "untrusted_app"),
 ]
 
 MATRIX = {
@@ -160,8 +168,8 @@ def ensure_source(cache, name, url, expected_digest, extract_name):
     return extracted, digest
 
 
-def build_tools(cache, selinux_src):
-    tools_dir = os.path.join(cache, "tools", SELINUX_COMMIT)
+def build_tools(cache, selinux_src, selinux_commit):
+    tools_dir = os.path.join(cache, "tools", selinux_commit)
     checkpolicy = os.path.join(tools_dir, "checkpolicy")
     if os.path.isfile(checkpolicy) and os.access(checkpolicy, os.X_OK):
         return checkpolicy
@@ -217,8 +225,8 @@ def build_conf(sepolicy_src, dirs, out_path):
     return len(files)
 
 
-def compile_policy(checkpolicy, conf, out_policy):
-    r = subprocess.run([checkpolicy, "-M", "-c", str(POLICY_VERSION), "-o", out_policy, conf],
+def compile_policy(checkpolicy, conf, out_policy, policy_version):
+    r = subprocess.run([checkpolicy, "-M", "-c", str(policy_version), "-o", out_policy, conf],
                        capture_output=True, text=True)
     if r.returncode != 0:
         sys.stderr.write(r.stdout[-2000:] + r.stderr[-2000:])
@@ -281,22 +289,35 @@ def extract_context_lines(sepolicy_src):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    ap.add_argument("--out-dir", default=os.path.join(here, "policies", "selinux", PACK_ID))
+    ap.add_argument("--release", default="13", choices=sorted(RELEASES))
+    ap.add_argument("--out-dir", default=None)
     ap.add_argument("--cache", default=None)
     ap.add_argument("--evaluator", default=None)
     ap.add_argument("--check", action="store_true",
                     help="verify committed pack matches a fresh reproducible build")
     args = ap.parse_args()
 
+    rel = RELEASES[args.release]
+    sep_commit = rel["sepolicy_commit"]
+    sel_commit = rel["selinux_commit"]
+    policy_version = rel["policy_version"]
+    pack_id = f"aosp-android{args.release}-plat-vendor-ts28"
+    if args.out_dir is None:
+        args.out_dir = os.path.join(here, "policies", "selinux", pack_id)
+    sepolicy_url = f"https://android.googlesource.com/platform/system/sepolicy/+archive/{sep_commit}.tar.gz"
+    selinux_url = f"https://android.googlesource.com/platform/external/selinux/+archive/{sel_commit}.tar.gz"
+
     cache = cache_dir(args)
     os.makedirs(cache, exist_ok=True)
-    sep_src, sep_digest = ensure_source(cache, "system-sepolicy", SEPOLICY_URL,
-                                        SEPOLICY_TREE_SHA256, f"sepolicy-{SEPOLICY_COMMIT}")
-    sel_src, sel_digest = ensure_source(cache, "external-selinux", SELINUX_URL,
-                                        SELINUX_TREE_SHA256, f"selinux-{SELINUX_COMMIT}")
-    checkpolicy = build_tools(cache, sel_src)
+    sep_src, sep_digest = ensure_source(cache, f"system-sepolicy-{args.release}", sepolicy_url,
+                                        rel["sepolicy_tree_sha256"],
+                                        f"sepolicy-{args.release}-{sep_commit}")
+    sel_src, sel_digest = ensure_source(cache, f"external-selinux-{args.release}", selinux_url,
+                                        rel["selinux_tree_sha256"],
+                                        f"selinux-{args.release}-{sel_commit}")
+    checkpolicy = build_tools(cache, sel_src, sel_commit)
 
-    work = os.path.join(cache, "out", PACK_ID)
+    work = os.path.join(cache, "out", pack_id)
     if os.path.isdir(work):
         shutil.rmtree(work)
     os.makedirs(work)
@@ -307,8 +328,8 @@ def main():
     n_comb = build_conf(sep_src, ["public", "private", "vendor"], combined_conf)
     plat_pol = os.path.join(work, "plat_sepolicy.policy")
     comb_pol = os.path.join(work, "plat_vendor_sepolicy.policy")
-    compile_policy(checkpolicy, plat_conf, plat_pol)
-    compile_policy(checkpolicy, combined_conf, comb_pol)
+    compile_policy(checkpolicy, plat_conf, plat_pol, policy_version)
+    compile_policy(checkpolicy, combined_conf, comb_pol, policy_version)
     plat_sha = sha256_file(plat_pol)
     comb_sha = sha256_file(comb_pol)
 
@@ -324,7 +345,7 @@ def main():
         # with MLS categories assigned per app (levelFrom=all); use the
         # category pair observed on the physical SM-G781U.
         levels = "s0:c512,c768"
-        for target_sdk, domain in DOMAINS:
+        for target_sdk, domain in rel["domains"]:
             src = f"u:r:{domain}:{levels}"
             valid = validate_context(evaluator, comb_pol, src)
             if not valid:
@@ -368,7 +389,7 @@ def main():
     if "28" in decisions:
         d28 = decisions["28"]["decisions"]
         backend_plan = {
-            "pack_id": PACK_ID,
+            "pack_id": pack_id,
             "policy_sha256": comb_sha,
             "domain": "untrusted_app_27",
             "target_sdk": 28,
@@ -390,14 +411,15 @@ def main():
         }
 
     manifest = {
-        "id": PACK_ID,
+        "id": pack_id,
         "version": "1.0.0",
         "classification": "simulated",
         "provenance": {
             "origin": "aosp-sources",
-            "android_release": ANDROID_RELEASE,
-            "platform_sources_commit": SEPOLICY_COMMIT,
-            "selinux_tooling_commit": SELINUX_COMMIT,
+            "android_release": args.release,
+            "platform_sources_commit": sep_commit,
+            "selinux_tooling_commit": sel_commit,
+            "selinux_tooling_version": rel["selinux_version"],
             "aosp_derived": True,
             "platform_policy_binary": "plat_sepolicy.policy",
             "vendor_policy_binary": "plat_vendor_sepolicy.policy",
@@ -409,24 +431,24 @@ def main():
             "compiled_files": {"platform": n_plat, "platform_vendor": n_comb},
         },
         "sha256": comb_sha,
-        "android_api": ANDROID_API,
+        "android_api": rel["android_api"],
         "archs": ["any"],
-        "domains": [d for _, d in DOMAINS],
+        "domains": [d for _, d in rel["domains"]],
         "target_sdk": 28,
-        "supported_target_sdks": [sdk for sdk, _ in DOMAINS],
+        "supported_target_sdks": [sdk for sdk, _ in rel["domains"]],
         "selinux_policy": {
             "type": "kernel-binary",
             "path": "plat_vendor_sepolicy.policy",
-            "source": f"AOSP system/sepolicy {SEPOLICY_COMMIT} public+private+vendor",
-            "version": POLICY_VERSION,
+            "source": f"AOSP system/sepolicy {sep_commit} public+private+vendor",
+            "version": policy_version,
             "mls": True,
             "sha256": comb_sha,
             "size_bytes": os.path.getsize(comb_pol),
-            "compile_command": "m4 --fatal-warnings <AOSP defs> public+private(+vendor) | checkpolicy -M -c 30",
+            "compile_command": f"m4 --fatal-warnings <AOSP defs> public+private(+vendor) | checkpolicy -M -c {policy_version}",
         },
         "platform_policy": {
             "path": "plat_sepolicy.policy",
-            "source": f"AOSP system/sepolicy {SEPOLICY_COMMIT} public+private",
+            "source": f"AOSP system/sepolicy {sep_commit} public+private",
             "sha256": plat_sha,
             "size_bytes": os.path.getsize(plat_pol),
         },
@@ -450,7 +472,7 @@ def main():
             "combined binary includes AOSP generic vendor rules, not a specific OEM/vendor policy",
             "no seapp_contexts/file_contexts label computation at runtime; contexts are supplied explicitly",
             "fast backend approximates only link/linkat denial via seccomp EACCES; other decisions are reported/evaluated, not kernel-enforced",
-            "policy version 30 (Android 13); other Android releases need separate pinned packs",
+            f"policy version {policy_version} (Android {args.release}); other Android releases need separate pinned packs",
         ],
         "validation_evidence": {
             "script": "termux-runtime/scripts/build-aosp-selinux-pack.py",
@@ -468,7 +490,7 @@ def main():
     }
     if backend_plan is not None:
         env_lines = [
-            f"SELINUX_PACK_ID={PACK_ID}",
+            f"SELINUX_PACK_ID={pack_id}",
             f"SELINUX_POLICY_SHA256={comb_sha}",
             f"SELINUX_DOMAIN={backend_plan['domain']}",
             f"SELINUX_TARGET_SDK={backend_plan['target_sdk']}",
@@ -490,7 +512,7 @@ def main():
             for p in drifts:
                 print(f"DRIFT: {p}", file=sys.stderr)
             return 1
-        print(f"ok: AOSP {PACK_ID} pack matches reproducible build "
+        print(f"ok: AOSP {pack_id} pack matches reproducible build "
               f"(combined={comb_sha[:12]}, platform={plat_sha[:12]})")
         return 0
 
@@ -498,7 +520,7 @@ def main():
     for name, blob in outputs.items():
         with open(os.path.join(args.out_dir, name), "wb") as fh:
             fh.write(blob)
-    print(f"built {PACK_ID}: platform_sha256={plat_sha[:12]} combined_sha256={comb_sha[:12]} "
+    print(f"built {pack_id}: platform_sha256={plat_sha[:12]} combined_sha256={comb_sha[:12]} "
           f"checks={len(validation_checks)}")
     return 0
 

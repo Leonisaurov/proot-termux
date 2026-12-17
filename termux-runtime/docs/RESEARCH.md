@@ -78,6 +78,13 @@ in this session; pointers alone are marked [source].
   The resulting version-30 policy evaluates `untrusted_app_27` (targetSdk 28):
   `execute_no_trans` on app_data_file allowed, `link` denied (TE);
   `untrusted_app_30` denies `execute_no_trans` (W^X), matching AOSP.
+- **Android 14 policy extension** [verified locally/CI]: pinned
+  `system/sepolicy` `7595d4f4c36d27150d247701f3f87fb512b68d18` and
+  `external/selinux` v3.5 `48691508f03d1b3861522fdbf7536a9c4d325700`
+  compile with the same pinned toolchain; Android 14 adds
+  `untrusted_app_32` for targetSdk 32 and maps targetSdk 34 to
+  `untrusted_app`; decisions evaluate to the same link-deny / targetSdk-28
+  execute-allow pattern.
 - **MicroVM bootstrap** [verified in CI]: AOSP policy allows
   `kernel --init_exec--> init`, `init --zygote_exec--> zygote`, and
   `zygote appdomain:process dyntransition`; `untrusted_app_27` cannot write

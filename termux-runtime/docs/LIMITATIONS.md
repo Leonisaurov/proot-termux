@@ -109,12 +109,15 @@
     `seapp_contexts`/`file_contexts`, run domain transitions, or load policy
     into the kernel. `--selinux real` is rejected; no output claims enforcing
     SELinux for the ns/fast/hybrid backends.
-21. **SELinux AOSP policy pack scope.** The authentic pack
-    `aosp-android13-plat-vendor-ts28` combines AOSP platform `public+private`
-    with AOSP generic `vendor/*` rules (not an OEM policy), policy version 30.
-    Decisions are reproduced by the evaluator for targetSdk 28/29/30/32, but
-    userspace evaluation remains `simulated`; only the microVM smoke image
-    loads this policy into a real SELinux-enforcing kernel.
+21. **SELinux AOSP policy pack scope.** The authentic packs
+    `aosp-android13-plat-vendor-ts28` and `aosp-android14-plat-vendor-ts28`
+    combine AOSP platform `public+private` with AOSP generic `vendor/*` rules
+    (not an OEM policy), policy version 30. Decisions are reproduced by the
+    evaluator for targetSdk 28/29/30/32 (Android 13) and 28/29/30/32/34
+    (Android 14), but userspace evaluation remains `simulated`; only the
+    microVM smoke image loads the Android 13 policy into a real
+    SELinux-enforcing kernel. The fast-backend plan is pinned to Android 13
+    targetSdk 28.
 22. **Kernel acceleration and microVM scope.** BPF LSM is listed by the local
     kernel but requires `CAP_BPF`/`CAP_SYS_ADMIN`; unprivileged BPF is
     disabled (`unprivileged_bpf_disabled=2`, `bpf(BPF_PROG_LOAD)` EPERM even

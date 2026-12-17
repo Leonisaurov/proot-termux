@@ -201,6 +201,7 @@
     "platform_policy_binary": "plat_sepolicy.policy",
     "platform_sources_commit": "6f6029407a5e7059e2ae2ac2e6cfd0c9b4e00509",
     "selinux_tooling_commit": "485bf1839c176d68f2552912afee391de83c9714",
+    "selinux_tooling_version": "3.3",
     "system_sepolicy_tree_sha256": "6fe2f209333ca1e1511e834c9f194799d981d4d867e69624a8ac1fe61d9f86bb",
     "vendor_policy_binary": "plat_vendor_sepolicy.policy"
   },

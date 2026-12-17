@@ -74,9 +74,24 @@ recorded in manifest). Contents:
   `execute_no_trans` on `app_data_file` (W^X), matching the platform policy
   and why Termux targets SDK 28.
 
-The pack remains `classification:"simulated"` for userspace evaluation. Real
+### Android 14 pack: `aosp-android14-plat-vendor-ts28`
+
+The same builder (`--release 14`) also produces an authentic Android 14 pack
+from pinned `system/sepolicy` commit
+`7595d4f4c36d27150d247701f3f87fb512b68d18` and Android
+`external/selinux` v3.5 commit
+`48691508f03d1b3861522fdbf7536a9c4d325700` (tree digests recorded in its
+manifest). Policy version 30, platform + AOSP generic vendor binaries.
+Domains/decisions cover targetSdk 28 (`untrusted_app_27`), 29, 30, 32
+(`untrusted_app_32`, new in Android 14) and 34 (`untrusted_app`).
+Reproducibility (`--check`) and evaluator re-validation pass locally and in
+CI. The fast-backend plan remains pinned to the Android 13 targetSdk 28
+reference pack; Android 14 is available for evaluation/context comparison and
+future backend selection.
+
+The packs remain `classification:"simulated"` for userspace evaluation. Real
 kernel enforcement is only performed by the opt-in microVM image, which loads
-this same compiled policy.
+the Android 13 compiled policy.
 
 - Location: `termux-runtime/policies/selinux/<pack-id>/manifest.json` plus
   the compiled policy binary inside the pack directory.

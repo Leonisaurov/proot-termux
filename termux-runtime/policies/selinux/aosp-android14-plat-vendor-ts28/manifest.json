@@ -1,0 +1,274 @@
+{
+  "android_api": 34,
+  "archs": [
+    "any"
+  ],
+  "backend_plan": {
+    "context": "u:r:untrusted_app_27:s0:c512,c768",
+    "domain": "untrusted_app_27",
+    "enforcement_mapping": {
+      "execute_no_trans": "allowed: not restricted by fast backend (matches targetSdk 28)",
+      "link": "seccomp RET_ERRNO(EACCES) on link/linkat via fast seccomp pack variant"
+    },
+    "execute_app_data_allowed": true,
+    "hardlink_app_data_deny": true,
+    "not_emulated": [
+      "per-path SELinux label computation (seapp/file_contexts/restorecon)",
+      "label-dependent decisions for arbitrary targets outside app_data_file/system_file",
+      "full domain transitions and setexeccon",
+      "Binder/framework permission checks"
+    ],
+    "pack_id": "aosp-android14-plat-vendor-ts28",
+    "policy_sha256": "e700815c011efa22d50dbcf90d3d0242214e0e89e3d5326f89111e1d671f532d",
+    "read_system_file_allowed": true,
+    "target_sdk": 28,
+    "write_app_data_allowed": true
+  },
+  "classification": "simulated",
+  "contexts": {
+    "aosp_seapp_contexts_lines": [
+      "user=_app minTargetSdkVersion=34 domain=untrusted_app type=app_data_file levelFrom=all",
+      "user=_app minTargetSdkVersion=32 domain=untrusted_app_32 type=app_data_file levelFrom=all",
+      "user=_app minTargetSdkVersion=30 domain=untrusted_app_30 type=app_data_file levelFrom=all",
+      "user=_app minTargetSdkVersion=29 domain=untrusted_app_29 type=app_data_file levelFrom=all",
+      "user=_app minTargetSdkVersion=28 domain=untrusted_app_27 type=app_data_file levelFrom=all",
+      "user=_app minTargetSdkVersion=26 domain=untrusted_app_27 type=app_data_file levelFrom=user",
+      "user=_app domain=untrusted_app_25 type=app_data_file levelFrom=user"
+    ],
+    "derivation_notes": [
+      "domain from private/seapp_contexts: user=_app minTargetSdkVersion=28 domain=untrusted_app_27 type=app_data_file levelFrom=all",
+      "app data labels are assigned with the app's MLS categories (levelFrom=all); c512,c768 is an example pair, device reference observed c12,c259,c512,c768",
+      "system_file label from private/file_contexts /system(/.*)?"
+    ],
+    "device_observed_termux_context": "u:r:untrusted_app_27:s0:c12,c259,c512,c768",
+    "file_contexts_system_file": "/system(/.*)?\t\tu:object_r:system_file:s0",
+    "termux_app_data_file_example": "u:object_r:app_data_file:s0:c512,c768",
+    "termux_app_domain_target_sdk_28": "untrusted_app_27",
+    "termux_process_context_example": "u:r:untrusted_app_27:s0:c512,c768",
+    "termux_system_file_example": "u:object_r:system_file:s0"
+  },
+  "decisions": {
+    "28": {
+      "context": "u:r:untrusted_app_27:s0:c512,c768",
+      "decisions": {
+        "app_data_file:dir": {
+          "add_name": true,
+          "read": true,
+          "remove_name": true,
+          "search": true,
+          "write": true
+        },
+        "app_data_file:file": {
+          "execute": true,
+          "execute_no_trans": true,
+          "link": false,
+          "read": true,
+          "rename": true,
+          "unlink": true,
+          "write": true
+        },
+        "system_file:file": {
+          "execute": true,
+          "execute_no_trans": true,
+          "getattr": true,
+          "map": true,
+          "open": true,
+          "read": true
+        }
+      },
+      "domain": "untrusted_app_27"
+    },
+    "29": {
+      "context": "u:r:untrusted_app_29:s0:c512,c768",
+      "decisions": {
+        "app_data_file:dir": {
+          "add_name": true,
+          "read": true,
+          "remove_name": true,
+          "search": true,
+          "write": true
+        },
+        "app_data_file:file": {
+          "execute": true,
+          "execute_no_trans": false,
+          "link": false,
+          "read": true,
+          "rename": true,
+          "unlink": true,
+          "write": true
+        },
+        "system_file:file": {
+          "execute": true,
+          "execute_no_trans": true,
+          "getattr": true,
+          "map": true,
+          "open": true,
+          "read": true
+        }
+      },
+      "domain": "untrusted_app_29"
+    },
+    "30": {
+      "context": "u:r:untrusted_app_30:s0:c512,c768",
+      "decisions": {
+        "app_data_file:dir": {
+          "add_name": true,
+          "read": true,
+          "remove_name": true,
+          "search": true,
+          "write": true
+        },
+        "app_data_file:file": {
+          "execute": true,
+          "execute_no_trans": false,
+          "link": false,
+          "read": true,
+          "rename": true,
+          "unlink": true,
+          "write": true
+        },
+        "system_file:file": {
+          "execute": true,
+          "execute_no_trans": true,
+          "getattr": true,
+          "map": true,
+          "open": true,
+          "read": true
+        }
+      },
+      "domain": "untrusted_app_30"
+    },
+    "32": {
+      "context": "u:r:untrusted_app_32:s0:c512,c768",
+      "decisions": {
+        "app_data_file:dir": {
+          "add_name": true,
+          "read": true,
+          "remove_name": true,
+          "search": true,
+          "write": true
+        },
+        "app_data_file:file": {
+          "execute": true,
+          "execute_no_trans": false,
+          "link": false,
+          "read": true,
+          "rename": true,
+          "unlink": true,
+          "write": true
+        },
+        "system_file:file": {
+          "execute": true,
+          "execute_no_trans": true,
+          "getattr": true,
+          "map": true,
+          "open": true,
+          "read": true
+        }
+      },
+      "domain": "untrusted_app_32"
+    },
+    "34": {
+      "context": "u:r:untrusted_app:s0:c512,c768",
+      "decisions": {
+        "app_data_file:dir": {
+          "add_name": true,
+          "read": true,
+          "remove_name": true,
+          "search": true,
+          "write": true
+        },
+        "app_data_file:file": {
+          "execute": true,
+          "execute_no_trans": false,
+          "link": false,
+          "read": true,
+          "rename": true,
+          "unlink": true,
+          "write": true
+        },
+        "system_file:file": {
+          "execute": true,
+          "execute_no_trans": true,
+          "getattr": true,
+          "map": true,
+          "open": true,
+          "read": true
+        }
+      },
+      "domain": "untrusted_app"
+    }
+  },
+  "domains": [
+    "untrusted_app_27",
+    "untrusted_app_29",
+    "untrusted_app_30",
+    "untrusted_app_32",
+    "untrusted_app"
+  ],
+  "id": "aosp-android14-plat-vendor-ts28",
+  "limitations": [
+    "simulated userspace evaluation only; never loads or enforces policy in the kernel",
+    "combined binary includes AOSP generic vendor rules, not a specific OEM/vendor policy",
+    "no seapp_contexts/file_contexts label computation at runtime; contexts are supplied explicitly",
+    "fast backend approximates only link/linkat denial via seccomp EACCES; other decisions are reported/evaluated, not kernel-enforced",
+    "policy version 30 (Android 14); other Android releases need separate pinned packs"
+  ],
+  "platform_policy": {
+    "path": "plat_sepolicy.policy",
+    "sha256": "b24ca8d592bfb3c7eb1f8d4af496708a7d04ce85b8bc69d0c178707a3ec038a4",
+    "size_bytes": 588992,
+    "source": "AOSP system/sepolicy 7595d4f4c36d27150d247701f3f87fb512b68d18 public+private"
+  },
+  "provenance": {
+    "android_release": "14",
+    "aosp_derived": true,
+    "compiled_files": {
+      "platform": 447,
+      "platform_vendor": 520
+    },
+    "external_selinux_tree_sha256": "a131d6ab458915cca89f686ea8833d2b3dcd38a51fdc5de3a0cda66fda8453c4",
+    "notes": "Compiled from AOSP system/sepolicy public+private (platform) and plus AOSP vendor/* rules (combined platform+generic vendor). Not a device OEM policy; targetSdk 28 Termux maps to untrusted_app_27.",
+    "origin": "aosp-sources",
+    "platform_policy_binary": "plat_sepolicy.policy",
+    "platform_sources_commit": "7595d4f4c36d27150d247701f3f87fb512b68d18",
+    "selinux_tooling_commit": "48691508f03d1b3861522fdbf7536a9c4d325700",
+    "selinux_tooling_version": "3.5",
+    "system_sepolicy_tree_sha256": "05548e288c0626f52372e43f45df2df92cb2d372918e419c834235fabb0b5b9f",
+    "vendor_policy_binary": "plat_vendor_sepolicy.policy"
+  },
+  "selinux_policy": {
+    "compile_command": "m4 --fatal-warnings <AOSP defs> public+private(+vendor) | checkpolicy -M -c 30",
+    "mls": true,
+    "path": "plat_vendor_sepolicy.policy",
+    "sha256": "e700815c011efa22d50dbcf90d3d0242214e0e89e3d5326f89111e1d671f532d",
+    "size_bytes": 655910,
+    "source": "AOSP system/sepolicy 7595d4f4c36d27150d247701f3f87fb512b68d18 public+private+vendor",
+    "type": "kernel-binary",
+    "version": 30
+  },
+  "sha256": "e700815c011efa22d50dbcf90d3d0242214e0e89e3d5326f89111e1d671f532d",
+  "supported_target_sdks": [
+    28,
+    29,
+    30,
+    32,
+    34
+  ],
+  "target_sdk": 28,
+  "validation_evidence": {
+    "checks": [
+      "targetSdk28 app_data_file file read allowed",
+      "targetSdk28 app_data_file file write allowed",
+      "targetSdk28 app_data_file execute_no_trans allowed (Termux targetSdk 28)",
+      "app_data_file hardlink denied (TE) matching physical device EACCES",
+      "app_data_file dir add_name allowed",
+      "system_file execute_no_trans allowed",
+      "targetSdk30 app_data_file execute_no_trans denied (W^X policy)"
+    ],
+    "evaluator": "termux-selinux",
+    "result": "7 checks passed",
+    "script": "termux-runtime/scripts/build-aosp-selinux-pack.py"
+  },
+  "version": "1.0.0"
+}

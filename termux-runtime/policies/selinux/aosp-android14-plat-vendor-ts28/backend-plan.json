@@ -1,0 +1,21 @@
+{
+  "context": "u:r:untrusted_app_27:s0:c512,c768",
+  "domain": "untrusted_app_27",
+  "enforcement_mapping": {
+    "execute_no_trans": "allowed: not restricted by fast backend (matches targetSdk 28)",
+    "link": "seccomp RET_ERRNO(EACCES) on link/linkat via fast seccomp pack variant"
+  },
+  "execute_app_data_allowed": true,
+  "hardlink_app_data_deny": true,
+  "not_emulated": [
+    "per-path SELinux label computation (seapp/file_contexts/restorecon)",
+    "label-dependent decisions for arbitrary targets outside app_data_file/system_file",
+    "full domain transitions and setexeccon",
+    "Binder/framework permission checks"
+  ],
+  "pack_id": "aosp-android14-plat-vendor-ts28",
+  "policy_sha256": "e700815c011efa22d50dbcf90d3d0242214e0e89e3d5326f89111e1d671f532d",
+  "read_system_file_allowed": true,
+  "target_sdk": 28,
+  "write_app_data_allowed": true
+}
