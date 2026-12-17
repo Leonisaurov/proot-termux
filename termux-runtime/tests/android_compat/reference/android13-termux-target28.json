@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "id": "android13-termux-target28-physical-sm-g781u",
+  "description": "Reference semantics for the Termux app on a physical SM-G781U (Android 13, API 33, targetSdk 28, kernel 4.19.113, aarch64, SELinux Enforcing, Seccomp 2). Evidence: termux-nix docs/ANDROID-CONSTRAINTS.md, docs/PATCHES.md (0007), dev/device-syscall-probe.py.",
+  "arch": "aarch64",
+  "device": {
+    "model": "SM-G781U",
+    "android_release": "13",
+    "android_api": 33,
+    "target_sdk": 28,
+    "kernel": "4.19.113",
+    "selinux": "enforcing",
+    "selinux_domain": "untrusted_app_27",
+    "seccomp": 2,
+    "process": "com.termux app uid"
+  },
+  "cases": {
+    "openat2": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list; Nix M11 patch 0007"},
+    "fchmodat2": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list; Nix M11 patch 0007"},
+    "clone3": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
+    "open_tree": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
+    "move_mount": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
+    "landlock_create_ruleset": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
+    "landlock_add_rule": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
+    "landlock_restrict_self": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
+    "epoll_pwait2": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
+    "io_uring_setup": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
+    "rseq": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
+    "futex_waitv": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
+    "close_range": {"class": "seccomp-graceful", "expected": {"result": "not_killed", "errno": 38}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md: close_range (436, ENOSYS)"},
+    "statx": {"class": "seccomp-graceful", "expected": {"result": "not_killed"}, "confidence": "measured-device-not-killed", "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"},
+    "memfd_create": {"class": "seccomp-graceful", "expected": {"result": "not_killed"}, "confidence": "measured-device-not-killed", "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"},
+    "copy_file_range": {"class": "seccomp-graceful", "expected": {"result": "not_killed"}, "confidence": "measured-device-not-killed", "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"},
+    "membarrier": {"class": "seccomp-graceful", "expected": {"result": "not_killed"}, "confidence": "measured-device-not-killed", "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"},
+    "capget": {"class": "seccomp-graceful", "expected": {"result": "not_killed"}, "confidence": "measured-device-not-killed", "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"},
+    "renameat2": {"class": "seccomp-graceful", "expected": {"result": "not_killed"}, "confidence": "measured-device-not-killed", "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"},
+    "pidfd_open": {"class": "seccomp-graceful", "expected": {"result": "not_killed"}, "confidence": "measured-device-not-killed", "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"},
+    "hardlink": {"class": "selinux", "expected": {"result": "error", "errno": 13}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md and PATCHES.md: link(2) EACCES under untrusted_app/SELinux"},
+    "symlink": {"class": "fra", "expected": {"result": "ok"}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md: symlinks OK on device"},
+    "m11_rev1": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "termux-nix ci/android-seccomp.sh rev1 must die by SIGSYS under Android seccomp"},
+    "m11_rev2": {"class": "regression", "expected": {"result": "ok"}, "confidence": "verified-device", "evidence": "Nix 2.36 patched 0007 succeeds (rev2 rc=0 in ci/android-seccomp.sh)"}
+  }
+}
