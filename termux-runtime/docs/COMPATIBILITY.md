@@ -28,7 +28,7 @@ The Android compatibility engine additions are documented in
 [`ANDROID_COMPAT_ENGINE.md`](ANDROID_COMPAT_ENGINE.md),
 [`POLICY_PACKS.md`](POLICY_PACKS.md), [`DIFFERENTIAL_TESTS.md`](DIFFERENTIAL_TESTS.md)
 and [`KERNEL_ACCELERATION.md`](KERNEL_ACCELERATION.md); local verification on
-2026-12-16 passed 26/26 compatibility checks and 13/13 SELinux evaluator
+2026-12-16 passed 26/26 compatibility checks and 14/14 SELinux evaluator
 checks (see [`PROGRESS.md`](PROGRESS.md)). The new CI workflow
 `.github/workflows/termux-runtime-compat.yml` was added but had not been
 executed on GitHub at the time of writing.

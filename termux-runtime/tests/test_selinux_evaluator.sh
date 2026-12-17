@@ -292,6 +292,19 @@ PY
 then ok "missing policy returns exit 2 with JSON error"
 else bad "missing policy exit 2 (rc=$rc)"; cat "$FIX/errfile.json" >&2; fi
 
+# 14. transition computation from compiled type_transition rule
+"$BIN" transition --policy "$POLICY" --source "u:r:shell:s0:c0.c3" \
+    --target "u:r:untrusted_app_27:s0:c0.c3" --class process > "$FIX/transition.json" 2>/dev/null
+rc=$?
+if [ "$rc" -eq 0 ] && python3 - "$FIX/transition.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("classification") == "simulated" and d.get("engine") == "libsepol"
+assert d.get("result_context") == "u:r:untrusted_app_27:s0:c0.c3", d
+PY
+then ok "transition computes domain transition context (simulated)"
+else bad "transition (rc=$rc)"; cat "$FIX/transition.json" >&2; fi
+
 echo
 echo "SELinux evaluator tests: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

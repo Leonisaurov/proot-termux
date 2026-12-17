@@ -56,7 +56,7 @@
   "validation_evidence": {
     "script": "termux-runtime/tests/test_selinux_evaluator.sh",
     "last_run": "2026-12-16",
-    "result": "13 passed, 0 failed",
+    "result": "14 passed, 0 failed",
     "checks": [
       "info JSON classification/engine/version/mls/counts/policy_sha256",
       "eval read allowed exit 0",
@@ -66,7 +66,8 @@
       "eval MLS/MCS mismatch denied by constraint exit 1",
       "validate-context valid and invalid (category/type/malformed) contexts",
       "allowed command lists effective permissions without link",
-      "exit 2 with JSON error for unknown permission and missing policy"
+      "exit 2 with JSON error for unknown permission and missing policy",
+      "transition computes domain transition context (simulated)"
     ],
     "libsepol_version": "3.12.1"
   }

@@ -60,10 +60,12 @@ device graceful syscalls return `ENOSYS` (exact errno for all but
 ## SELinux evaluator
 
 `termux-selinux` reads a compiled kernel-format SELinux policy with libsepol
-and evaluates access vectors, MLS/MCS constraints, context validity, and
-lists effective permissions. It never touches `/sys/fs/selinux`, never changes
-host policy, and does not label files. The fixture policy under
-`tests/selinux/` is synthetic test data, not AOSP policy.
+and evaluates access vectors, MLS/MCS constraints, context validity, effective
+permission lists, and userspace context transitions (`type_transition`/MLS
+rules via `sepol_transition_sid`). It never touches `/sys/fs/selinux`, never
+changes host policy, does not execute transitions, and does not label files.
+The fixture policy under `tests/selinux/` is synthetic test data, not AOSP
+policy.
 
 Real AOSP policy packs are not yet shipped: constructing them requires
 building platform + vendor policy with pinned AOSP sources in CI. The pack
@@ -110,7 +112,7 @@ not claim enforcing SELinux without a real SELinux-enforcing backend.
 | Device-measured lethal syscalls -> SIGSYS | verified | host-seccomp + ns-fast + probe subprocess |
 | Device graceful syscalls -> ENOSYS | verified for close_range, approximated for the rest | reference JSON confidence fields |
 | Simulated hardlink denial -> EACCES | verified | ns-fast-selinux-sim passes 24/24 |
-| SELinux policy evaluator (libsepol) | verified on fixture | 13/13 tests, simulated classification |
+| SELinux policy evaluator (libsepol) | verified on fixture | 14/14 tests, simulated classification |
 | Real AOSP policy pack | pending | needs CI policy compile (format ready) |
 | Real SELinux enforcing | not implemented | requires optional microVM backend |
 | ns backend Landlock write confinement | verified locally | rootfs/storage writes + read-only storage denial |

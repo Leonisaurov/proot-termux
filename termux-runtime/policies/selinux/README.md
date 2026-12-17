@@ -20,10 +20,10 @@ It is **not** SELinux enforced by the kernel:
   `"libsepol"`. Do not present these decisions as live kernel enforcement or
   as Android's `seapp_contexts` label computation.
 - Callers must supply the final context strings themselves; label
-  computation, `file_contexts` matching, `genfscon`, `portcon`, dynamic
-  transitions/domain transitions, and per-process `setexeccon` are out of
-  scope. Access decisions for `process transition` are evaluated from the
-  compiled policy as an AV check, not executed as a domain transition.
+  computation, `file_contexts` matching, `genfscon`, `portcon`, and
+  per-process `setexeccon` are out of scope. Domain transitions can be
+  *computed* in userspace with `transition` from the compiled
+  `type_transition`/MLS rules (simulated), but are never executed or applied.
 
 ## Components
 
@@ -31,7 +31,7 @@ It is **not** SELinux enforced by the kernel:
 |------|---------|
 | `scripts/build-selinux-tools.sh` | Idempotently downloads (curl) and verifies pinned SELinuxProject tarballs (`v3.12.1`, sha256 checked) and builds `libsepol` + `checkpolicy` into `${SELINUX_PREFIX:-$HOME/Develop/.tmp/selinux-prefix}`. Works offline when tarballs are in `${SELINUX_SOURCE_CACHE:-$HOME/Develop/.tmp/selinux-src-cache}`. Never installs globally. |
 | `scripts/build-selinux-evaluator.sh` | Compiles `src/termux-selinux.c` against the prefix (`-I.../include -L.../lib -l:libsepol.a`). Output: `src/termux-selinux` (gitignored). |
-| `src/termux-selinux.c` | CLI evaluator: `info`, `eval`, `validate-context`, `allowed`. |
+| `src/termux-selinux.c` | CLI evaluator: `info`, `eval`, `validate-context`, `allowed`, `transition`. |
 | `tests/selinux/fixture.te` | Synthetic test policy source (created for these tests, **not AOSP**). |
 | `tests/selinux/fixture.policy` | Compiled fixture binary policy (version 35, MLS/MCS enabled). |
 | `tests/test_selinux_evaluator.sh` | End-to-end test suite (exit 0 pass, 1 fail, 77 SKIP if libsepol unavailable and cannot be built). |
@@ -63,7 +63,7 @@ Exit codes:
 |---------|---|---|---|
 | `eval` | all requested permissions allowed | at least one permission denied | error (bad policy, invalid context/class/perm) |
 | `validate-context` | context valid | context invalid | error |
-| `info`, `allowed` | success | — | error |
+| `info`, `allowed`, `transition` | success | — | error |
 
 ### `info --policy FILE`
 
@@ -145,6 +145,23 @@ constraints, MLS/MCS constraints and role/bounds checks:
 }
 ```
 
+### `transition --policy FILE --source CONTEXT --target CONTEXT --class CLASS`
+
+Computes the resulting context from compiled `type_transition`/MLS rules
+(simulated; the transition is not executed in the kernel):
+
+```json
+{
+  "classification": "simulated",
+  "engine": "libsepol",
+  "policy_sha256": "dcee76ec...",
+  "source": "u:r:shell:s0:c0.c3",
+  "target": "u:r:untrusted_app_27:s0:c0.c3",
+  "class": "process",
+  "result_context": "u:r:untrusted_app_27:s0:c0.c3"
+}
+```
+
 ## Policy pack format
 
 A policy pack is a directory containing a `manifest.json` and the referenced
@@ -190,8 +207,7 @@ It models:
 - `allow untrusted_app_27 app_data_file:file { read write execute execute_no_trans }`
   and no `link` allow, so `link` is an implicit TE deny.
 - A `type_transition shell untrusted_app_27:process untrusted_app_27` rule
-  (stored in the policy; the evaluator only reports AV decisions, it does not
-  execute transitions).
+  (computed in userspace by `transition`; never executed).
 - MLS/MCS enabled: sensitivity `s0`, categories `c0.c3`, and
   `mlsconstrain file { read write ... } l1 dom l2` (and same for `dir`), so a
   source level that does not dominate the target category set is denied with

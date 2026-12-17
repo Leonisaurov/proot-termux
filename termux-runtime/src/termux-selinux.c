@@ -729,6 +729,74 @@ static int perm_entry_cmp(const void *a, const void *b)
     return strcmp(ea->name, eb->name);
 }
 
+static int cmd_transition(const opts_t *o)
+{
+    policy_t pol;
+    char err[512];
+    sepol_security_id_t ssid, tsid, out_sid;
+    sepol_security_class_t tclass;
+    sepol_security_context_t scontext = NULL;
+    size_t scontext_len = 0;
+    int rc = 2;
+
+    if (!o->policy || !o->source || !o->target || !o->klass) {
+        fprintf(stderr,
+                "transition requires --policy FILE --source C --target C "
+                "--class CLASS\n");
+        return 2;
+    }
+    if (load_policy(o->policy, &pol, err, sizeof(err)) < 0) {
+        error_json(err);
+        fprintf(stderr, "termux-selinux: %s\n", err);
+        return 2;
+    }
+    if (context_to_sid(&pol, o->source, &ssid) < 0) {
+        snprintf(err, sizeof(err), "invalid source context");
+        goto fail;
+    }
+    if (context_to_sid(&pol, o->target, &tsid) < 0) {
+        snprintf(err, sizeof(err), "invalid target context");
+        goto fail;
+    }
+    if (sepol_string_to_security_class(o->klass, &tclass) < 0) {
+        snprintf(err, sizeof(err), "unknown class '%s'", o->klass);
+        goto fail;
+    }
+    if (sepol_transition_sid(ssid, tsid, tclass, &out_sid) < 0) {
+        snprintf(err, sizeof(err), "transition computation failed");
+        goto fail;
+    }
+    if (sepol_sid_to_context(out_sid, &scontext, &scontext_len) < 0) {
+        snprintf(err, sizeof(err), "cannot render resulting context");
+        goto fail;
+    }
+
+    printf("{\"classification\":\"" CLASSIFICATION "\",\"engine\":\"" ENGINE
+           "\",\"policy_sha256\":");
+    json_string(stdout, pol.sha256);
+    printf(",\"source\":");
+    json_string(stdout, o->source);
+    printf(",\"target\":");
+    json_string(stdout, o->target);
+    printf(",\"class\":");
+    json_string(stdout, o->klass);
+    printf(",\"result_context\":");
+    json_string(stdout, scontext ? scontext : "");
+    printf("}\n");
+    rc = 0;
+    goto out;
+
+fail:
+    error_json(err);
+    fprintf(stderr, "termux-selinux: %s\n", err);
+    rc = 2;
+
+out:
+    free(scontext);
+    policy_free(&pol);
+    return rc;
+}
+
 static int cmd_allowed(const opts_t *o)
 {
     policy_t pol;
@@ -832,12 +900,14 @@ static void usage(FILE *out, const char *prog)
             "  %s validate-context --policy FILE --context CONTEXT\n"
             "  %s allowed --policy FILE --source CONTEXT --target CONTEXT "
             "--class CLASS\n"
+            "  %s transition --policy FILE --source CONTEXT --target CONTEXT "
+            "--class CLASS\n"
             "\n"
             "Simulation only: evaluates a compiled SELinux binary policy in\n"
             "userspace with libsepol. It never loads/enforces policy in the\n"
             "kernel. JSON goes to stdout; exit codes: 0 allowed/valid,\n"
             "1 denied/invalid, 2 error.\n",
-            prog, prog, prog, prog);
+            prog, prog, prog, prog, prog);
 }
 
 int main(int argc, char **argv)
@@ -870,6 +940,8 @@ int main(int argc, char **argv)
         rc = cmd_validate_context(&opts);
     } else if (strcmp(cmd, "allowed") == 0) {
         rc = cmd_allowed(&opts);
+    } else if (strcmp(cmd, "transition") == 0) {
+        rc = cmd_transition(&opts);
     } else {
         fprintf(stderr, "unknown command: %s\n", cmd);
         usage(stderr, argv[0]);

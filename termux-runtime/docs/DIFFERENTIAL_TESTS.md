@@ -93,7 +93,7 @@ and concurrency cancellation:
 2. `host-seccomp-matrix`: x86_64 and aarch64 runners run host-seccomp
    differential cases for their native profile and upload JSON artifacts.
 3. `selinux-evaluator`: builds pinned libsepol/checkpolicy in a cached private
-   prefix, builds `termux-selinux`, runs the 13 evaluator tests, validates
+   prefix, builds `termux-selinux`, runs the 14 evaluator tests, validates
    packs including the evaluator.
 4. `fast-runtime-x86_64`: builds PRoot + helpers, provisions the x86_64
    rootfs, runs guest fast/hybrid checks, and a lightweight paired benchmark.

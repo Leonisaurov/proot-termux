@@ -80,7 +80,7 @@ compactaciones y sesiones. Mantener actualizado con cada avance real.
 - El evaluador enlaza `libsepol.a` estáticamente (usa APIs internas de
   policydb/sidtab para counts y versión) y devuelve siempre
   `classification:"simulated"`. No toca política del kernel.
-- Fixture sintético (no AOSP) con MLS/MCS; 13/13 checks del evaluador.
+- Fixture sintético (no AOSP) con MLS/MCS; 14/14 checks del evaluador.
 
 ## Decisiones arquitectónicas
 
@@ -139,7 +139,7 @@ compactaciones y sesiones. Mantener actualizado con cada avance real.
   uid 10001 + getprop, emulación híbrida PRoot bpf/perf/handle/swapon,
   fails-closed de `--selinux real` y `--fidelity microvm`.
 - `bash termux-runtime/tests/test_selinux_evaluator.sh`:
-  **13 passed, 0 failed**.
+  **14 passed, 0 failed**.
 - Diferencial: host 24 PASS; host-seccomp 23 PASS + 1 UNSUPPORTED
   (hardlink SELinux); ns-fast 23 PASS + 1 UNSUPPORTED;
   ns-fast-selinux-sim 24 PASS; proot-android 2 PASS + 22 UNSUPPORTED (gap
