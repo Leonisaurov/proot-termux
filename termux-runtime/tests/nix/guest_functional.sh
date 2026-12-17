@@ -77,6 +77,40 @@ run_match "nix store prefetch-file local input works" 'trvm-nix-input' \
 if [ -f "$PREFIX/nix/etc/termux-flake/flake.nix" ]; then
     run_match "nix search termux hello (signed flake catalog)" '"description"' \
         bash -c 'nix search --json termux hello 2>/dev/null'
+    run_check "nix flake show termux" bash -c 'nix flake show termux >/dev/null'
+    out=$(nix build --no-link --print-out-paths termux#hello 2>&1)
+    rc=$?
+    hello_path=$(printf '%s\n' "$out" | tail -n 1)
+    if [ $rc -eq 0 ] && [ -n "$hello_path" ] && [ -x "$hello_path/bin/hello" ] &&
+        [ "$("$hello_path/bin/hello")" = "Hello, world!" ]; then
+        ok "nix build termux#hello reuses signed store path and executes"
+    else
+        bad "nix build termux#hello (rc=$rc out=$out)"
+    fi
+    run_match "nix subset: shell termux#hello --command hello" 'Hello, world!' \
+        nix shell termux#hello --command hello
+    alt_profile="$HOME/trvm-nix-alt-profile"
+    run_check "nix profile add termux#hello (disposable profile)" \
+        nix profile add --profile "$alt_profile" termux#hello
+    if nix profile list --profile "$alt_profile" --json 2>/dev/null | grep -q -- '-hello-'; then
+        ok "nix profile list reports hello"
+    else
+        bad "nix profile list missing hello"
+    fi
+    run_check "nix profile remove hello (disposable profile)" \
+        nix profile remove --profile "$alt_profile" "$hello_path"
+    if nix profile list --profile "$alt_profile" --json 2>/dev/null | grep -q -- '-hello-'; then
+        bad "hello still present after nix profile remove"
+    else
+        ok "nix profile remove removes hello"
+    fi
+    run_check "nix profile rollback restores hello" \
+        nix profile rollback --profile "$alt_profile"
+    if nix profile list --profile "$alt_profile" --json 2>/dev/null | grep -q -- '-hello-'; then
+        ok "nix profile rollback restores hello in disposable profile"
+    else
+        bad "hello not restored after nix profile rollback"
+    fi
 else
     bad "shipped bootstrap lacks termux flake"
 fi
@@ -106,6 +140,13 @@ fi
 echo "== upgrade/no-op, removal and clean"
 run_check "pkg upgrade (no-op with current catalog)" pkg upgrade
 run_check "pkg remove hello" pkg remove hello
+run_check "pkg rollback restores hello" pkg rollback
+if pkg list-installed 2>/dev/null | grep -Eq 'hello'; then
+    ok "pkg rollback restores hello in profile"
+else
+    bad "hello not restored after pkg rollback"
+fi
+run_check "pkg remove hello again" pkg remove hello
 gen2=$(readlink -f "$PREFIX/nix/var/nix/profiles/default" 2>/dev/null || true)
 if [ -n "$gen1" ] && [ -n "$gen2" ] && [ "$gen1" != "$gen2" ]; then
     ok "pkg remove creates a new profile generation"

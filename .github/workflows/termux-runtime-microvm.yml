@@ -38,7 +38,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes build-essential flex bison bc libssl-dev libelf-dev \
-            xz-utils curl ca-certificates qemu-system-x86 python3 jq \
+            xz-utils curl ca-certificates qemu-system-x86 qemu-utils python3 jq \
             e2fsprogs fakeroot
       - name: Cache pinned kernel tarball and bzImage
         id: kernel-cache
@@ -138,7 +138,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes build-essential flex bison bc libssl-dev libelf-dev \
-            xz-utils curl ca-certificates qemu-system-arm python3 jq \
+            xz-utils curl ca-certificates qemu-system-arm qemu-utils python3 jq \
             e2fsprogs fakeroot clang lld
       - name: Cache pinned kernel tarball and arm64 Image
         id: kernel-cache
@@ -229,4 +229,109 @@ jobs:
             ${{ runner.temp }}/microvm-smoke.json
             ${{ runner.temp }}/microvm-exec.log
             ${{ runner.temp }}/corpus-microvm.json
+          retention-days: 30
+
+  nix-functional-microvm-x86_64:
+    needs: build-and-smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TMPDIR: ${{ runner.temp }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout pinned termux-nix components
+        uses: actions/checkout@v4
+        with:
+          repository: Leonisaurov/termux-nix
+          ref: b69de7fa8cfd23fc55d63917c65284b40cebd866
+          path: .ci/termux-nix
+      - name: Install Nix/microVM test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential libtalloc-dev pkg-config jq \
+            curl ca-certificates xz-utils openssl e2fsprogs fakeroot \
+            qemu-system-x86 qemu-utils python3
+      - name: Cache pinned termux-nix bootstrap artifact
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/termux-runtime/termux-nix
+          key: termux-nix-bootstrap-m13-x86_64-d452fbf8363d42ce
+      - name: Cache provisioned Termux x86_64 rootfs
+        uses: actions/cache@v4
+        with:
+          path: ~/.termux-runtime/rootfs
+          key: termux-runtime-rootfs-x86_64-v1
+      - name: Cache pinned kernel tarball and bzImage
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/termux-runtime/microvm
+          key: microvm-kernel-6.6-v2-${{ hashFiles('termux-runtime/microvm/build-microvm.sh') }}
+      - name: Download and verify signed termux-nix bootstrap (m13)
+        run: |
+          set -euo pipefail
+          cache="$HOME/.cache/termux-runtime/termux-nix"
+          mkdir -p "$cache"
+          sha=d452fbf8363d42ce94eac8853c1f5a1cf381bc5d1241cdf2f2101abf9d9f3571
+          base="https://github.com/Leonisaurov/termux-nix/releases/download/m13"
+          if [ ! -f "$cache/bootstrap-x86_64.tar.gz" ] || [ ! -f "$cache/bootstrap-x86_64.tar.gz.json" ] || [ ! -f "$cache/bootstrap-x86_64.tar.gz.json.sig" ]; then
+            curl -fL --retry 3 --max-time 600 -o "$cache/bootstrap-x86_64.tar.gz.part" "$base/bootstrap-x86_64.tar.gz"
+            mv "$cache/bootstrap-x86_64.tar.gz.part" "$cache/bootstrap-x86_64.tar.gz"
+            curl -fL --retry 3 -o "$cache/bootstrap-x86_64.tar.gz.json" "$base/bootstrap-x86_64.tar.gz.json"
+            curl -fL --retry 3 -o "$cache/bootstrap-x86_64.tar.gz.json.sig" "$base/bootstrap-x86_64.tar.gz.json.sig"
+          fi
+          echo "$sha  $cache/bootstrap-x86_64.tar.gz" | sha256sum -c -
+          openssl pkeyutl -verify -pubin -inkey .ci/termux-nix/keys/catalog-metadata.pub.pem \
+            -rawin -in "$cache/bootstrap-x86_64.tar.gz.json" \
+            -sigfile "$cache/bootstrap-x86_64.tar.gz.json.sig" >/dev/null
+          grep -q "\"sha256\": \"$sha\"" "$cache/bootstrap-x86_64.tar.gz.json"
+      - name: Build runtime helpers and provision base rootfs
+        run: |
+          set -euo pipefail
+          bash termux-runtime/build.sh
+          if [ ! -x "$HOME/.termux-runtime/rootfs/system/bin/linker64" ]; then
+            bash termux-runtime/termux setup --arch x86_64
+          fi
+      - name: Build microVM image (cached kernel + new init)
+        run: bash termux-runtime/microvm/build-microvm.sh --out "$RUNNER_TEMP/microvm-image" --jobs 4
+      - name: Create environment and install real termux-nix bootstrap
+        run: |
+          set -euo pipefail
+          bash termux-runtime/termux env create termux-nix --arch x86_64
+          python3 termux-runtime/scripts/prepare-nix-rootfs.py \
+            --base-rootfs "$HOME/.termux-runtime/rootfs" \
+            --bootstrap "$HOME/.cache/termux-runtime/termux-nix/bootstrap-x86_64.tar.gz" \
+            --out "$HOME/.termux-runtime/envs/x86_64/termux-nix/rootfs" \
+            --termux-nix-repo "$GITHUB_WORKSPACE/.ci/termux-nix"
+          cp termux-runtime/tests/nix/guest_functional.sh \
+            "$HOME/.termux-runtime/envs/x86_64/termux-nix/rootfs/data/data/com.termux/files/home/trvm-nix-functional.sh"
+          chmod 755 "$HOME/.termux-runtime/envs/x86_64/termux-nix/rootfs/data/data/com.termux/files/home/trvm-nix-functional.sh"
+      - name: Build labeled ext4 rootfs image for Nix inside microVM
+        run: |
+          set -euo pipefail
+          python3 termux-runtime/microvm/build-rootfs-image.py \
+            --rootfs "$HOME/.termux-runtime/envs/x86_64/termux-nix/rootfs" \
+            --out "$RUNNER_TEMP/nix-rootfs.img" \
+            --init "$RUNNER_TEMP/microvm-image/microvm-init" \
+            --contexts termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/contexts.bin \
+            --resolver termux-runtime/src/termux-context \
+            --seccomp-dir termux-runtime/policies/seccomp
+      - name: Run termux-nix functional suite inside microVM backend
+        run: |
+          set -euo pipefail
+          bash termux-runtime/tests/test_nix_runtime.sh \
+            --env termux-nix --backend microvm \
+            --microvm-image "$RUNNER_TEMP/microvm-image" \
+            --microvm-rootfs-image "$RUNNER_TEMP/nix-rootfs.img" \
+            --termux-nix-repo "$GITHUB_WORKSPACE/.ci/termux-nix" \
+            --out "$RUNNER_TEMP/nix-functional-microvm.json" \
+            --timeout 2400
+      - name: Upload Nix microVM functional report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nix-functional-microvm-x86_64
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/nix-functional-microvm.json
+            ~/.termux-runtime/envs/x86_64/termux-nix/termux-nix-prepare.json
           retention-days: 30

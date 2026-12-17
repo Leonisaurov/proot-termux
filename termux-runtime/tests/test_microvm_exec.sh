@@ -80,9 +80,13 @@ assert d.get("context_check_ok") is True and d.get("enforce_check_ok") is True, 
 assert (d.get("context") or "").startswith("u:r:untrusted_app_27:s0:"), d
 assert str(d.get("enforce")) == "1", d
 assert str(d.get("enforce_boot")) == "1", d
+def norm(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return str(v)
 for arg in sys.argv[2:]:
     k, v = arg.split("=", 1)
-    assert str(d.get(k)) == v, (k, d.get(k), v, d)
+    assert norm(d.get(k)) == v, (k, d.get(k), v, d)
 PY
 }
 
@@ -261,6 +265,47 @@ then
   fi
 else
   bad "timeout handling (rc=$rc meta=$(cat "$WORK/timeout.json" 2>/dev/null))"
+fi
+
+echo "== writable rootfs overlay, ephemeral default and optional persistence =="
+rc="$(run_mvm writable 30 -- bash -c 'mkdir -p /data/data/com.termux/files/usr/share/trvm-w && echo overlay-write > /data/data/com.termux/files/usr/share/trvm-w/f && cat /data/data/com.termux/files/usr/share/trvm-w/f')"
+if [ "$rc" = 0 ] && grep -qx 'overlay-write' "$WORK/writable.out" &&
+   check_meta writable exit_code=0 writable_rootfs=true persistent_overlay=false; then
+  ok "writable rootfs via ephemeral qcow2 overlay (base image reusable/read-only)"
+else
+  bad "writable rootfs overlay (rc=$rc out=$(cat "$WORK/writable.out") meta=$(cat "$WORK/writable.json" 2>/dev/null))"
+fi
+rc="$(run_mvm writable_absent 30 -- bash -c 'test ! -e /data/data/com.termux/files/usr/share/trvm-w/f && echo ephemeral-ok')"
+if [ "$rc" = 0 ] && grep -qx 'ephemeral-ok' "$WORK/writable_absent.out" &&
+   check_meta writable_absent writable_rootfs=true persistent_overlay=false; then
+  ok "ephemeral overlay changes are discarded after the run"
+else
+  bad "ephemeral overlay isolation (rc=$rc out=$(cat "$WORK/writable_absent.out"))"
+fi
+persist="$WORK/persist-overlay.qcow2"
+rc="$(run_mvm persist_write 30 --persistent-overlay "$persist" -- bash -c 'mkdir -p /data/data/com.termux/files/usr/share/trvm-p && echo persisted > /data/data/com.termux/files/usr/share/trvm-p/f && sync')"
+rc2="$(run_mvm persist_read 30 --persistent-overlay "$persist" -- bash -c 'cat /data/data/com.termux/files/usr/share/trvm-p/f')"
+if [ "$rc" = 0 ] && [ "$rc2" = 0 ] && grep -qx 'persisted' "$WORK/persist_read.out" &&
+   check_meta persist_read exit_code=0 writable_rootfs=true persistent_overlay=true; then
+  ok "optional --persistent-overlay preserves selected rootfs state across invocations"
+else
+  bad "persistent overlay (rc=$rc/$rc2 out=$(cat "$WORK/persist_read.out" 2>/dev/null))"
+fi
+
+echo "== interactive PTY (tty, input, Ctrl+C/SIGINT, resize) =="
+if [ -n "$ROOTFS_IMAGE" ]; then
+  pty_rootfs="$ROOTFS_IMAGE"
+else
+  pty_rootfs="$STORE/microvm-rootfs-$ARCH.img"
+fi
+if [ -f "$ROOTFS/../microvm-rootfs-$ARCH.img" ] && [ -z "$ROOTFS_IMAGE" ]; then
+  pty_rootfs="$ROOTFS/../microvm-rootfs-$ARCH.img"
+fi
+if [ -f "$pty_rootfs" ] && [ -f "$ROOT/tests/microvm_pty_test.py" ] &&
+   python3 "$ROOT/tests/microvm_pty_test.py" --runner "$RUNNER" --image "$IMAGE" --rootfs-image "$pty_rootfs"; then
+  ok "microVM interactive PTY: tty/input/Ctrl+C SIGINT/terminal resize"
+else
+  bad "microVM interactive PTY test failed"
 fi
 
 echo "== termux CLI --fidelity microvm =="

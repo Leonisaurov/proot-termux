@@ -14,16 +14,21 @@ Two modes:
 Uses KVM when available; if only TCG is available, reports that explicitly as
 a HOST_LIMITATION (functional smoke/exec, not a performance result)."""
 import argparse
+import fcntl
 import gzip
 import json
 import os
+import select
 import shlex
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
+import tty
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.dirname(HERE)
@@ -97,12 +102,12 @@ def qemu_base(image, mode, arch="x86_64"):
     return cmd, accel, None
 
 
-def drive_args(path, readonly=False, idx=0, arch="x86_64"):
+def drive_args(path, readonly=False, idx=0, arch="x86_64", fmt="raw"):
     ro = ",readonly=on" if readonly else ""
     if arch == "aarch64":
-        return ["-drive", f"file={path},if=none,id=hd{idx},format=raw{ro}",
+        return ["-drive", f"file={path},if=none,id=hd{idx},format={fmt}{ro}",
                 "-device", f"virtio-blk-device,drive=hd{idx}"]
-    return ["-drive", f"file={path},if=virtio,format=raw{ro}"]
+    return ["-drive", f"file={path},if=virtio,format={fmt}{ro}"]
 
 
 def base_tmp():
@@ -218,6 +223,7 @@ def _build_smoke_rootfs(init_bin, out_img, workdir, tmp_base):
         ("console", 5, 1, 0o600), ("null", 1, 3, 0o666), ("zero", 1, 5, 0o666),
         ("random", 1, 8, 0o666), ("urandom", 1, 9, 0o666), ("tty", 5, 0, 0o666),
         ("full", 1, 7, 0o666), ("ptmx", 5, 2, 0o666),
+        ("trvm-console", 5, 1, 0o666),
     ]:
         fr.append(f"mknod -m {mode:o} {q(os.path.join(dev, name))} c {major} {minor}")
     fr.append(f"{q(mke)} -q -F -t ext4 -b 4096 -I 256 -O ^has_journal "
@@ -233,6 +239,7 @@ def _build_smoke_rootfs(init_bin, out_img, workdir, tmp_base):
         ("/dev/tty", "u:object_r:owntty_device:s0"),
         ("/dev/full", "u:object_r:null_device:s0"),
         ("/dev/ptmx", "u:object_r:ptmx_device:s0"),
+        ("/dev/trvm-console", "u:object_r:owntty_device:s0"),
         ("/proc", ROOTFS), ("/sys", ROOTFS), ("/run", ROOTFS), ("/home", ROOTFS),
         ("/tmp", APP_DATA), ("/tmp/app", APP_DATA), ("/tmp/app/file", APP_DATA),
         ("/run/trvm-zygote-exec", ZYGOTE_EXEC),
@@ -248,6 +255,101 @@ def _terminate(proc):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=2)
+
+
+def qemu_img_bin():
+    return shutil.which("qemu-img")
+
+
+def prepare_rootfs_drive(rootfs_img, work, persistent_overlay=None):
+    """Return (drive_path, writable, persistent, warning).
+
+    Default exec mode uses an ephemeral qcow2 copy-on-write overlay backed by
+    the read-only labeled rootfs image, so base images stay reusable and
+    every run starts clean. --persistent-overlay FILE keeps the qcow2 overlay
+    across invocations (optional persistence, never required). If qemu-img is
+    unavailable the base image is used read-only and the caller reports
+    writable_rootfs=false instead of silently pretending otherwise.
+    """
+    rootfs_img = os.path.abspath(rootfs_img)
+    qimg = qemu_img_bin()
+    if persistent_overlay:
+        if not qimg:
+            return None, False, False, "persistent overlay requested but qemu-img is not installed"
+        overlay = os.path.abspath(persistent_overlay)
+        if not os.path.exists(overlay):
+            parent = os.path.dirname(overlay)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            r = subprocess.run([qimg, "create", "-q", "-f", "qcow2", "-F", "raw",
+                                "-b", rootfs_img, overlay], capture_output=True, text=True)
+            if r.returncode != 0:
+                return None, False, False, f"qemu-img create failed: {r.stderr[-300:]}"
+        return overlay, True, True, None
+    if not qimg:
+        return rootfs_img, False, False, "qemu-img unavailable; rootfs mounted read-only"
+    overlay = os.path.join(work, "rootfs-overlay.qcow2")
+    r = subprocess.run([qimg, "create", "-q", "-f", "qcow2", "-F", "raw",
+                        "-b", rootfs_img, overlay], capture_output=True, text=True)
+    if r.returncode != 0:
+        return rootfs_img, False, False, f"qemu-img create failed; read-only rootfs: {r.stderr[-200:]}"
+    return overlay, True, False, None
+
+
+class PtyStreamParser:
+    """Forward terminal bytes while consuming MICROVM_* control lines."""
+    MARKERS = ("MICROVM_COMMAND_DONE", "MICROVM_ENFORCE_BOOT",
+               "MICROVM_ENFORCE ", "MICROVM_ERROR ", "MICROVM_CHAIN_BAD ",
+               "MICROVM_STAGE2", "MICROVM_APP_CONTEXT")
+
+    def __init__(self):
+        self.at_line_start = True
+        self.holding = b""
+        self.lines = []
+        self.command_done = False
+        self.error_line = None
+
+    def feed(self, data):
+        out = bytearray()
+        for byte in data:
+            ch = bytes((byte,))
+            if self.at_line_start:
+                self.holding += ch
+                if self.holding in (b"MICROVM_",) or b"MICROVM_".startswith(self.holding) or self.holding.startswith(b"MICROVM_"):
+                    if self.holding.startswith(b"MICROVM_") and byte == 10:
+                        line = self.holding.decode("utf-8", "replace").rstrip("\r\n")
+                        self.holding = b""
+                        self.at_line_start = True
+                        self.lines.append(line)
+                        if line.startswith("MICROVM_COMMAND_DONE"):
+                            self.command_done = True
+                        elif line.startswith(("MICROVM_ERROR", "MICROVM_CHAIN_BAD")):
+                            self.error_line = line
+                    elif self.holding.startswith(b"MICROVM_") or b"MICROVM_".startswith(self.holding):
+                        pass
+                    else:
+                        out += self.holding
+                        self.holding = b""
+                        self.at_line_start = False
+                else:
+                    out += self.holding
+                    self.holding = b""
+                    self.at_line_start = False
+            else:
+                out.append(byte)
+                if byte == 10:
+                    self.at_line_start = True
+        return bytes(out)
+
+    def flush(self):
+        out = self.holding
+        if self.holding.startswith(b"MICROVM_"):
+            self.lines.append(self.holding.decode("utf-8", "replace"))
+            if self.holding.startswith(b"MICROVM_COMMAND_DONE"):
+                self.command_done = True
+            out = b""
+        self.holding = b""
+        return out
 
 
 def run_smoke(args):
@@ -411,6 +513,171 @@ def _build_data_image(out_img, workdir, tmp_base):
     imageutil.apply_xattrs(out_img, labels, tmp_base=tmp_base)
 
 
+def _run_exec_pty(cmd, timeout, t0):
+    """Run an interactive PTY session over the serial console relay.
+
+    QEMU serial output carries boot logs until MICROVM_PTY_READY; after that
+    it is a bidirectional byte stream to the guest PTY master, with
+    MICROVM_* status lines consumed by PtyStreamParser. Host stdin is put in
+    raw mode so Ctrl+C (0x03), Ctrl+D, etc. reach the guest PTY line
+    discipline and generate real signals inside the guest.
+    """
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT)
+    parser = PtyStreamParser()
+    prelude = bytearray()
+    forwarded = 0
+    timed_out = False
+    ready = False
+    ready_ms = 0.0
+    old_tio = None
+    old_winch = None
+
+    def deadline_for(seconds):
+        return (time.monotonic() + seconds) if seconds and seconds > 0 else None
+
+    boot_deadline = deadline_for(timeout if timeout and timeout > 0 else 120.0)
+    buf = bytearray()
+    try:
+        while not ready:
+            if boot_deadline is not None and time.monotonic() > boot_deadline:
+                timed_out = True
+                break
+            r, _, _ = select.select([proc.stdout.fileno()], [], [], 0.1)
+            if not r:
+                if proc.poll() is not None:
+                    break
+                continue
+            data = os.read(proc.stdout.fileno(), 4096)
+            if not data:
+                break
+            buf.extend(data)
+            idx = buf.find(b"MICROVM_PTY_READY\n")
+            if idx >= 0:
+                prelude.extend(buf[:idx])
+                after = bytes(buf[idx + len(b"MICROVM_PTY_READY\n"):])
+                ready = True
+                ready_ms = round((time.monotonic() - t0) * 1000, 1)
+                if after:
+                    out = parser.feed(after)
+                    if out:
+                        sys.stdout.buffer.write(out)
+                        sys.stdout.buffer.flush()
+                        forwarded += len(out)
+                break
+            if b"MICROVM_ERROR" in buf and b"\n" in buf.split(b"MICROVM_ERROR", 1)[1]:
+                break
+        if not ready:
+            _terminate(proc)
+            serial = bytes(buf).decode("utf-8", "replace")
+            return {
+                "serial": serial, "stdout_data": b"", "stderr_data": b"",
+                "stdout_bytes": 0, "stderr_bytes": 0, "timed_out": timed_out,
+                "marker_seen": False, "error_line": None,
+                "ready": False, "boot_ms": ready_ms,
+            }
+
+        if sys.stdin.isatty():
+            try:
+                old_tio = termios.tcgetattr(sys.stdin.fileno())
+                tty.setraw(sys.stdin.fileno())
+            except Exception:
+                old_tio = None
+        resize_flag = [False]
+
+        def _on_winch(signum, frame):
+            resize_flag[0] = True
+
+        if hasattr(signal, "SIGWINCH"):
+            old_winch = signal.getsignal(signal.SIGWINCH)
+            signal.signal(signal.SIGWINCH, _on_winch)
+
+        def send_resize():
+            try:
+                size = shutil.get_terminal_size((80, 24))
+                msg = f"\x1b]777;trvm-resize;{size.lines};{size.columns}\x07".encode()
+                if os.environ.get("TRVM_DEBUG_PTY"):
+                    print(f"trvm-pty: resize {size.lines}x{size.columns}", file=sys.stderr)
+                proc.stdin.write(msg)
+                proc.stdin.flush()
+            except Exception:
+                pass
+
+        send_resize()
+        session_deadline = deadline_for(timeout)
+        in_fd = sys.stdin.fileno()
+        out_fd = proc.stdout.fileno()
+        while True:
+            if session_deadline is not None and time.monotonic() > session_deadline:
+                timed_out = True
+                break
+            if resize_flag[0]:
+                resize_flag[0] = False
+                send_resize()
+            rlist = [out_fd, in_fd]
+            try:
+                r, _, _ = select.select(rlist, [], [], 0.1)
+            except InterruptedError:
+                continue
+            if out_fd in r:
+                try:
+                    data = os.read(out_fd, 4096)
+                except OSError:
+                    data = b""
+                if not data:
+                    break
+                out = parser.feed(data)
+                if out:
+                    sys.stdout.buffer.write(out)
+                    sys.stdout.buffer.flush()
+                    forwarded += len(out)
+                if parser.command_done:
+                    break
+            if in_fd in r:
+                try:
+                    data = os.read(in_fd, 1024)
+                except OSError:
+                    data = b""
+                if data:
+                    try:
+                        proc.stdin.write(data)
+                        proc.stdin.flush()
+                    except (BrokenPipeError, OSError):
+                        pass
+        out = parser.flush()
+        if out and not parser.command_done:
+            sys.stdout.buffer.write(out)
+            sys.stdout.buffer.flush()
+            forwarded += len(out)
+    finally:
+        if old_tio is not None:
+            try:
+                termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, old_tio)
+            except Exception:
+                pass
+        if old_winch is not None and hasattr(signal, "SIGWINCH"):
+            try:
+                signal.signal(signal.SIGWINCH, old_winch)
+            except Exception:
+                pass
+        _terminate(proc)
+    serial_lines = list(parser.lines)
+    serial = bytes(prelude).decode("utf-8", "replace") + "\n".join(serial_lines)
+    return {
+        "serial": serial,
+        "stdout_data": b"",
+        "stderr_data": b"",
+        "stdout_bytes": forwarded,
+        "stderr_bytes": 0,
+        "timed_out": timed_out,
+        "marker_seen": parser.command_done,
+        "error_line": parser.error_line,
+        "ready": True,
+        "boot_ms": ready_ms,
+        "pty": True,
+    }
+
+
 def run_exec(args):
     prep_t0 = time.monotonic()
     arch = detect_arch(args.image, args.arch)
@@ -432,6 +699,18 @@ def run_exec(args):
         rootfs_img = ensure_rootfs_image(args, args.image, init_bin, work, arch=arch)
         if not rootfs_img:
             return 2
+        rootfs_drive, writable_rootfs, persistent_used, overlay_warning = \
+            prepare_rootfs_drive(rootfs_img, work, args.persistent_overlay)
+        if overlay_warning:
+            print(f"microVM: {overlay_warning}", file=sys.stderr)
+        if rootfs_drive is None:
+            print(f"microVM: {overlay_warning or 'rootfs drive unavailable'}", file=sys.stderr)
+            return 2
+
+        want_pty = args.pty
+        if want_pty is None:
+            want_pty = (sys.stdin.isatty() and sys.stdout.isatty() and
+                        not args.stdin_file)
 
         env = {
             "PATH": PREFIX + "/bin",
@@ -442,6 +721,10 @@ def run_exec(args):
             "TERM": os.environ.get("TERM", "xterm-256color"),
             "LANG": os.environ.get("LANG", "C.UTF-8"),
         }
+        if want_pty:
+            size = shutil.get_terminal_size((80, 24))
+            env["TRVM_ROWS"] = str(size.lines)
+            env["TRVM_COLS"] = str(size.columns)
         for item in args.env or []:
             if "=" not in item:
                 print(f"--env expects KEY=VALUE: {item}", file=sys.stderr)
@@ -451,7 +734,9 @@ def run_exec(args):
         envp = [f"{k}={v}" for k, v in env.items()]
         cwd = args.cwd or HOME
 
-        if args.stdin_file:
+        if want_pty:
+            stdin_data = b""
+        elif args.stdin_file:
             try:
                 with open(args.stdin_file, "rb") as fh:
                     stdin_data = fh.read()
@@ -477,58 +762,77 @@ def run_exec(args):
         profile = args.seccomp_profile
         if not profile or profile == "auto":
             profile = f"android13-app-target28-{arch}"
-        cmd += drive_args(rootfs_img, readonly=True, idx=0, arch=arch)
+        drive_fmt = "qcow2" if (writable_rootfs and
+                                rootfs_drive != os.path.abspath(rootfs_img)) else "raw"
+        cmd += drive_args(rootfs_drive, readonly=not writable_rootfs, idx=0,
+                          arch=arch, fmt=drive_fmt)
         cmd += drive_args(ctl_img, readonly=False, idx=1, arch=arch)
         cmd += drive_args(data_img, readonly=False, idx=2, arch=arch)
-        cmd += [
-            "-append", kernel_cmdline([
-                "termux.mode=exec",
-                f"termux.seccomp={profile}",
-            ], arch=arch),
+        extra_cmdline = [
+            "termux.mode=exec",
+            f"termux.seccomp={profile}",
         ]
+        if writable_rootfs:
+            extra_cmdline.append("termux.rootfs=rw")
+        if want_pty:
+            extra_cmdline.append("termux.pty=1")
+        if args.network:
+            extra_cmdline.append("termux.net=1")
+            cmd += ["-netdev", "user,id=net0"]
+            if arch == "aarch64":
+                cmd += ["-device", "virtio-net-device,netdev=net0"]
+            else:
+                cmd += ["-device", "virtio-net-pci,netdev=net0"]
+        cmd += ["-append", kernel_cmdline(extra_cmdline, arch=arch)]
         prep_ms = round((time.monotonic() - prep_t0) * 1000, 1)
         t0 = time.monotonic()
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL)
-        chunks = []
-        timed_out = False
-        marker_seen = False
-        import select
-        eof = False
-        deadline = t0 + args.timeout
-        sel_reader = proc.stdout.fileno()
-        while True:
-            if time.monotonic() > deadline:
-                timed_out = True
-                break
-            timeout = min(0.05, max(0.0, deadline - time.monotonic()))
-            r, _, _ = select.select([sel_reader], [], [], timeout)
-            if r:
-                data = os.read(sel_reader, 4096)
-                if not data:
-                    eof = True
-                else:
-                    chunks.append(data)
-                    text = b"".join(chunks).decode("utf-8", errors="replace")
-                    if ("MICROVM_COMMAND_DONE" in text and "\n" in text.split("MICROVM_COMMAND_DONE", 1)[1]) or \
-                       ("MICROVM_ERROR " in text and "\n" in text.split("MICROVM_ERROR ", 1)[1]) or \
-                       ("MICROVM_CHAIN_BAD " in text and "\n" in text.split("MICROVM_CHAIN_BAD ", 1)[1]):
-                        marker_seen = "MICROVM_COMMAND_DONE" in text
-                        break
-            if eof or proc.poll() is not None:
-                # drain what is left
-                try:
-                    while True:
-                        data = os.read(sel_reader, 65536)
-                        if not data:
-                            break
+        pty_result = None
+        if want_pty:
+            pty_result = _run_exec_pty(cmd, args.timeout, t0)
+            boot_ms = pty_result["boot_ms"]
+            timed_out = pty_result["timed_out"]
+            marker_seen = pty_result["marker_seen"]
+            serial = pty_result["serial"]
+        else:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL)
+            chunks = []
+            timed_out = False
+            marker_seen = False
+            eof = False
+            deadline = (t0 + args.timeout) if (args.timeout and args.timeout > 0) else None
+            sel_reader = proc.stdout.fileno()
+            while True:
+                if deadline is not None and time.monotonic() > deadline:
+                    timed_out = True
+                    break
+                timeout = 0.05 if deadline is None else min(0.05, max(0.0, deadline - time.monotonic()))
+                r, _, _ = select.select([sel_reader], [], [], timeout)
+                if r:
+                    data = os.read(sel_reader, 4096)
+                    if not data:
+                        eof = True
+                    else:
                         chunks.append(data)
-                except OSError:
-                    pass
-                break
-        boot_ms = round((time.monotonic() - t0) * 1000, 1)
-        _terminate(proc)
-        serial = b"".join(chunks).decode("utf-8", errors="replace")
+                        text = b"".join(chunks).decode("utf-8", errors="replace")
+                        if ("MICROVM_COMMAND_DONE" in text and "\n" in text.split("MICROVM_COMMAND_DONE", 1)[1]) or \
+                           ("MICROVM_ERROR " in text and "\n" in text.split("MICROVM_ERROR ", 1)[1]) or \
+                           ("MICROVM_CHAIN_BAD " in text and "\n" in text.split("MICROVM_CHAIN_BAD ", 1)[1]):
+                            marker_seen = "MICROVM_COMMAND_DONE" in text
+                            break
+                if eof or proc.poll() is not None:
+                    try:
+                        while True:
+                            data = os.read(sel_reader, 65536)
+                            if not data:
+                                break
+                            chunks.append(data)
+                    except OSError:
+                        pass
+                    break
+            boot_ms = round((time.monotonic() - t0) * 1000, 1)
+            _terminate(proc)
+            serial = b"".join(chunks).decode("utf-8", errors="replace")
 
         result_host = os.path.join(work, "result.out")
         out_host = os.path.join(work, "stdout.out")
@@ -539,16 +843,24 @@ def run_exec(args):
                 result_raw = fh.read()
         else:
             result_raw = b""
-        if imageutil.extract_file(ctl_img, "/trvm-stdout", out_host, tmp_base):
-            with open(out_host, "rb") as fh:
-                stdout_data = fh.read()
-        else:
+        if pty_result is not None:
             stdout_data = b""
-        if imageutil.extract_file(ctl_img, "/trvm-stderr", err_host, tmp_base):
-            with open(err_host, "rb") as fh:
-                stderr_data = fh.read()
-        else:
             stderr_data = b""
+            stdout_bytes = pty_result["stdout_bytes"]
+            stderr_bytes = pty_result["stderr_bytes"]
+        else:
+            if imageutil.extract_file(ctl_img, "/trvm-stdout", out_host, tmp_base):
+                with open(out_host, "rb") as fh:
+                    stdout_data = fh.read()
+            else:
+                stdout_data = b""
+            if imageutil.extract_file(ctl_img, "/trvm-stderr", err_host, tmp_base):
+                with open(err_host, "rb") as fh:
+                    stderr_data = fh.read()
+            else:
+                stderr_data = b""
+            stdout_bytes = len(stdout_data)
+            stderr_bytes = len(stderr_data)
 
         result = parse_kv_lines(result_raw.decode("utf-8", errors="replace"))
         done = bool(marker_seen and "done=1" in result_raw.decode("utf-8", errors="replace"))
@@ -561,6 +873,8 @@ def run_exec(args):
         context_line = next((l for l in lines if "MICROVM_APP_CONTEXT" in l), None)
         error_line = next((l for l in lines
                            if "MICROVM_ERROR" in l or "MICROVM_CHAIN_BAD" in l), None)
+        if pty_result is not None and pty_result.get("error_line"):
+            error_line = pty_result["error_line"]
         enforce_val = result.get("enforce")
         if enforce_line and "value=" in enforce_line:
             enforce_val = enforce_line.split("value=", 1)[1].split()[0]
@@ -597,8 +911,12 @@ def run_exec(args):
             "exit_code": exit_code,
             "signal": sig,
             "errno": result.get("errno"),
-            "stdout_bytes": len(stdout_data),
-            "stderr_bytes": len(stderr_data),
+            "stdout_bytes": stdout_bytes,
+            "stderr_bytes": stderr_bytes,
+            "pty": bool(want_pty),
+            "writable_rootfs": bool(writable_rootfs),
+            "persistent_overlay": bool(persistent_used),
+            "network": bool(args.network),
             "command": command,
             "cwd": cwd,
             "seccomp_profile": profile,
@@ -613,11 +931,13 @@ def run_exec(args):
         if args.verbose:
             print(f"microvm-exec: ok={ok} accel={accel} boot_ms={boot_ms} "
                   f"context={result_context} enforce={enforce_val} "
-                  f"exit={exit_code} signal={sig} profile={profile}", file=sys.stderr)
-        sys.stdout.buffer.write(stdout_data)
-        sys.stdout.buffer.flush()
-        sys.stderr.buffer.write(stderr_data)
-        sys.stderr.buffer.flush()
+                  f"exit={exit_code} signal={sig} profile={profile} "
+                  f"pty={bool(want_pty)} writable={bool(writable_rootfs)}", file=sys.stderr)
+        if pty_result is None:
+            sys.stdout.buffer.write(stdout_data)
+            sys.stdout.buffer.flush()
+            sys.stderr.buffer.write(stderr_data)
+            sys.stderr.buffer.flush()
         if timed_out:
             return 124
         if not ok:
@@ -649,6 +969,14 @@ def main():
     ap.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
                     help="override/add guest environment variable in exec mode")
     ap.add_argument("--stdin-file", default=None, help="file providing guest stdin in exec mode")
+    ap.add_argument("--pty", dest="pty", action="store_true", default=None,
+                    help="force interactive PTY over the serial relay")
+    ap.add_argument("--no-pty", dest="pty", action="store_false",
+                    help="disable automatic PTY mode")
+    ap.add_argument("--persistent-overlay", default=None, metavar="FILE",
+                    help="reuse/persist a qcow2 writable rootfs overlay at FILE")
+    ap.add_argument("--network", action="store_true",
+                    help="attach QEMU user networking (10.0.2.0/24) for the guest")
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("command", nargs=argparse.REMAINDER,
                     help="-- cmd [args...] (exec mode; requires --rootfs-image/--rootfs)")

@@ -16,7 +16,7 @@
 # possible; no Docker, no VM, no mandatory daemon, no unnecessary interception.
 set -uo pipefail
 
-TERMUX_RUNTIME_VERSION="0.1.0"
+TERMUX_RUNTIME_VERSION="0.2.0"
 TERMUX_PREFIX="/data/data/com.termux/files/usr"
 TERMUX_HOME="/data/data/com.termux/files/home"
 TERMUX_APT_ARCHIVES="/data/com.termux/cache/apt/archives"
@@ -486,6 +486,8 @@ cmd_doctor() {
   local seccomp_filter=0 seccomp_evaluator=0 android_fast_profile_json=null
   local kvm=0 bpf_lsm=0 seccomp_helper profile_dir fast_profile
   local context_resolver=0 context_table=0 decision_table=0 microvm_image=0
+  local qemu_img=0
+  command -v qemu-img >/dev/null 2>&1 && qemu_img=1
   userns=0; probe x userns && userns=1
   proot_namespaces=0; probe x proot_namespaces && proot_namespaces=1
   proot_network_namespace=0; probe x proot_network_namespace && proot_network_namespace=1
@@ -553,8 +555,8 @@ cmd_doctor() {
   [ "$TARGET_ARCH" = "$HOST_ARCH" ] && [ "$linker" = 1 ] && warn "host has $TERMUX_LINKER — direct native exec may be possible (--backend native)"
 
   if [ "$json" = 1 ]; then
-    printf '{"version":"%s","host_arch":"%s","target_arch":"%s","environment":"%s","userns":%s,"proot_namespaces":%s,"proot_network_namespace":%s,"landlock_write":%s,"landlock_abi":%s,"ptrace":%s,"qemu":%s,"qemu_runtime":%s,"abi_native":%s,"rootfs":%s,"native_linker":%s,"network":%s,"seccomp_filter":%s,"selinux_evaluator":%s,"selinux_context_resolver":%s,"selinux_context_table":%s,"selinux_decision_table":%s,"microvm_image":%s,"android_fast_profile":%s,"kvm":%s,"bpf_lsm":%s,"selected_backend":"%s","blockers":[' \
-      "$TERMUX_RUNTIME_VERSION" "$hostarch" "$TARGET_ARCH" "${env_name:-base}" "$userns" "$proot_namespaces" "$proot_network_namespace" "$landlock_write" "$landlock_abi" "$ptrace" "$qemu" "$qemu_runtime" "$abi_native" "$rootfs" "$linker" "$network" "$seccomp_filter" "$seccomp_evaluator" "$context_resolver" "$context_table" "$decision_table" "$microvm_image" "$android_fast_profile_json" "$kvm" "$bpf_lsm" "$backend"
+    printf '{"version":"%s","host_arch":"%s","target_arch":"%s","environment":"%s","userns":%s,"proot_namespaces":%s,"proot_network_namespace":%s,"landlock_write":%s,"landlock_abi":%s,"ptrace":%s,"qemu":%s,"qemu_runtime":%s,"abi_native":%s,"rootfs":%s,"native_linker":%s,"network":%s,"seccomp_filter":%s,"selinux_evaluator":%s,"selinux_context_resolver":%s,"selinux_context_table":%s,"selinux_decision_table":%s,"microvm_image":%s,"microvm_pty":true,"microvm_overlay":%s,"android_fast_profile":%s,"kvm":%s,"bpf_lsm":%s,"qemu_img":%s,"selected_backend":"%s","blockers":[' \
+      "$TERMUX_RUNTIME_VERSION" "$hostarch" "$TARGET_ARCH" "${env_name:-base}" "$userns" "$proot_namespaces" "$proot_network_namespace" "$landlock_write" "$landlock_abi" "$ptrace" "$qemu" "$qemu_runtime" "$abi_native" "$rootfs" "$linker" "$network" "$seccomp_filter" "$seccomp_evaluator" "$context_resolver" "$context_table" "$decision_table" "$microvm_image" "$qemu_img" "$android_fast_profile_json" "$kvm" "$bpf_lsm" "$qemu_img" "$backend"
     local first=1 b
     for b in "${blockers[@]:-}"; do [ -n "$b" ] && { [ $first = 1 ] || printf ','; printf '"%s"' "$b"; first=0; }; done
     printf ']}\n'
@@ -573,6 +575,8 @@ cmd_doctor() {
   say "  SELinux policy evaluator:       $( [ "$seccomp_evaluator" = 1 ] && echo simulated-evaluator || echo unavailable)"
   say "  SELinux context resolver:       $( [ "$context_resolver" = 1 ] && echo available || echo unavailable ) / TRCX table $( [ "$context_table" = 1 ] && echo available || echo unavailable ) / TRDC table $( [ "$decision_table" = 1 ] && echo available || echo unavailable )"
   say "  microVM image:                  $( [ "$microvm_image" = 1 ] && echo available || echo unavailable)"
+  say "  microVM interactive PTY:        supported (serial relay + devpts; auto when stdin/stdout are TTYs)"
+  say "  microVM writable overlay:       $( [ "$qemu_img" = 1 ] && echo 'qcow2 ephemeral default + optional --persistent-overlay' || echo 'unavailable (install qemu-img; read-only fallback)')"
   say "  KVM device:                     $( [ "$kvm" = 1 ] && echo available || echo unavailable)"
   say "  BPF LSM:                        $( [ "$bpf_lsm" = 1 ] && echo listed-by-kernel || echo unavailable)"
   say "  ptrace+proot:         $( [ "$ptrace" = 1 ] && echo yes || echo no)"
@@ -804,6 +808,42 @@ PW
   printf '%s\n' "$digest" > "$STORE/metadata/rootfs-$TARGET_ARCH" || return 1
   ok "provisioned Termux $TARGET_ARCH: $ROOTFS ($(du -sh "$ROOTFS" 2>/dev/null | cut -f1))"
   ok "run 'termux doctor' to check available backends"
+}
+
+cmd_update() {
+  say "Refreshing Termux Runtime helpers, policy packs and shims in $STORE (rootfs is kept)"
+  cmd_setup "$@"
+}
+
+cmd_uninstall() {
+  local yes=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --yes) yes=1; shift;;
+      *) bad "usage: termux uninstall --yes"; return 2;;
+    esac
+  done
+  local resolved store_real
+  [ -n "${STORE:-}" ] || { bad "runtime store path is empty"; return 2; }
+  resolved="$(realpath -m -- "$STORE" 2>/dev/null || printf '%s' "$STORE")"
+  store_real="$resolved"
+  if [ "$store_real" = "/" ] || [ "$store_real" = "$HOME" ] ||
+     [ "${store_real#/}" = "$store_real" ]; then
+    bad "refusing to remove unsafe runtime store path: $STORE"
+    return 2
+  fi
+  if [ ! -e "$STORE" ]; then
+    ok "nothing to uninstall: $STORE does not exist"
+    return 0
+  fi
+  if [ "$yes" != 1 ]; then
+    say "This would remove the runtime store: $STORE"
+    say "It contains provisioned rootfs, environments, snapshots and helper binaries."
+    say "Run: TERMUX_RUNTIME_STORE='$STORE' $0 uninstall --yes"
+    return 2
+  fi
+  rm -rf -- "$STORE" || { bad "could not remove $STORE"; return 1; }
+  ok "uninstalled Termux Runtime store: $STORE"
 }
 
 print_env_usage_row() {
@@ -1576,7 +1616,7 @@ cmd_run() {
   local limit_cpu="" limit_mem="" limit_fd="" limit_proc="" android_profile=0
   local android_api_level=35 android_api_level_explicit=0
   local android_fidelity="" android_fidelity_resolved="" android_selinux=""
-  local android_kernel="host"
+  local android_kernel="host" mvm_persistent_overlay="" mvm_network=0
   local -a resource_limits=()
   local args=()
   while [ $# -gt 0 ]; do
@@ -1600,6 +1640,9 @@ cmd_run() {
       --android-kernel=*) android_kernel="${1#--android-kernel=}"; shift;;
       --android-api-level) [ $# -ge 2 ] || { bad "--android-api-level needs a value"; return 2; }; android_api_level="$2"; android_api_level_explicit=1; shift 2;;
       --android-api-level=*) android_api_level="${1#--android-api-level=}"; android_api_level_explicit=1; shift;;
+      --persistent-overlay) [ $# -ge 2 ] || { bad "--persistent-overlay needs a FILE"; return 2; }; mvm_persistent_overlay="$2"; shift 2;;
+      --persistent-overlay=*) mvm_persistent_overlay="${1#--persistent-overlay=}"; shift;;
+      --network) mvm_network=1; shift;;
       --cpu-limit) [ $# -ge 2 ] || { bad "--cpu-limit needs a number"; return 2; }; limit_cpu="$2"; shift 2;;
       --cpu-limit=*) limit_cpu="${1#--cpu-limit=}"; shift;;
       --mem-limit) [ $# -ge 2 ] || { bad "--mem-limit needs a size"; return 2; }; limit_mem="$2"; shift 2;;
@@ -1631,6 +1674,12 @@ cmd_run() {
   if [ -z "$profile" ] && { [ "$android_fidelity" != auto ] || [ "$android_selinux" != off ] || [ "$android_kernel" != host ]; }; then
     bad "--fidelity, --selinux, and --android-kernel require --profile android"
     return 2
+  fi
+  if [ -n "$mvm_persistent_overlay" ] || [ "$mvm_network" = 1 ]; then
+    if [ "$profile" != android ] || [ "$android_fidelity" != microvm ]; then
+      bad "--persistent-overlay and --network require --profile android --fidelity microvm"
+      return 2
+    fi
   fi
   configure_arch "$arch" || { bad "unsupported architecture: $arch"; return 2; }
   select_env_rootfs "$env_name" || return $?
@@ -1786,8 +1835,16 @@ cmd_run() {
           else
             mvm_root=(--rootfs "$ROOTFS")
           fi
-          printf '%s\n' "android-compat: requested_backend=microvm effective_backend=microvm fidelity=microvm kernel=linux6.6 selinux=real-enforcing seccomp_profile=$mvm_profile domain=untrusted_app_27 uid=10001 image=$mvm_image active=kernel_selinux_enforcing+per_inode_ext4_labels+seccomp" >&2
-          python3 "$mvm_runner" --image "$mvm_image" "${mvm_root[@]}" --mode auto --timeout 60 --seccomp-profile "$mvm_profile" -- "${args[@]}"
+          local -a mvm_extra=()
+          [ -n "$mvm_persistent_overlay" ] && mvm_extra+=(--persistent-overlay "$mvm_persistent_overlay")
+          [ "$mvm_network" = 1 ] && mvm_extra+=(--network)
+          local mvm_timeout=60 mvm_pty_label=file
+          if [ -t 0 ] && [ -t 1 ]; then
+            mvm_timeout=0
+            mvm_pty_label=auto
+          fi
+          printf '%s\n' "android-compat: requested_backend=microvm effective_backend=microvm fidelity=microvm kernel=linux6.6 selinux=real-enforcing seccomp_profile=$mvm_profile domain=untrusted_app_27 uid=10001 image=$mvm_image pty=$mvm_pty_label writable_overlay=true network=$([ "$mvm_network" = 1 ] && echo yes || echo no) active=kernel_selinux_enforcing+per_inode_ext4_labels+seccomp" >&2
+          python3 "$mvm_runner" --image "$mvm_image" "${mvm_root[@]}" "${mvm_extra[@]}" --mode auto --timeout "$mvm_timeout" --seccomp-profile "$mvm_profile" -- "${args[@]}"
           return $?
           ;;
       esac
@@ -2284,6 +2341,13 @@ cmd_microvm() {
     status)
       if [ -n "$image" ] && microvm_has_kernel "$image" && [ -f "$image/initrd.gz" ]; then
         say "microvm image: $image"
+        say "microvm console: interactive PTY auto when stdin/stdout are TTYs (serial + guest devpts relay)"
+        if command -v qemu-img >/dev/null 2>&1; then
+          say "microvm rootfs writes: ephemeral qcow2 overlay by default; optional --persistent-overlay FILE"
+        else
+          say "microvm rootfs writes: qemu-img unavailable (read-only rootfs fallback)"
+        fi
+        say "microvm network: QEMU user networking with --network (10.0.2.0/24, DNS 10.0.2.3)"
         [ -f "$image/manifest.json" ] && cat "$image/manifest.json"
       else
         say "microvm image: unavailable (no bzImage/Image + initrd.gz; build with microvm/build-microvm.sh --arch ARCH or set TERMUX_MICROVM_IMAGE)"
@@ -2315,7 +2379,7 @@ cmd_microvm() {
       fi
       ;;
     *)
-      bad "usage: termux microvm status | test [--image DIR] [--mode auto|kvm|tcg] [--timeout S] | run [--image DIR] [--cwd GUEST] [--env KEY=VALUE] [--] cmd [args...]"
+      bad "usage: termux microvm status | test [--image DIR] [--mode auto|kvm|tcg] [--timeout S] | run [--image DIR] [--rootfs-image FILE] [--persistent-overlay FILE] [--network] [--pty|--no-pty] [--cwd GUEST] [--env KEY=VALUE] [--] cmd [args...]"
       return 2
       ;;
   esac
@@ -2341,7 +2405,8 @@ cmd_compatibility() {
           say "  android --fidelity hybrid (proot, default for --profile android): ptrace translation; no seccomp"
           say "    policy pack or SELinux simulation enforced (known gap, differential suite reports UNSUPPORTED)."
           say "  Real SELinux enforcing: optional microVM (termux microvm test|run, --fidelity microvm) with"
-          say "    independent Linux 6.6 kernel + AOSP policy; requires image and x86_64 rootfs."
+          say "    independent Linux 6.6 kernel + AOSP policy; interactive PTY, ephemeral writable qcow2"
+          say "    rootfs overlay (optional --persistent-overlay), optional --network and Termux Nix M13."
           say ""
           say "  Run: python3 tests/android_compat/run_differential.py --out report.json"
           say "  Run: python3 tests/android_compat/corpus.py --out corpus.json"
@@ -2359,11 +2424,13 @@ cmd_compatibility() {
 
 usage() {
   cat <<'EOF'
-termux — lightweight Termux compatibility layer for Linux (v0.1.0)
+termux — lightweight Termux compatibility layer for Linux (v0.2.0)
 
   termux doctor [--json] [--arch ARCH]
                              capability audit + backend selection
   termux setup [--arch ARCH] provision genuine Termux rootfs (from termux-docker OCI, no Docker)
+  termux update [--arch ARCH] refresh helpers/policy packs/shims in the runtime store
+  termux uninstall --yes     remove the runtime store (~/.termux-runtime by default)
   termux env create|list|snapshot|prune|export|import|snapshots|snapshot-delete|restore|delete|clean|usage
                              manage isolated rootfs environments and snapshots
        snapshot NAME [LABEL] [--keep N]  retain only the newest N snapshots
@@ -2388,6 +2455,8 @@ termux — lightweight Termux compatibility layer for Linux (v0.1.0)
                              host (default): allowlisted syscalls reach the host kernel;
                              4.19: emulate Linux 4.19 gaps (close_range/pidfd_open -> ENOSYS)
        --android-api-level N select the profile's read-only getprop compatibility level (default: 35)
+       --persistent-overlay FILE  (microVM) keep a writable qcow2 rootfs overlay across runs
+       --network            (microVM) attach QEMU user networking (10.0.2.0/24, DNS 10.0.2.3)
        --storage-dir PATH   explicitly expose this existing host directory at
                              /storage/emulated/0, /storage/self/primary, and /sdcard
        --storage-access read-only|read-write (default: read-write after explicit directory selection)
@@ -2405,8 +2474,12 @@ termux — lightweight Termux compatibility layer for Linux (v0.1.0)
                              (SELinux eval is a userspace simulation, not enforcing)
   termux compatibility report [--json]
                              capabilities, active restrictions, and honest coverage matrix
-  termux microvm status | test [--image DIR] [--mode auto|kvm|tcg]
+  termux microvm status | test [--image DIR] [--mode auto|kvm|tcg] [--timeout S]
                              verify the minimal QEMU microVM image (real SELinux enforcing smoke)
+  termux microvm run [--image DIR] [--rootfs-image FILE] [--persistent-overlay FILE]
+                     [--network] [--pty|--no-pty] [--cwd GUEST] [--env KEY=VALUE] [--] CMD...
+                             run a command in the microVM; auto PTY on interactive terminals,
+                             ephemeral writable rootfs overlay, optional persistent overlay
 
 Examples:
   termux run vim main.c
@@ -2434,6 +2507,8 @@ EOF
 case "${1:-}" in
   doctor) shift; cmd_doctor "$@";;
   setup)  shift; cmd_setup "$@";;
+  update) shift; cmd_update "$@";;
+  uninstall) shift; cmd_uninstall "$@";;
   env)    shift; cmd_env "$@";;
   shell)  shift; cmd_shell "$@";;
   run)    shift; cmd_run "$@";;

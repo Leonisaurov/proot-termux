@@ -42,6 +42,7 @@ DEVICE_OVERRIDES = {
     "/dev/tty": "u:object_r:owntty_device:s0",
     "/dev/full": "u:object_r:null_device:s0",
     "/dev/ptmx": "u:object_r:ptmx_device:s0",
+    "/dev/trvm-console": "u:object_r:owntty_device:s0",
 }
 LEGACY_SYSTEM_ROOTS = ("/bin", "/lib", "/lib64", "/etc", "/usr", "/var")
 SYSTEM_NAMES = ("/group", "/passwd")
@@ -287,6 +288,7 @@ def build(args):
             ("tty", "c", 5, 0, 0o666),
             ("full", "c", 1, 7, 0o666),
             ("ptmx", "c", 5, 2, 0o666),
+            ("trvm-console", "c", 5, 1, 0o666),
         ]:
             fr.append(f"mknod -m {mode:o} {q(os.path.join(dev, name))} {kind} {major} {minor}")
         fr.append(

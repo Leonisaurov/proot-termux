@@ -33,22 +33,32 @@
  *          (read app_data_file, hardlink denied EACCES, create file).
  */
 #define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <net/if.h>
+#include <net/route.h>
+#include <netinet/in.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include "../src/termux-seccomp-load.h"
@@ -64,6 +74,9 @@
 #define STDOUT_PATH  "/home/trvm-stdout"
 #define STDERR_PATH  "/home/trvm-stderr"
 #define RESULT_PATH  "/home/trvm-result"
+#define PTY_READY_MARKER "MICROVM_PTY_READY\n"
+#define RESIZE_PREFIX "\x1b]777;trvm-resize;"
+#define RESIZE_SUFFIX '\x07'
 
 #define ROOTFS_DIR "/rootfs"
 #define ZYGOTE_EXEC "/run/trvm-zygote-exec"
@@ -394,6 +407,273 @@ static void resolve_exec_path(char **argv, char **envp, char *out, size_t outlen
 }
 
 /* ------------------------------------------------------------------ */
+/* Interactive PTY transport (virtio-free serial console relay)        */
+/* ------------------------------------------------------------------ */
+
+static const char *env_value(char **envp, const char *key) {
+    size_t n = strlen(key);
+    int i;
+    for (i = 0; envp && envp[i]; i++) {
+        if (strncmp(envp[i], key, n) == 0 && envp[i][n] == '=')
+            return envp[i] + n + 1;
+    }
+    return NULL;
+}
+
+static int open_pty_pair(int *master_out, int *slave_out) {
+    int master, slave;
+    char *name;
+    master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (master < 0) return -1;
+    if (grantpt(master) < 0 || unlockpt(master) < 0) {
+        int saved = errno;
+        close(master);
+        errno = saved;
+        return -1;
+    }
+    name = ptsname(master);
+    if (!name) {
+        int saved = errno;
+        close(master);
+        errno = saved;
+        return -1;
+    }
+    slave = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (slave < 0) {
+        int saved = errno;
+        close(master);
+        errno = saved;
+        return -1;
+    }
+    *master_out = master;
+    *slave_out = slave;
+    return 0;
+}
+
+static int parse_positive_int(const char *s, int fallback) {
+    char *end = NULL;
+    long v;
+    if (!s || !*s) return fallback;
+    errno = 0;
+    v = strtol(s, &end, 10);
+    if (errno || !end || *end || v <= 0 || v > 10000) return fallback;
+    return (int)v;
+}
+
+static void pty_set_winsize(int fd, int rows, int cols) {
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.ws_row = (unsigned short)(rows > 0 ? rows : 24);
+    ws.ws_col = (unsigned short)(cols > 0 ? cols : 80);
+    (void)ioctl(fd, TIOCSWINSZ, &ws);
+}
+
+static size_t resize_prefix_suffix(const unsigned char *buf, size_t len) {
+    const size_t plen = sizeof(RESIZE_PREFIX) - 1;
+    size_t max = len < plen - 1 ? len : plen - 1;
+    size_t k;
+    for (k = max; k > 0; k--) {
+        if (memcmp(buf + len - k, RESIZE_PREFIX, k) == 0)
+            return k;
+    }
+    return 0;
+}
+
+static void pty_feed_input(int master, unsigned char *ibuf, size_t *ilen, size_t cap) {
+    const size_t plen = sizeof(RESIZE_PREFIX) - 1;
+    for (;;) {
+        unsigned char *p = memmem(ibuf, *ilen, RESIZE_PREFIX, plen);
+        if (!p) {
+            size_t keep = resize_prefix_suffix(ibuf, *ilen);
+            if (*ilen > keep) {
+                (void)write_all_fd(master, ibuf, *ilen - keep);
+                memmove(ibuf, ibuf + (*ilen - keep), keep);
+                *ilen = keep;
+            }
+            return;
+        }
+        if (p > ibuf) {
+            size_t before = (size_t)(p - ibuf);
+            (void)write_all_fd(master, ibuf, before);
+            memmove(ibuf, ibuf + before, *ilen - before);
+            *ilen -= before;
+        }
+        if (*ilen >= plen) {
+            unsigned char *end = memchr(ibuf + plen, RESIZE_SUFFIX, *ilen - plen);
+            if (!end) {
+                if (*ilen >= cap) {
+                    /* Malformed oversized sequence: flush it to the PTY so
+                     * the interactive session is never wedged. */
+                    (void)write_all_fd(master, ibuf, *ilen);
+                    *ilen = 0;
+                }
+                return;
+            }
+            {
+                char tmp[64];
+                size_t n = (size_t)(end - (ibuf + plen));
+                int rows = 0, cols = 0;
+                if (n >= sizeof(tmp)) n = sizeof(tmp) - 1;
+                memcpy(tmp, ibuf + plen, n);
+                tmp[n] = '\0';
+                if (sscanf(tmp, "%d;%d", &rows, &cols) == 2 && rows > 0 && cols > 0)
+                    pty_set_winsize(master, rows, cols);
+                n = (size_t)(end - ibuf) + 1;
+                memmove(ibuf, ibuf + n, *ilen - n);
+                *ilen -= n;
+            }
+        }
+    }
+}
+
+static void pty_relay(int master, pid_t child, int *exit_code, int *sig) {
+    struct termios saved_tio, raw_tio;
+    int saved_tio_ok = 0;
+    unsigned char ibuf[8192];
+    size_t ilen = 0;
+    int status = 0;
+    int child_done = 0;
+
+    if (tcgetattr(0, &saved_tio) == 0) {
+        raw_tio = saved_tio;
+        cfmakeraw(&raw_tio);
+        if (tcsetattr(0, TCSANOW, &raw_tio) == 0) saved_tio_ok = 1;
+    }
+    (void)write_all_fd(1, PTY_READY_MARKER, sizeof(PTY_READY_MARKER) - 1);
+    while (!child_done) {
+        fd_set rfds;
+        struct timeval tv;
+        int maxfd = master > 0 ? master : 0;
+        int r;
+        FD_ZERO(&rfds);
+        FD_SET(0, &rfds);
+        FD_SET(master, &rfds);
+        tv.tv_sec = 0;
+        tv.tv_usec = 100000;
+        r = select(maxfd + 1, &rfds, NULL, NULL, &tv);
+        if (r > 0) {
+            if (FD_ISSET(master, &rfds)) {
+                unsigned char buf[4096];
+                ssize_t n = read(master, buf, sizeof(buf));
+                if (n > 0) {
+                    (void)write_all_fd(1, buf, (size_t)n);
+                } else if (n == 0 || (n < 0 && errno == EIO)) {
+                    /* slave side closed: child is about to exit */
+                }
+            }
+            if (FD_ISSET(0, &rfds)) {
+                unsigned char buf[1024];
+                ssize_t n = read(0, buf, sizeof(buf));
+                if (n > 0) {
+                    if ((size_t)n > sizeof(ibuf) - ilen) n = (ssize_t)(sizeof(ibuf) - ilen);
+                    memcpy(ibuf + ilen, buf, (size_t)n);
+                    ilen += (size_t)n;
+                    pty_feed_input(master, ibuf, &ilen, sizeof(ibuf));
+                }
+            }
+        }
+        if (waitpid(child, &status, WNOHANG) == child) {
+            child_done = 1;
+            /* Drain any bytes already buffered on the PTY master. */
+            for (;;) {
+                unsigned char buf[4096];
+                fd_set dfds;
+                struct timeval dtv = {0, 20000};
+                ssize_t n;
+                FD_ZERO(&dfds);
+                FD_SET(master, &dfds);
+                if (select(master + 1, &dfds, NULL, NULL, &dtv) <= 0) break;
+                n = read(master, buf, sizeof(buf));
+                if (n <= 0) break;
+                (void)write_all_fd(1, buf, (size_t)n);
+            }
+        }
+    }
+    if (saved_tio_ok) (void)tcsetattr(0, TCSANOW, &saved_tio);
+    *exit_code = -1;
+    *sig = 0;
+    if (WIFEXITED(status)) *exit_code = WEXITSTATUS(status);
+    else if (WIFSIGNALED(status)) *sig = WTERMSIG(status);
+}
+
+/* Minimal static IPv4 setup for QEMU user networking (10.0.2.0/24). */
+static const char *netdev_name(void) {
+    DIR *d = opendir("/sys/class/net");
+    struct dirent *ent;
+    static char name[IFNAMSIZ];
+    if (d) {
+        while ((ent = readdir(d)) != NULL) {
+            if (strcmp(ent->d_name, "lo") == 0 || ent->d_name[0] == '.') continue;
+            snprintf(name, sizeof(name), "%.*s", (int)sizeof(name) - 1, ent->d_name);
+            closedir(d);
+            return name;
+        }
+        closedir(d);
+    }
+    snprintf(name, sizeof(name), "eth0");
+    return name;
+}
+
+static void write_resolv_conf(const char *path) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    static const char body[] = "nameserver 10.0.2.3\n";
+    if (fd < 0) return;
+    (void)write_all_fd(fd, body, sizeof(body) - 1);
+    (void)fchown(fd, APP_UID, APP_UID);
+    close(fd);
+}
+
+static void configure_network_prepolicy(void) {
+    int fd;
+    const char *name = netdev_name();
+    struct ifreq ifr;
+    struct sockaddr_in *sin;
+    struct rtentry rt;
+
+    fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd >= 0) {
+        memset(&ifr, 0, sizeof(ifr));
+        snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", name);
+        sin = (struct sockaddr_in *)&ifr.ifr_addr;
+        sin->sin_family = AF_INET;
+        (void)inet_pton(AF_INET, "10.0.2.15", &sin->sin_addr);
+        (void)ioctl(fd, SIOCSIFADDR, &ifr);
+
+        memset(&ifr, 0, sizeof(ifr));
+        snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", name);
+        sin = (struct sockaddr_in *)&ifr.ifr_netmask;
+        sin->sin_family = AF_INET;
+        (void)inet_pton(AF_INET, "255.255.255.0", &sin->sin_addr);
+        (void)ioctl(fd, SIOCSIFNETMASK, &ifr);
+
+        memset(&ifr, 0, sizeof(ifr));
+        snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", name);
+        if (ioctl(fd, SIOCGIFFLAGS, &ifr) == 0) {
+            ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+            (void)ioctl(fd, SIOCSIFFLAGS, &ifr);
+        }
+
+        memset(&rt, 0, sizeof(rt));
+        {
+            static struct sockaddr_in dst, mask, gw;
+            memset(&dst, 0, sizeof(dst)); dst.sin_family = AF_INET;
+            memset(&mask, 0, sizeof(mask)); mask.sin_family = AF_INET;
+            memset(&gw, 0, sizeof(gw)); gw.sin_family = AF_INET;
+            (void)inet_pton(AF_INET, "10.0.2.2", &gw.sin_addr);
+            rt.rt_dst = *(struct sockaddr *)&dst;
+            rt.rt_genmask = *(struct sockaddr *)&mask;
+            rt.rt_gateway = *(struct sockaddr *)&gw;
+            rt.rt_flags = RTF_UP | RTF_GATEWAY;
+            rt.rt_dev = (char *)name;
+            (void)ioctl(fd, SIOCADDRT, &rt);
+        }
+        close(fd);
+    }
+    write_resolv_conf(ROOTFS_DIR "/etc/resolv.conf");
+    write_resolv_conf(ROOTFS_DIR "/data/data/com.termux/files/usr/etc/resolv.conf");
+}
+
+/* ------------------------------------------------------------------ */
 /* Smoke-stage child (runs in the zygote then untrusted_app domain)     */
 /* ------------------------------------------------------------------ */
 
@@ -435,7 +715,7 @@ static void stage3_smoke(void) {
 /* Exec-stage child (runs in the zygote then untrusted_app domain)     */
 /* ------------------------------------------------------------------ */
 
-static void stage3_exec(const char *profile_id) {
+static void stage3_exec(const char *profile_id, int pty_mode) {
     char ctx[256];
     struct request req;
     struct tr_seccomp_profile profile;
@@ -443,6 +723,9 @@ static void stage3_exec(const char *profile_id) {
     unsigned char *reqbuf = NULL;
     size_t reqlen = 0;
     int status = 0;
+    int exit_code = -1;
+    int exit_sig = 0;
+    int master_fd = -1, slave_fd = -1;
     pid_t pid;
     int saved_errno;
 
@@ -491,7 +774,23 @@ static void stage3_exec(const char *profile_id) {
     }
     free(reqbuf);
 
-    {
+    if (pty_mode) {
+        int rows, cols;
+        const char *env_rows, *env_cols;
+        if (open_pty_pair(&master_fd, &slave_fd) != 0) {
+            saved_errno = errno;
+            request_free(&req);
+            if (profile_active) tr_seccomp_free_profile(&profile);
+            write_result(127, 0, ctx, saved_errno);
+            _exit(7);
+        }
+        env_rows = env_value(req.envp, "TRVM_ROWS");
+        env_cols = env_value(req.envp, "TRVM_COLS");
+        rows = parse_positive_int(env_rows, 24);
+        cols = parse_positive_int(env_cols, 80);
+        pty_set_winsize(master_fd, rows, cols);
+        pty_set_winsize(slave_fd, rows, cols);
+    } else {
         int fd;
         fd = open(STDIN_PATH, O_RDONLY);
         if (fd < 0 || dup2(fd, 0) < 0) {
@@ -532,6 +831,16 @@ static void stage3_exec(const char *profile_id) {
     }
     if (pid == 0) {
         char resolved[4096];
+        if (pty_mode) {
+            close(master_fd);
+            if (setsid() < 0) _exit(126);
+            if (ioctl(slave_fd, TIOCSCTTY, 0) < 0) _exit(126);
+            (void)tcsetpgrp(slave_fd, getpgrp());
+            if (dup2(slave_fd, 0) < 0 || dup2(slave_fd, 1) < 0 ||
+                dup2(slave_fd, 2) < 0)
+                _exit(126);
+            if (slave_fd > 2) close(slave_fd);
+        }
         if (req.cwd && req.cwd[0]) {
             if (chdir(req.cwd) != 0) {
                 dprintf(2, "microvm-init: chdir '%s': %s\n", req.cwd, strerror(errno));
@@ -550,16 +859,25 @@ static void stage3_exec(const char *profile_id) {
         dprintf(2, "microvm-init: exec '%s': %s\n", resolved, strerror(errno));
         _exit(errno == ENOENT ? 127 : 126);
     }
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) { status = 0; break; }
-    }
-    {
-        int exit_code = -1;
-        int sig = 0;
+    if (pty_mode) {
+        int tc = open("/dev/trvm-console", O_RDWR | O_NOCTTY);
+        close(slave_fd);
+        if (tc >= 0) {
+            (void)dup2(tc, 0);
+            (void)dup2(tc, 1);
+            (void)dup2(tc, 2);
+            if (tc > 2) close(tc);
+        }
+        pty_relay(master_fd, pid, &exit_code, &exit_sig);
+        close(master_fd);
+    } else {
+        while (waitpid(pid, &status, 0) < 0) {
+            if (errno != EINTR) { status = 0; break; }
+        }
         if (WIFEXITED(status)) exit_code = WEXITSTATUS(status);
-        else if (WIFSIGNALED(status)) { sig = WTERMSIG(status); exit_code = -1; }
-        write_result(exit_code, sig, ctx, 0);
+        else if (WIFSIGNALED(status)) { exit_sig = WTERMSIG(status); exit_code = -1; }
     }
+    write_result(exit_code, exit_sig, ctx, 0);
     request_free(&req);
     if (profile_active) tr_seccomp_free_profile(&profile);
     _exit(0);
@@ -633,7 +951,7 @@ static void mount_image_by_label(const char *label, const char *target,
     die_msg(what);
 }
 
-static void stage2_parent(int exec_mode, const char *profile_id) {
+static void stage2_parent(int exec_mode, const char *profile_id, int pty_mode) {
     char ctx[256];
     char enf[32] = {0};
     pid_t pid;
@@ -664,7 +982,11 @@ static void stage2_parent(int exec_mode, const char *profile_id) {
             setresuid(APP_UID, APP_UID, APP_UID) != 0)
             _exit(21);
         (void)prctl(PR_SET_DUMPABLE, 1, 0, 0, 0);
-        if (exec_mode)
+        if (exec_mode && pty_mode)
+            execl(ZYGOTE_EXEC, "zygote_exec", "--stage3-exec-pty",
+                  (profile_id && profile_id[0]) ? profile_id : "off",
+                  (char *)NULL);
+        else if (exec_mode)
             execl(ZYGOTE_EXEC, "zygote_exec", "--stage3-exec",
                   (profile_id && profile_id[0]) ? profile_id : "off",
                   (char *)NULL);
@@ -696,7 +1018,7 @@ static void stage2_parent(int exec_mode, const char *profile_id) {
 
 static void stage1_bootstrap(void) {
     char profile[64];
-    int exec_mode;
+    int exec_mode, pty_mode, net_mode, rootfs_rw;
 
     /* Pre-policy mounts (no SELinux LSM options; SELinux not initialized).
      * These are the only operations performed while policy is not loaded. */
@@ -712,12 +1034,16 @@ static void stage1_bootstrap(void) {
 
     profile[0] = '\0';
     exec_mode = cmdline_has("termux.mode=exec");
+    pty_mode = cmdline_has("termux.pty=1");
+    net_mode = cmdline_has("termux.net=1");
+    rootfs_rw = cmdline_has("termux.rootfs=rw");
     cmdline_value("termux.seccomp=", profile, sizeof(profile));
     if (!profile[0])
         snprintf(profile, sizeof(profile), "off");
 
     mount_image_by_label("trvm-rootfs", ROOTFS_DIR,
-                         exec_mode ? MS_RDONLY : 0, "mount_rootfs_ext4");
+                         (exec_mode && !rootfs_rw) ? MS_RDONLY : 0,
+                         "mount_rootfs_ext4");
     mount_or_die("proc", ROOTFS_DIR "/proc", "proc", 0, NULL, "mount_rootfs_proc");
 
     if (exec_mode) {
@@ -734,6 +1060,14 @@ static void stage1_bootstrap(void) {
                   ROOTFS_DIR "/data/com.termux/files/usr/tmp", NULL, MS_BIND, NULL) < 0)
             die_msg("bind_usr_tmp");
     }
+    if (pty_mode) {
+        mkdir(ROOTFS_DIR "/dev/pts", 0755);
+        if (mount("devpts", ROOTFS_DIR "/dev/pts", "devpts", 0,
+                  "mode=0620,ptmxmode=0666") < 0)
+            die_msg("mount_devpts");
+    }
+    if (net_mode)
+        configure_network_prepolicy();
 
     /* The runner boots with selinux=1 enforcing=1; loading the policy flips
      * the kernel to enforcing immediately. From here on every permission
@@ -746,7 +1080,7 @@ static void stage1_bootstrap(void) {
     if (label_file("/init", INIT_EXEC_CONTEXT) < 0)
         die_msg("label_init_exec");
     execl("/init", "init", "--stage2", exec_mode ? "exec" : "smoke",
-          profile, (char *)NULL);
+          profile, pty_mode ? "pty" : "file", (char *)NULL);
     /* exec failed: keep init alive for the runner timeout */
     for (;;) pause();
 }
@@ -755,7 +1089,8 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--stage2") == 0) {
         int exec_mode = (argc > 2 && strcmp(argv[2], "exec") == 0);
         const char *profile = (argc > 3) ? argv[3] : "off";
-        stage2_parent(exec_mode, profile);
+        int pty_mode = (argc > 4 && strcmp(argv[4], "pty") == 0);
+        stage2_parent(exec_mode, profile, pty_mode);
         return 0;
     }
     if (argc > 1 && strcmp(argv[1], "--stage3") == 0) {
@@ -763,7 +1098,11 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc > 1 && strcmp(argv[1], "--stage3-exec") == 0) {
-        stage3_exec(argc > 2 ? argv[2] : "off");
+        stage3_exec(argc > 2 ? argv[2] : "off", 0);
+        return 0;
+    }
+    if (argc > 1 && strcmp(argv[1], "--stage3-exec-pty") == 0) {
+        stage3_exec(argc > 2 ? argv[2] : "off", 1);
         return 0;
     }
     stage1_bootstrap();
