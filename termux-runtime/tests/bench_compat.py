@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Paired benchmark for the Android compatibility engine (startup, seccomp
+syscall overhead, SELinux evaluator). Kept light enough for local runs and CI;
+intensive benchmarks belong in dedicated CI jobs."""
+import argparse
+import csv
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RUNTIME_DIR = os.path.dirname(HERE)
+PROBE_SRC = os.path.join(HERE, "android_compat", "probe.c")
+PROBE_BIN = os.path.join(HERE, "android_compat", "probe")
+PREFIX = "/data/data/com.termux/files/usr"
+GUEST_PROBE = PREFIX + "/tmp/tr-bench-probe"
+FIXTURE_POLICY = os.path.join(HERE, "selinux", "fixture.policy")
+
+
+def compile_probe():
+    subprocess.run(["cc", "-nostdlib", "-static", "-ffreestanding", "-fno-builtin",
+                    "-fno-stack-protector", "-fno-pie", "-no-pie", "-O2",
+                    "-o", PROBE_BIN, PROBE_SRC], check=True)
+
+
+def percentile(values, p):
+    if not values:
+        return 0.0
+    s = sorted(values)
+    idx = min(len(s) - 1, max(0, int(round((p / 100.0) * (len(s) - 1)))))
+    return s[idx]
+
+
+def time_cmd(cmd, timeout=60):
+    t0 = time.perf_counter_ns()
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    dt = (time.perf_counter_ns() - t0) / 1e6  # ms
+    return dt, p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
+
+
+def find_helper(name, store):
+    for cand in (os.path.join(store, "runtime", "bin", name),
+                 os.path.join(RUNTIME_DIR, "src", name)):
+        if os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def parse_bench(stdout):
+    for line in stdout.splitlines():
+        if line.startswith("BENCH "):
+            vals = {}
+            for tok in line.split()[1:]:
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    vals[k] = v
+            return int(vals.get("ns_per_op", "0"))
+    return None
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default=os.path.join(RUNTIME_DIR, "docs", "bench-compat-results.csv"))
+    ap.add_argument("--reps", type=int, default=15)
+    args = ap.parse_args()
+    store = os.environ.get("TERMUX_RUNTIME_STORE", os.path.expanduser("~/.termux-runtime"))
+    rootfs = os.path.join(store, "rootfs")
+    launcher = find_helper("termux-exec-ns", store)
+    seccomp_helper = find_helper("termux-seccomp", store)
+    selinux_eval = find_helper("termux-selinux", store)
+    policy = os.path.join(RUNTIME_DIR, "policies", "seccomp", "android13-app-target28-x86_64.bpf")
+    if not os.path.isfile(policy):
+        cand = os.path.join(store, "runtime", "policies", "seccomp", "android13-app-target28-x86_64.bpf")
+        if os.path.isfile(cand):
+            policy = cand
+    if not (launcher and os.path.isfile(os.path.join(rootfs, "system/bin/linker64"))):
+        print("SKIP: runtime store/rootfs/launcher not available", file=sys.stderr)
+        return 77
+    compile_probe()
+    host_probe = os.path.join(rootfs, GUEST_PROBE.lstrip("/"))
+    os.makedirs(os.path.dirname(host_probe), exist_ok=True)
+    shutil.copy2(PROBE_BIN, host_probe)
+    os.chmod(host_probe, 0o755)
+    rows = []
+
+    def add(component, metric, unit, values, note=""):
+        rows.append({
+            "component": component,
+            "metric": metric,
+            "unit": unit,
+            "reps": len(values),
+            "p50": f"{statistics.median(values):.3f}",
+            "p95": f"{percentile(values, 95):.3f}",
+            "p99": f"{percentile(values, 99):.3f}",
+            "min": f"{min(values):.3f}",
+            "max": f"{max(values):.3f}",
+            "note": note,
+        })
+
+    base_launch = [launcher, rootfs, "--no-host-bind", "--minimal-devices", "--no-host-sys", "--",
+                   PREFIX + "/bin/env", "PATH=" + PREFIX + "/bin", PREFIX + "/bin/true"]
+    prof_launch = [launcher, rootfs, "--no-host-bind", "--minimal-devices", "--no-host-sys",
+                   "--seccomp-profile", policy, "--",
+                   PREFIX + "/bin/env", "PATH=" + PREFIX + "/bin", PREFIX + "/bin/true"]
+
+    # Cold launcher startup, alternating order to reduce drift.
+    base_ms, prof_ms = [], []
+    for i in range(args.reps):
+        if i % 2 == 0:
+            d, rc, _, _ = time_cmd(base_launch); base_ms.append(d)
+            d, rc2, _, _ = time_cmd(prof_launch); prof_ms.append(d)
+        else:
+            d, rc2, _, _ = time_cmd(prof_launch); prof_ms.append(d)
+            d, rc, _, _ = time_cmd(base_launch); base_ms.append(d)
+        assert rc == 0 and rc2 == 0, f"launcher failed rc={rc}/{rc2}"
+    add("ns-launcher", "cold-start base (no seccomp)", "ms", base_ms)
+    add("ns-launcher", "cold-start +seccomp-profile", "ms", prof_ms,
+        "includes policy read/validate/prctl plus 1 BPF eval per syscall")
+    med_base = statistics.median(base_ms)
+    med_prof = statistics.median(prof_ms)
+    add("ns-launcher", "delta profile vs base", "%", [(med_prof - med_base) / med_base * 100.0],
+        "median delta, same host/run")
+
+    # Guest syscall microbenchmarks, alternating no profile vs profile.
+    for bench in ("bench_stat", "bench_open", "bench_getpid"):
+        def run_guest(profile):
+            cmd = [launcher, rootfs, "--no-host-bind", "--minimal-devices", "--no-host-sys"]
+            if profile:
+                cmd += ["--seccomp-profile", policy]
+            cmd += ["--", PREFIX + "/bin/env", "PATH=" + PREFIX + "/bin",
+                    GUEST_PROBE, bench, PREFIX + "/tmp"]
+            d, rc, out, err = time_cmd(cmd)
+            val = parse_bench(out)
+            if val is None:
+                raise RuntimeError(f"{bench} failed rc={rc}: {err[-200:]}")
+            return val
+        vals_off, vals_on = [], []
+        for i in range(min(args.reps, 9)):
+            if i % 2 == 0:
+                vals_off.append(run_guest(False)); vals_on.append(run_guest(True))
+            else:
+                vals_on.append(run_guest(True)); vals_off.append(run_guest(False))
+        add("seccomp-bpf", f"guest {bench} without profile", "ns/op", vals_off)
+        add("seccomp-bpf", f"guest {bench} with profile", "ns/op", vals_on)
+        off = statistics.median(vals_off); on = statistics.median(vals_on)
+        add("seccomp-bpf", f"guest {bench} overhead", "%", [(on - off) / off * 100.0],
+            "median paired delta; BPF filter evaluation cost")
+
+    # Termux CLI fast android profile end-to-end startup.
+    cli = os.path.join(RUNTIME_DIR, "termux")
+    cli_vals = []
+    for _ in range(min(args.reps, 9)):
+        d, rc, _, err = time_cmd([cli, "run", "--profile", "android", "--fidelity", "fast", "--", "true"])
+        if rc != 0:
+            raise RuntimeError(f"termux fast profile failed: {err[-300:]}")
+        cli_vals.append(d)
+    add("termux-cli", "android --fidelity fast startup", "ms", cli_vals,
+        "includes bash CLI parsing, seccomp profile, app uid, ns mounts")
+
+    # Policy helper load cost (separate from execution cost).
+    if seccomp_helper and os.path.isfile(policy):
+        vals = []
+        for _ in range(args.reps):
+            d, rc, out, err = time_cmd([seccomp_helper, "--describe", policy])
+            assert rc == 0, err
+            vals.append(d)
+        add("policy-pack", "seccomp profile read/validate", "ms", vals,
+            "offline BPF pack; no runtime compilation")
+    if selinux_eval and os.path.isfile(FIXTURE_POLICY):
+        vals_info, vals_eval = [], []
+        for _ in range(args.reps):
+            d, rc, out, err = time_cmd([selinux_eval, "info", "--policy", FIXTURE_POLICY])
+            assert rc == 0, err
+            vals_info.append(d)
+            d, rc, out, err = time_cmd([selinux_eval, "eval", "--policy", FIXTURE_POLICY,
+                                        "--source", "u:r:untrusted_app_27:s0:c0.c3",
+                                        "--target", "u:object_r:app_data_file:s0:c0.c3",
+                                        "--class", "file", "--perm", "read"])
+            assert rc == 0, err
+            vals_eval.append(d)
+        add("selinux-evaluator", "libsepol policy load (info)", "ms", vals_info,
+            "fixture 2.7 KB; simulated evaluation, no kernel policy")
+        add("selinux-evaluator", "eval decision (one-shot CLI)", "ms", vals_eval,
+            "includes process start + policy load; not an enforcement path")
+
+    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    with open(args.out, "w", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+    try:
+        os.unlink(host_probe)
+    except OSError:
+        pass
+    for r in rows:
+        print(f"{r['component']:18s} {r['metric']:42s} p50={r['p50']:>9s} p95={r['p95']:>9s} {r['unit']}")
+    print(f"wrote {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

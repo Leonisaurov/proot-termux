@@ -46,6 +46,8 @@
 #define NR_perf_event_open 298
 #define NR_open_by_handle_at 304
 #define NR_swapon 167
+#define NR_newfstatat 262
+#define NR_clock_gettime 228
 #elif defined(__aarch64__)
 #define NR_openat2 437
 #define NR_fchmodat2 452
@@ -80,6 +82,8 @@
 #define NR_perf_event_open 241
 #define NR_open_by_handle_at 264
 #define NR_swapon 224
+#define NR_newfstatat 79
+#define NR_clock_gettime 113
 #else
 #error "probe.c supports x86_64 and aarch64"
 #endif
@@ -143,6 +147,22 @@ static void out_num(long v) {
         char c = buf[--i];
         (void)sys3(NR_write, 1, (long)&c, 1);
     }
+}
+
+static long long now_ns(void) {
+    long long ts[2] = {0, 0};
+    (void)sys2(NR_clock_gettime, 1 /*CLOCK_MONOTONIC*/, (long)ts);
+    return ts[0] * 1000000000LL + ts[1];
+}
+
+static void report_bench(const char *name, long ops, long long elapsed_ns) {
+    out("BENCH name=");
+    out(name);
+    out(" ops=");
+    out_num(ops);
+    out(" ns_per_op=");
+    out_num((long)(elapsed_ns / (ops > 0 ? ops : 1)));
+    out("\n");
 }
 
 static void report(const char *name, long raw, const char *extra) {
@@ -277,6 +297,38 @@ static void run_case(const char *name) {
         long pid = sys0(NR_getpid);
         r = sys2(NR_pidfd_open, pid, 0);
         if (r >= 0) (void)sys1(NR_close, r);
+    } else if (seq(name, "bench_stat")) {
+        const long ops = 20000;
+        for (long i = 0; i < 200; i++)
+            (void)sys4(NR_newfstatat, -100, (long)".", (long)zbuf, 0);
+        long long t0 = now_ns();
+        for (long i = 0; i < ops; i++)
+            (void)sys4(NR_newfstatat, -100, (long)".", (long)zbuf, 0);
+        long long t1 = now_ns();
+        report_bench("stat", ops, t1 - t0);
+        return;
+    } else if (seq(name, "bench_open")) {
+        const long ops = 5000;
+        for (long i = 0; i < 100; i++) {
+            long fd = sys4(NR_openat, -100, (long)".", 0x20000 /*O_DIRECTORY*/ | 0x80000 /*O_CLOEXEC*/, 0);
+            if (fd >= 0) (void)sys1(NR_close, fd);
+        }
+        long long t0 = now_ns();
+        for (long i = 0; i < ops; i++) {
+            long fd = sys4(NR_openat, -100, (long)".", 0x20000 | 0x80000, 0);
+            if (fd >= 0) (void)sys1(NR_close, fd);
+        }
+        long long t1 = now_ns();
+        report_bench("open+close", ops, t1 - t0);
+        return;
+    } else if (seq(name, "bench_getpid")) {
+        const long ops = 50000;
+        for (long i = 0; i < 500; i++) (void)sys0(NR_getpid);
+        long long t0 = now_ns();
+        for (long i = 0; i < ops; i++) (void)sys0(NR_getpid);
+        long long t1 = now_ns();
+        report_bench("getpid", ops, t1 - t0);
+        return;
     } else if (seq(name, "bpf")) {
         r = sys3(NR_bpf, 0, (long)zbuf, 0);
     } else if (seq(name, "perf_event_open")) {
