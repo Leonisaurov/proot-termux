@@ -667,7 +667,9 @@ cmd_setup() {
     [ -x "$here/src/termux-landlock" ] && cp -f "$here/src/termux-landlock" "$STORE/runtime/bin/"
     [ -f "$here/src/import_env_archive.py" ] && cp -f "$here/src/import_env_archive.py" "$STORE/runtime/bin/"
     [ -f "$here/scripts/termux_policy.py" ] && cp -f "$here/scripts/termux_policy.py" "$STORE/runtime/bin/"
-    [ -f "$here/microvm/run-microvm.py" ] && cp -f "$here/microvm/run-microvm.py" "$STORE/runtime/bin/"
+    for _mvmf in run-microvm.py imageutil.py build-rootfs-image.py; do
+      [ -f "$here/microvm/$_mvmf" ] && cp -f "$here/microvm/$_mvmf" "$STORE/runtime/bin/"
+    done
     [ -f "$here/src/android-getprop.sh" ] && cp -f "$here/src/android-getprop.sh" "$STORE/runtime/bin/"
     [ -x "$here/src/termux-seccomp" ] && cp -f "$here/src/termux-seccomp" "$STORE/runtime/bin/"
     if [ -d "$here/policies/seccomp" ]; then
@@ -772,7 +774,9 @@ PW
   [ -x "$here/src/termux-landlock" ] && cp -f "$here/src/termux-landlock" "$STORE/runtime/bin/"
   [ -f "$here/src/import_env_archive.py" ] && cp -f "$here/src/import_env_archive.py" "$STORE/runtime/bin/"
   [ -f "$here/scripts/termux_policy.py" ] && cp -f "$here/scripts/termux_policy.py" "$STORE/runtime/bin/"
-  [ -f "$here/microvm/run-microvm.py" ] && cp -f "$here/microvm/run-microvm.py" "$STORE/runtime/bin/"
+  for _mvmf in run-microvm.py imageutil.py build-rootfs-image.py; do
+    [ -f "$here/microvm/$_mvmf" ] && cp -f "$here/microvm/$_mvmf" "$STORE/runtime/bin/"
+  done
   [ -f "$here/src/android-getprop.sh" ] && cp -f "$here/src/android-getprop.sh" "$STORE/runtime/bin/"
   [ -x "$here/src/termux-seccomp" ] && cp -f "$here/src/termux-seccomp" "$STORE/runtime/bin/"
   if [ -d "$here/policies/seccomp" ]; then
@@ -1762,23 +1766,28 @@ cmd_run() {
             bad "--fidelity microvm applies real SELinux enforcing in the guest kernel; --selinux simulated is only for --fidelity fast"
             return 2
           fi
-          if [ "$android_kernel" != host ]; then
-            bad "--android-kernel 4.19 applies to --fidelity fast; the microVM runs its pinned Linux 6.6 kernel"
-            return 2
-          fi
-          local mvm_image mvm_runner
+          local mvm_image mvm_runner mvm_profile
           mvm_image="$(find_microvm_image)" || {
             bad "microVM image unavailable (set TERMUX_MICROVM_IMAGE or install image in \$TERMUX_RUNTIME_STORE/microvm/x86_64); refusing to fall back"
             return 126
           }
           mvm_runner=""
-          for mvm_runner in "$STORE/runtime/bin/run-microvm.py" "$RUNTIME_DIR/microvm/run-microvm.py"; do
+          for mvm_runner in "$RUNTIME_DIR/microvm/run-microvm.py" "$STORE/runtime/bin/run-microvm.py"; do
             [ -f "$mvm_runner" ] && break
             mvm_runner=""
           done
           [ -n "$mvm_runner" ] || { bad "microvm/run-microvm.py is unavailable"; return 126; }
-          printf '%s\n' "android-compat: requested_backend=microvm effective_backend=microvm fidelity=microvm kernel=linux6.6 selinux=real-enforcing domain=untrusted_app_27 uid=10001 image=$mvm_image active=kernel_selinux_enforcing+bionic_rootfs_9p" >&2
-          python3 "$mvm_runner" --image "$mvm_image" --rootfs "$ROOTFS" --mode auto --timeout 60 -- "${args[@]}"
+          mvm_profile="android13-app-target28-x86_64"
+          [ "$android_kernel" = 4.19 ] && mvm_profile="$mvm_profile-kernel419"
+          local -a mvm_root=()
+          if [ -n "${TERMUX_MICROVM_ROOTFS_IMAGE:-}" ]; then
+            [ -f "$TERMUX_MICROVM_ROOTFS_IMAGE" ] || { bad "microVM rootfs image missing: $TERMUX_MICROVM_ROOTFS_IMAGE"; return 126; }
+            mvm_root=(--rootfs-image "$TERMUX_MICROVM_ROOTFS_IMAGE")
+          else
+            mvm_root=(--rootfs "$ROOTFS")
+          fi
+          printf '%s\n' "android-compat: requested_backend=microvm effective_backend=microvm fidelity=microvm kernel=linux6.6 selinux=real-enforcing seccomp_profile=$mvm_profile domain=untrusted_app_27 uid=10001 image=$mvm_image active=kernel_selinux_enforcing+per_inode_ext4_labels+seccomp" >&2
+          python3 "$mvm_runner" --image "$mvm_image" "${mvm_root[@]}" --mode auto --timeout 60 --seccomp-profile "$mvm_profile" -- "${args[@]}"
           return $?
           ;;
       esac
@@ -2250,15 +2259,20 @@ find_microvm_image() {
 cmd_microvm() {
   local action="${1:-status}"
   [ $# -gt 0 ] && shift
-  local image=""
+  local image="" rootfs_image=""
   local -a extra_args=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --image) [ $# -ge 2 ] || { bad "--image needs a directory"; return 2; }; image="$2"; shift 2;;
       --image=*) image="${1#--image=}"; shift;;
+      --rootfs-image) [ $# -ge 2 ] || { bad "--rootfs-image needs a file"; return 2; }; rootfs_image="$2"; shift 2;;
+      --rootfs-image=*) rootfs_image="${1#--rootfs-image=}"; shift;;
       *) extra_args+=("$1"); shift;;
     esac
   done
+  if [ -z "$rootfs_image" ] && [ -n "${TERMUX_MICROVM_ROOTFS_IMAGE:-}" ]; then
+    rootfs_image="$TERMUX_MICROVM_ROOTFS_IMAGE"
+  fi
   if [ -z "$image" ]; then
     image="$(find_microvm_image || true)"
   fi
@@ -2278,13 +2292,16 @@ cmd_microvm() {
         return 126
       }
       local script=""
-      for script in "$STORE/runtime/bin/run-microvm.py" "$RUNTIME_DIR/microvm/run-microvm.py"; do
+      for script in "$RUNTIME_DIR/microvm/run-microvm.py" "$STORE/runtime/bin/run-microvm.py"; do
         [ -f "$script" ] && break
         script=""
       done
       [ -n "$script" ] || { bad "microvm/run-microvm.py is unavailable"; return 126; }
       if [ "$action" = test ]; then
         python3 "$script" --image "$image" "${extra_args[@]}"
+      elif [ -n "$rootfs_image" ]; then
+        [ -f "$rootfs_image" ] || { bad "microVM rootfs image missing: $rootfs_image"; return 126; }
+        python3 "$script" --image "$image" --rootfs-image "$rootfs_image" "${extra_args[@]}"
       else
         [ -n "$ROOTFS" ] && [ -x "$ROOTFS$TERMUX_LINKER" ] || {
           bad "Termux rootfs not provisioned — run: termux setup --arch x86_64"

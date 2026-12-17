@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Functional tests for the microVM exec mode: arbitrary Termux/Bionic command
-# execution inside real SELinux enforcing, stdio/exit/env/cwd propagation,
-# timeout cleanup, and the --fidelity microvm CLI path.
+# execution inside real SELinux enforcing (enforcing=1 from boot, no permissive
+# window), per-file ext4 labels, seccomp profiles, stdio/exit/env/cwd
+# propagation, timeout cleanup, and the --fidelity microvm CLI path.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 IMAGE="${MICROVM_IMAGE:-${1:-}}"
 STORE="${TERMUX_RUNTIME_STORE:-$HOME/.termux-runtime}"
 ROOTFS="${MICROVM_ROOTFS:-$STORE/rootfs}"
+ROOTFS_IMAGE="${MICROVM_ROOTFS_IMAGE:-}"
 TMP="${TMPDIR:-}"
 if [ -z "$TMP" ] || [ ! -d "$TMP" ]; then
   if [ -d /tmp/opencode ]; then TMP=/tmp/opencode; else TMP="$(mktemp -d)"; fi
@@ -19,7 +21,12 @@ if [ -z "$IMAGE" ] || [ ! -f "$IMAGE/bzImage" ] || [ ! -f "$IMAGE/initrd.gz" ]; 
   echo "SKIP: microVM image unavailable (set MICROVM_IMAGE or pass DIR)"
   exit 0
 fi
-if [ ! -x "$ROOTFS/system/bin/linker64" ]; then
+if [ -n "$ROOTFS_IMAGE" ]; then
+  if [ ! -f "$ROOTFS_IMAGE" ]; then
+    echo "SKIP: microVM rootfs image unavailable at $ROOTFS_IMAGE"
+    exit 0
+  fi
+elif [ ! -x "$ROOTFS/system/bin/linker64" ]; then
   echo "SKIP: Termux x86_64 rootfs unavailable at $ROOTFS"
   exit 0
 fi
@@ -39,7 +46,13 @@ run_mvm() {
   local name="$1" timeout="$2"; shift 2
   local out="$WORK/$name.out" err="$WORK/$name.err" meta="$WORK/$name.json"
   local rc=0
-  timeout -k 5 $((timeout + 20)) python3 "$RUNNER" --image "$IMAGE" --rootfs "$ROOTFS" \
+  local -a rootargs
+  if [ -n "$ROOTFS_IMAGE" ]; then
+    rootargs=(--rootfs-image "$ROOTFS_IMAGE")
+  else
+    rootargs=(--rootfs "$ROOTFS")
+  fi
+  timeout -k 5 $((timeout + 20)) python3 "$RUNNER" --image "$IMAGE" "${rootargs[@]}" \
     --mode auto --timeout "$timeout" --json-out "$meta" "$@" \
     >"$out" 2>"$err" || rc=$?
   printf '%s' "$rc"
@@ -56,18 +69,19 @@ assert d.get("selinux_enforcing_verified") is True, d
 assert d.get("context_check_ok") is True and d.get("enforce_check_ok") is True, d
 assert (d.get("context") or "").startswith("u:r:untrusted_app_27:s0:"), d
 assert str(d.get("enforce")) == "1", d
+assert str(d.get("enforce_boot")) == "1", d
 for arg in sys.argv[2:]:
     k, v = arg.split("=", 1)
     assert str(d.get(k)) == v, (k, d.get(k), v, d)
 PY
 }
 
-echo "== stdio, exit code, environment, cwd, arguments =="
+echo "== enforcing boot, stdio, exit code, environment, cwd, arguments =="
 rc="$(run_mvm basic 30 --env TR_TEST=hello --cwd /tmp -- bash -c 'echo "out:$TR_TEST:$PWD:$1"; echo err-line >&2; exit 7' _ arg1)"
 if [ "$rc" = 7 ] && printf '%s' "$(cat "$WORK/basic.out")" | grep -qx 'out:hello:/tmp:arg1' &&
    printf '%s' "$(cat "$WORK/basic.err")" | grep -qx 'err-line' &&
    check_meta basic exit_code=7 signal=0; then
-  ok "command args/env/cwd/stdout/stderr/exit(7) propagate"
+  ok "command args/env/cwd/stdout/stderr/exit(7) propagate under enforcing=1 from boot"
 else
   bad "basic exec (rc=$rc out=$(cat "$WORK/basic.out") err=$(cat "$WORK/basic.err") meta=$(cat "$WORK/basic.json" 2>/dev/null))"
 fi
@@ -113,6 +127,91 @@ else
   bad "real SELinux hardlink denial (rc=$rc out=$(cat "$WORK/selinux.out") meta=$(cat "$WORK/selinux.json" 2>/dev/null))"
 fi
 
+echo "== per-inode ext4 labels (no mount context) and device nodes =="
+rc="$(run_mvm labels 30 -- bash -c 'tr -d "\\000" < /proc/self/attr/current; echo; ls / >/dev/null 2>&1; echo root_ls=$?; echo x > /dev/null && echo null_ok; head -c 4 /dev/urandom | wc -c | tr -d " "')"
+if [ "$rc" = 0 ] && python3 - "$WORK/labels.out" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+assert lines[0] == "u:r:untrusted_app_27:s0:c1,c256,c512,c768", lines
+assert lines[1].startswith("root_ls=") and lines[1] != "root_ls=0", lines
+assert "null_ok" in lines[2:], lines
+assert "4" in lines[3:], lines
+PY
+   check_meta labels exit_code=0; then
+  ok "per-file xattr labels effective: root dir unreadable, /dev/null+urandom usable, app context exact"
+else
+  bad "per-file labels/devices (rc=$rc out=$(cat "$WORK/labels.out") meta=$(cat "$WORK/labels.json" 2>/dev/null))"
+fi
+
+echo "== seccomp profiles inside the microVM (TRBP applied before guest exec) =="
+PROBE="$PREFIX/bin/tr-seccomp-probe"
+rc="$(run_mvm probecheck 30 -- bash -c "test -x '$PROBE'")"
+if [ "$rc" != 0 ]; then
+  echo "SKIP: seccomp probe not injected in rootfs image ($PROBE)"
+else
+  rc="$(run_mvm sec_lethal 30 -- "$PROBE" openat2)"
+  if [ "$rc" = 159 ] &&
+     python3 - "$WORK/sec_lethal.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("ok") is True and d.get("done") is True, d
+assert d.get("signal") == 31 and d.get("exit_code") == -1, d
+assert d.get("seccomp_profile") == "android13-app-target28-x86_64", d
+assert d.get("stdout_bytes") == 0, d
+PY
+  then
+    ok "default profile traps lethal openat2 with SIGSYS in guest (signal 31, rc=159)"
+  else
+    bad "seccomp lethal trap (rc=$rc meta=$(cat "$WORK/sec_lethal.json" 2>/dev/null))"
+  fi
+
+  rc="$(run_mvm sec_graceful 30 -- "$PROBE" close_range)"
+  if [ "$rc" = 0 ] && grep -q 'RESULT name=close_range rc=0 errno=0' "$WORK/sec_graceful.out" &&
+     check_meta sec_graceful exit_code=0; then
+    ok "allowlisted close_range reaches kernel (kernel 6.6 rc=0)"
+  else
+    bad "seccomp allowlist (rc=$rc out=$(cat "$WORK/sec_graceful.out") meta=$(cat "$WORK/sec_graceful.json" 2>/dev/null))"
+  fi
+
+  rc="$(run_mvm sec_k419 30 --seccomp-profile android13-app-target28-x86_64-kernel419 -- "$PROBE" close_range)"
+  if [ "$rc" = 0 ] && grep -q 'RESULT name=close_range rc=-1 errno=38' "$WORK/sec_k419.out" &&
+     check_meta sec_k419 exit_code=0 seccomp_profile=android13-app-target28-x86_64-kernel419; then
+    ok "kernel419 profile emulates Linux 4.19 gap (close_range ENOSYS)"
+  else
+    bad "seccomp kernel419 profile (rc=$rc out=$(cat "$WORK/sec_k419.out") meta=$(cat "$WORK/sec_k419.json" 2>/dev/null))"
+  fi
+
+  rc="$(run_mvm sec_off 30 --seccomp-profile off -- "$PROBE" openat2)"
+  if [ "$rc" = 0 ] && grep -q 'RESULT name=openat2 rc=-1 errno=2' "$WORK/sec_off.out" &&
+     check_meta sec_off exit_code=0 seccomp_profile=off; then
+    ok "seccomp off leaves syscall unfiltered (openat2 reaches kernel)"
+  else
+    bad "seccomp off (rc=$rc out=$(cat "$WORK/sec_off.out") meta=$(cat "$WORK/sec_off.json" 2>/dev/null))"
+  fi
+
+  # Termux Nix M11 regression: unpatched rev1 probes openat2 and dies SIGSYS;
+  # patched rev2 avoids it and succeeds under the same profile.
+  rc="$(run_mvm nix_m11_rev1 30 -- "$PROBE" m11_rev1)"
+  if [ "$rc" = 159 ] && python3 - "$WORK/nix_m11_rev1.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("ok") is True and d.get("signal") == 31, d
+PY
+  then
+    ok "Termux Nix M11 regression: rev1 openat2 probe dies SIGSYS under app profile"
+  else
+    bad "Nix M11 rev1 (rc=$rc meta=$(cat "$WORK/nix_m11_rev1.json" 2>/dev/null))"
+  fi
+  rc="$(run_mvm nix_m11_rev2 30 -- "$PROBE" m11_rev2)"
+  if [ "$rc" = 0 ] && grep -q 'RESULT name=m11_rev2' "$WORK/nix_m11_rev2.out" &&
+     grep -q 'fallback=portable' "$WORK/nix_m11_rev2.out" &&
+     check_meta nix_m11_rev2 exit_code=0; then
+    ok "Termux Nix M11 regression: rev2 portable fallback succeeds under app profile"
+  else
+    bad "Nix M11 rev2 (rc=$rc out=$(cat "$WORK/nix_m11_rev2.out") meta=$(cat "$WORK/nix_m11_rev2.json" 2>/dev/null))"
+  fi
+fi
+
 echo "== timeout and cleanup =="
 rc="$(run_mvm timeout 6 -- bash -c 'sleep 30; echo should-not-run')"
 if [ "$rc" = 124 ] && python3 - "$WORK/timeout.json" <<'PY'
@@ -131,6 +230,7 @@ fi
 echo "== termux CLI --fidelity microvm =="
 if [ -x "$ROOT/termux" ] && [ -x "$ROOTFS$PREFIX/bin/echo" ]; then
   cli_out="$(TERMUX_MICROVM_IMAGE="$IMAGE" TERMUX_RUNTIME_STORE="$STORE" \
+    TERMUX_MICROVM_ROOTFS_IMAGE="$ROOTFS_IMAGE" \
     "$ROOT/termux" run --profile android --fidelity microvm -- "$PREFIX/bin/echo" microvm-cli-ok 2>"$WORK/cli.err")"
   rc=$?
   if [ "$rc" = 0 ] && printf '%s\n' "$cli_out" | grep -qx 'microvm-cli-ok' &&

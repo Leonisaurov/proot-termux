@@ -36,7 +36,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes build-essential flex bison bc libssl-dev libelf-dev \
-            xz-utils curl ca-certificates qemu-system-x86 python3 jq
+            xz-utils curl ca-certificates qemu-system-x86 python3 jq \
+            e2fsprogs fakeroot
       - name: Cache pinned kernel tarball and bzImage
         id: kernel-cache
         uses: actions/cache@v4
@@ -76,9 +77,23 @@ jobs:
             --image "$RUNNER_TEMP/microvm-image" --timeout 180 \
             --json-out "$RUNNER_TEMP/microvm-smoke.json"
           cat "$RUNNER_TEMP/microvm-smoke.json"
+      - name: Build labeled ext4 rootfs image for the microVM
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          python3 termux-runtime/microvm/build-rootfs-image.py \
+            --rootfs "$HOME/.termux-runtime/rootfs" \
+            --out "$RUNNER_TEMP/rootfs.img" \
+            --init "$RUNNER_TEMP/microvm-image/microvm-init" \
+            --contexts termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/contexts.bin \
+            --resolver termux-runtime/src/termux-context \
+            --seccomp-dir termux-runtime/policies/seccomp \
+            --extra "$GITHUB_WORKSPACE/termux-runtime/tests/android_compat/probe:/data/data/com.termux/files/usr/bin/tr-seccomp-probe"
       - name: Run microVM arbitrary-command tests (real SELinux enforcing)
         env:
           TMPDIR: ${{ runner.temp }}
+          MICROVM_ROOTFS_IMAGE: ${{ runner.temp }}/rootfs.img
         run: |
           set -euo pipefail
           MICROVM_IMAGE="$RUNNER_TEMP/microvm-image" bash termux-runtime/tests/test_microvm_exec.sh 2>&1 | tee "$RUNNER_TEMP/microvm-exec.log"
@@ -89,6 +104,7 @@ jobs:
           set -euo pipefail
           python3 termux-runtime/tests/android_compat/corpus.py \
             --microvm-image "$RUNNER_TEMP/microvm-image" \
+            --microvm-rootfs-image "$RUNNER_TEMP/rootfs.img" \
             --out "$RUNNER_TEMP/corpus-microvm.json"
       - name: Upload microVM image and smoke result
         if: always()

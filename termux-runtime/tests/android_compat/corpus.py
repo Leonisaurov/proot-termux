@@ -277,8 +277,11 @@ def run_cli_env(args, env_name, extra_opts, case, timeout):
 
 def run_microvm(args, case, timeout):
     runner = os.path.join(RUNTIME_DIR, "microvm", "run-microvm.py")
-    cmd = ["python3", runner, "--image", args.microvm_image,
-           "--rootfs", args.restore_rootfs,
+    if args.microvm_rootfs_image:
+        rootarg = ["--rootfs-image", args.microvm_rootfs_image]
+    else:
+        rootarg = ["--rootfs", args.restore_rootfs]
+    cmd = ["python3", runner, "--image", args.microvm_image] + rootarg + [
            "--mode", args.microvm_mode, "--timeout", str(timeout),
            "--", "bash", "-c", case["script"]]
     t0 = time.monotonic()
@@ -382,6 +385,9 @@ def main():
     ap.add_argument("--store", default=DEFAULT_STORE)
     ap.add_argument("--timeout", type=float, default=30.0)
     ap.add_argument("--microvm-image", default="")
+    ap.add_argument("--microvm-rootfs-image",
+                    default=os.environ.get("TERMUX_MICROVM_ROOTFS_IMAGE", ""),
+                    help="labeled ext4 rootfs image for the microVM")
     ap.add_argument("--microvm-mode", choices=["auto", "kvm", "tcg"], default="auto")
     ap.add_argument("--no-microvm", action="store_true")
     args = ap.parse_args()
@@ -424,7 +430,8 @@ def main():
     microvm_ok = (not args.no_microvm and args.microvm_image and
                   os.path.isfile(os.path.join(args.microvm_image, "bzImage")) and
                   os.path.isfile(os.path.join(args.microvm_image, "initrd.gz")) and
-                  shutil.which("qemu-system-x86_64") and rootfs_ok)
+                  shutil.which("qemu-system-x86_64") and rootfs_ok and
+                  (not args.microvm_rootfs_image or os.path.isfile(args.microvm_rootfs_image)))
 
     if rootfs_ok and not userns:
         hl_cases = {}

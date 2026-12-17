@@ -231,6 +231,8 @@ static void usage(void) {
         "             [--package PKG] [--seinfo STR]\n"
         "       termux-context restorecon --contexts FILE --root DIR --state FILE\n"
         "             [--dry-run] [--verbose] [--uid UID] [--package PKG] [--seinfo STR]\n"
+        "       termux-context batch --contexts FILE [--uid UID] [--package PKG] [--seinfo STR]\n"
+        "             (stdin: mode<TAB>path; stdout: context or !errno per line)\n"
         "       termux-context selabel --file FILE --path PATH [--mode file|dir|...]\n"
         "       termux-context decide --decisions FILE --source C --target C --class C --perm P ...\n");
 }
@@ -431,6 +433,38 @@ int main(int argc, char **argv) {
         json_str(ctx);
         printf("}\n");
         free(ctx);
+        trcx_close(t);
+        return 0;
+    }
+    if (strcmp(cmd, "batch") == 0) {
+        char *line = NULL;
+        size_t cap = 0;
+        ssize_t len;
+        uid_t uid = (uid_t)strtoul(uid_s, NULL, 10);
+        unsigned long ok = 0, errs = 0;
+        while ((len = getline(&line, &cap, stdin)) >= 0) {
+            char *tab, *nl;
+            unsigned mode;
+            char *ctx = NULL;
+            while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+                line[--len] = '\0';
+            if (len == 0) continue;
+            tab = strchr(line, '\t');
+            if (!tab) { printf("!22\n"); errs++; continue; }
+            *tab++ = '\0';
+            nl = tab;
+            if (trcx_mode_from_type(line, &mode) != 0) { printf("!22\n"); errs++; continue; }
+            if (trcx_context_file(t, nl, mode, uid, seinfo, pkg, &ctx) != 0) {
+                printf("!%d\n", errno ? errno : ENOENT);
+                errs++;
+            } else {
+                printf("%s\n", ctx);
+                free(ctx);
+                ok++;
+            }
+        }
+        free(line);
+        fprintf(stderr, "termux-context batch: resolved=%lu unmatched=%lu\n", ok, errs);
         trcx_close(t);
         return 0;
     }
