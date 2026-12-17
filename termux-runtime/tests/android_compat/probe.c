@@ -42,6 +42,10 @@
 #define NR_exit_group 231
 #define NR_getpid 39
 #define NR_chdir 80
+#define NR_bpf 321
+#define NR_perf_event_open 298
+#define NR_open_by_handle_at 304
+#define NR_swapon 167
 #elif defined(__aarch64__)
 #define NR_openat2 437
 #define NR_fchmodat2 452
@@ -72,6 +76,10 @@
 #define NR_exit_group 94
 #define NR_getpid 172
 #define NR_chdir 49
+#define NR_bpf 280
+#define NR_perf_event_open 241
+#define NR_open_by_handle_at 264
+#define NR_swapon 224
 #else
 #error "probe.c supports x86_64 and aarch64"
 #endif
@@ -269,6 +277,14 @@ static void run_case(const char *name) {
         long pid = sys0(NR_getpid);
         r = sys2(NR_pidfd_open, pid, 0);
         if (r >= 0) (void)sys1(NR_close, r);
+    } else if (seq(name, "bpf")) {
+        r = sys3(NR_bpf, 0, (long)zbuf, 0);
+    } else if (seq(name, "perf_event_open")) {
+        r = sys5(NR_perf_event_open, (long)zbuf, 0, -1, -1, 0);
+    } else if (seq(name, "open_by_handle_at")) {
+        r = sys3(NR_open_by_handle_at, -1, (long)zbuf, 0);
+    } else if (seq(name, "swapon")) {
+        r = sys2(NR_swapon, 0, 0);
     } else if (seq(name, "hardlink")) {
         case_hardlink();
         return;

@@ -636,6 +636,11 @@ cmd_setup() {
       mkdir -p "$STORE/runtime/policies/seccomp" &&
         cp -a "$here/policies/seccomp/." "$STORE/runtime/policies/seccomp/" 2>/dev/null || true
     fi
+    [ -x "$here/src/termux-selinux" ] && cp -f "$here/src/termux-selinux" "$STORE/runtime/bin/"
+    if [ -d "$here/policies/selinux" ]; then
+      mkdir -p "$STORE/runtime/policies/selinux" &&
+        cp -a "$here/policies/selinux/." "$STORE/runtime/policies/selinux/" 2>/dev/null || true
+    fi
     [ -x "$here/src/libuidshim.so" ] && cp -f "$here/src/libuidshim.so" "$STORE/runtime/lib/"
     [ -f "$here/src/libbionic-compat-$TARGET_ARCH.so" ] && cp -f "$here/src/libbionic-compat-$TARGET_ARCH.so" "$STORE/runtime/lib/libbionic-compat-$TARGET_ARCH.so"
     [ -f "$here/src/libuidshim-$TARGET_ARCH.so" ] && cp -f "$here/src/libuidshim-$TARGET_ARCH.so" "$STORE/runtime/lib/"
@@ -729,6 +734,11 @@ PW
   if [ -d "$here/policies/seccomp" ]; then
     mkdir -p "$STORE/runtime/policies/seccomp" &&
       cp -a "$here/policies/seccomp/." "$STORE/runtime/policies/seccomp/" 2>/dev/null || true
+  fi
+  [ -x "$here/src/termux-selinux" ] && cp -f "$here/src/termux-selinux" "$STORE/runtime/bin/"
+  if [ -d "$here/policies/selinux" ]; then
+    mkdir -p "$STORE/runtime/policies/selinux" &&
+      cp -a "$here/policies/selinux/." "$STORE/runtime/policies/selinux/" 2>/dev/null || true
   fi
   [ -x "$here/src/libuidshim.so" ] && cp -f "$here/src/libuidshim.so" "$STORE/runtime/lib/"
   [ -f "$here/src/libbionic-compat-$TARGET_ARCH.so" ] && cp -f "$here/src/libbionic-compat-$TARGET_ARCH.so" "$STORE/runtime/lib/libbionic-compat-$TARGET_ARCH.so"
@@ -1235,6 +1245,7 @@ run_ns() {
     else
       [ "$HOST_BINDS" = 1 ] || launcher_args+=(--no-host-bind)
     fi
+    [ "$PROOT_LANDLOCK_ISOLATED" = 1 ] && launcher_args+=(--landlock-write)
     [ -n "$STORAGE_HOST_DIR" ] && launcher_args+=(--storage-dir "$STORAGE_HOST_DIR")
     if [ -n "$STORAGE_HOST_DIR" ] && [ "$STORAGE_ACCESS" = ro ]; then
       launcher_args+=(--storage-read-only)
@@ -1313,9 +1324,20 @@ run_proot() {
     proot_options+=(--sysvipc --swap-isolated --bpf-isolated --perf-isolated --handle-isolated)
     profile_env+=(TERMUX_RUNTIME_ANDROID_API_LEVEL="$PROOT_ANDROID_API_LEVEL"
         TERMUX_RUNTIME_ANDROID_CPU_ABI="$PROOT_ANDROID_CPU_ABI")
-    # Use the full ptrace path so these syscall emulations run before inherited
-    # host seccomp policies can short-circuit them with host-specific errors.
-    profile_env+=(PROOT_NO_SECCOMP=1)
+    # PRoot's seccomp fast path uses SECCOMP_RET_TRACE, which a stacked host
+    # seccomp filter can short-circuit with SECCOMP_RET_ERRNO (higher
+    # precedence), bypassing extension emulation. Keep the full ptrace path
+    # when the host has an active seccomp filter; without one (Seccomp: 0 in
+    # /proc/self/status) the fast path is safe and extensions already add
+    # their syscalls to PRoot's filter.
+    local host_seccomp_mode="unknown"
+    if [ -r /proc/self/status ]; then
+      host_seccomp_mode="$(sed -n 's/^Seccomp:[[:space:]]*//p' /proc/self/status 2>/dev/null | head -n 1)"
+      host_seccomp_mode="${host_seccomp_mode:-unknown}"
+    fi
+    if [ "$host_seccomp_mode" != 0 ]; then
+      profile_env+=(PROOT_NO_SECCOMP=1)
+    fi
   fi
   # The seccomp fast path mishandles the 32-bit ABI when the guest runs
   # natively (e.g. apt-key/gpg fails to verify), so use the full ptrace path
@@ -1646,8 +1668,9 @@ cmd_run() {
   fi
   if [ "$isolate_landlock" = 1 ]; then
     probe x landlock_write || { bad "Landlock write confinement is unavailable; check termux doctor and build termux-runtime/build.sh"; return 126; }
-    [ "$requested_backend" = auto ] && requested_backend=proot
-    [ "$requested_backend" = proot ] || { bad "Landlock write confinement requires --backend proot"; return 2; }
+    # The ns backend enforces Landlock inside termux-exec-ns after chroot;
+    # PRoot uses the external termux-landlock wrapper. Keep auto on ns when
+    # possible and fall back to proot otherwise.
   fi
   PROOT_QEMU_NO_HOST_ROOT=0
   if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
@@ -1669,7 +1692,7 @@ cmd_run() {
       [ "$requested_backend" = proot ] || { bad "cross-architecture execution requires --backend proot (QEMU user mode)"; return 2; }
     fi
   fi
-  backend="$(resolve_backend "$requested_backend" "$((isolate_proc || isolate_devices || isolate_resources || android_profile || isolate_namespaces || isolate_landlock))")" || {
+  backend="$(resolve_backend "$requested_backend" "$((isolate_proc || isolate_devices || isolate_resources || android_profile || isolate_namespaces))")" || {
     bad "no compatible backend for the requested capabilities"; return 126;
   }
   if [ "$isolate_proc" = 1 ] && [ "$backend" != proot ]; then
@@ -1933,6 +1956,93 @@ cmd_cache() {
   ok "removed $removed oldest apt archive(s); cache is $current bytes (limit $max_bytes)"
 }
 
+find_policy_script() {
+  local script
+  for script in "$STORE/runtime/bin/termux_policy.py" "$RUNTIME_DIR/scripts/termux_policy.py"; do
+    if [ -f "$script" ] && [ ! -L "$script" ]; then
+      printf '%s\n' "$script"
+      return 0
+    fi
+  done
+  return 1
+}
+
+find_selinux_policy_dir() {
+  local dir
+  for dir in "$STORE/runtime/policies/selinux" "$RUNTIME_DIR/policies/selinux"; do
+    if [ -d "$dir" ] && [ ! -L "$dir" ]; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+  done
+  return 1
+}
+
+cmd_policy() {
+  local action="${1:-info}" script seccomp_dir selinux_dir evaluator
+  [ $# -gt 0 ] && shift
+  case "$action" in
+    eval)
+      evaluator="$(find_selinux_evaluator)" || {
+        bad "SELinux policy evaluator is unavailable; build it with termux-runtime/scripts/build-selinux-tools.sh and build-selinux-evaluator.sh"
+        return 126
+      }
+      exec "$evaluator" eval "$@"
+      ;;
+    info|validate)
+      script="$(find_policy_script)" || {
+        bad "policy helper script is unavailable (scripts/termux_policy.py)"
+        return 1
+      }
+      seccomp_dir="$(find_seccomp_profile_dir || true)"
+      selinux_dir="$(find_selinux_policy_dir || true)"
+      evaluator="$(find_selinux_evaluator || true)"
+      local -a pargs=()
+      [ -n "$seccomp_dir" ] && pargs+=(--seccomp-dir "$seccomp_dir")
+      [ -n "$selinux_dir" ] && pargs+=(--selinux-dir "$selinux_dir")
+      [ -n "$evaluator" ] && pargs+=(--evaluator "$evaluator")
+      python3 "$script" "$action" "${pargs[@]}" "$@"
+      ;;
+    *)
+      bad "usage: termux policy info [--json] | validate | eval --policy FILE ..."
+      return 2
+      ;;
+  esac
+}
+
+cmd_compatibility() {
+  local action="${1:-report}"
+  [ $# -gt 0 ] && shift
+  case "$action" in
+    report)
+      case "${1:-}" in
+        --json) cmd_doctor --json;;
+        "")
+          cmd_doctor
+          say ""
+          cmd_policy info
+          say ""
+          say "Fidelity matrix (honest coverage):"
+          say "  backend ns (default): native Bionic execution; steady-state ≈ native; no syscall translation."
+          say "  android --fidelity fast (ns): verified seccomp app profile + app uid 10001 + minimal devices +"
+          say "    filesystem isolation + read-only getprop. SELinux only simulated (hardlink EACCES approximation)."
+          say "  android --fidelity hybrid (proot, default for --profile android): ptrace translation; no seccomp"
+          say "    policy pack or SELinux simulation enforced (known gap, differential suite reports UNSUPPORTED)."
+          say "  Real SELinux enforcing: NOT implemented in ns/fast/hybrid; requires optional microVM backend."
+          say ""
+          say "  Run: python3 tests/android_compat/run_differential.py --out report.json"
+          say "  Run: bash tests/test_selinux_evaluator.sh"
+          ;;
+        *) bad "usage: termux compatibility report [--json]"; return 2;;
+      esac
+      ;;
+    *)
+      bad "usage: termux compatibility report [--json]"
+      return 2
+      ;;
+  esac
+}
+
 usage() {
   cat <<'EOF'
 termux — lightweight Termux compatibility layer for Linux (v0.1.0)
@@ -1954,6 +2064,12 @@ termux — lightweight Termux compatibility layer for Linux (v0.1.0)
                              landlock adds host-kernel write confinement and implies fs isolation
        --profile android     selected Android identity, filesystem, device, process, and kernel behaviors
                              32-bit QEMU leaves PRoot's process filter off for maps compatibility
+       --fidelity fast|hybrid|kernel|microvm
+                             fast: ns backend + versioned seccomp policy pack + app uid + minimal devices
+                             hybrid (default for --profile android): PRoot compatibility profile
+       --selinux off|simulated|real
+                             simulated (fast only): seccomp approximation of untrusted_app hardlink denial;
+                             real is refused unless a real SELinux-enforcing backend exists
        --android-api-level N select the profile's read-only getprop compatibility level (default: 35)
        --storage-dir PATH   explicitly expose this existing host directory at
                              /storage/emulated/0, /storage/self/primary, and /sdcard
@@ -1966,6 +2082,11 @@ termux — lightweight Termux compatibility layer for Linux (v0.1.0)
                              run apt-get operations in the selected rootfs
   termux cache usage|trim [--arch ARCH] [--max-size SIZE]
                              report or trim the shared per-architecture .deb cache
+  termux policy info [--json] | validate | eval --policy FILE ...
+                             inspect/validate versioned seccomp/SELinux policy packs
+                             (SELinux eval is a userspace simulation, not enforcing)
+  termux compatibility report [--json]
+                             capabilities, active restrictions, and honest coverage matrix
 
 Examples:
   termux run vim main.c
@@ -1999,6 +2120,8 @@ case "${1:-}" in
   install) shift; cmd_install "$@";;
   apt)    shift; cmd_apt "$@";;
   cache)  shift; cmd_cache "$@";;
+  policy) shift; cmd_policy "$@";;
+  compatibility) shift; cmd_compatibility "$@";;
   ""|-h|--help) usage;;
   *) bad "unknown command: $1"; usage; exit 2;;
 esac

@@ -21,7 +21,7 @@
   "target_sdk": null,
   "selinux_policy": {
     "type": "kernel-binary",
-    "path": "../../../tests/selinux/fixture.policy",
+    "path": "fixture.policy",
     "source": "../../../tests/selinux/fixture.te",
     "version": 35,
     "mls": true,

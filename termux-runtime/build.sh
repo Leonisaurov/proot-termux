@@ -19,4 +19,3 @@ if [ -f "$selinux_prefix/include/sepol/policydb/services.h" ] && [ -f "$selinux_
 else
   echo "skipped: optional SELinux evaluator (libsepol prefix not found at $selinux_prefix; run scripts/build-selinux-tools.sh)"
 fi
->>>>>>> acf2f21a8c (feat(termux-runtime): add userspace SELinux policy evaluator)

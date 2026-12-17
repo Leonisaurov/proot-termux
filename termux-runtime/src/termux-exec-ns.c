@@ -28,10 +28,117 @@
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <linux/landlock.h>
 
 #include "termux-seccomp-load.h"
+
+#ifndef LANDLOCK_ACCESS_FS_REFER
+#define LANDLOCK_ACCESS_FS_REFER (1ULL << 13)
+#endif
+#ifndef LANDLOCK_ACCESS_FS_TRUNCATE
+#define LANDLOCK_ACCESS_FS_TRUNCATE (1ULL << 14)
+#endif
+#ifndef __NR_landlock_create_ruleset
+#define __NR_landlock_create_ruleset 444
+#endif
+#ifndef __NR_landlock_add_rule
+#define __NR_landlock_add_rule 445
+#endif
+#ifndef __NR_landlock_restrict_self
+#define __NR_landlock_restrict_self 446
+#endif
+
+static int ll_add_rule(int ruleset_fd, const char *path, __u64 rights, int required) {
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        if (required) {
+            fprintf(stderr, "termux-exec-ns: landlock path '%s': %s\n", path, strerror(errno));
+            return -1;
+        }
+        return 0;
+    }
+    int fd = open(path, O_PATH | O_CLOEXEC);
+    if (fd < 0) {
+        if (required) {
+            fprintf(stderr, "termux-exec-ns: landlock open '%s': %s\n", path, strerror(errno));
+            return -1;
+        }
+        return 0;
+    }
+    struct landlock_path_beneath_attr attr;
+    memset(&attr, 0, sizeof attr);
+    attr.parent_fd = fd;
+    __u64 allowed = rights;
+    if (!S_ISDIR(st.st_mode)) {
+        allowed &= LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_TRUNCATE;
+        if (!S_ISREG(st.st_mode))
+            allowed &= LANDLOCK_ACCESS_FS_WRITE_FILE;
+    }
+    attr.allowed_access = allowed;
+    int rc = (int)syscall(__NR_landlock_add_rule, ruleset_fd, LANDLOCK_RULE_PATH_BENEATH, &attr, 0);
+    if (rc != 0) {
+        fprintf(stderr, "termux-exec-ns: landlock add '%s': %s\n", path, strerror(errno));
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
+static int ll_enable_write_confinement(const char *storage_dir, int storage_ro) {
+    int abi = (int)syscall(__NR_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
+    if (abi < 1) {
+        fprintf(stderr, "termux-exec-ns: landlock unavailable: %s\n", strerror(errno));
+        return -1;
+    }
+    __u64 rights = LANDLOCK_ACCESS_FS_WRITE_FILE |
+                   LANDLOCK_ACCESS_FS_REMOVE_DIR |
+                   LANDLOCK_ACCESS_FS_REMOVE_FILE |
+                   LANDLOCK_ACCESS_FS_MAKE_CHAR |
+                   LANDLOCK_ACCESS_FS_MAKE_DIR |
+                   LANDLOCK_ACCESS_FS_MAKE_REG |
+                   LANDLOCK_ACCESS_FS_MAKE_SOCK |
+                   LANDLOCK_ACCESS_FS_MAKE_FIFO |
+                   LANDLOCK_ACCESS_FS_MAKE_BLOCK |
+                   LANDLOCK_ACCESS_FS_MAKE_SYM;
+    if (abi >= 2) rights |= LANDLOCK_ACCESS_FS_REFER;
+    if (abi >= 3) rights |= LANDLOCK_ACCESS_FS_TRUNCATE;
+    struct landlock_ruleset_attr attr;
+    memset(&attr, 0, sizeof attr);
+    attr.handled_access_fs = rights;
+    int ruleset_fd = (int)syscall(__NR_landlock_create_ruleset, &attr, sizeof attr, 0);
+    if (ruleset_fd < 0) {
+        fprintf(stderr, "termux-exec-ns: landlock create ruleset: %s\n", strerror(errno));
+        return -1;
+    }
+    if (ll_add_rule(ruleset_fd, "/", rights, 1) != 0) { close(ruleset_fd); return -1; }
+    if (storage_dir != NULL && !storage_ro) {
+        ll_add_rule(ruleset_fd, "/storage/emulated/0", rights, 0);
+        ll_add_rule(ruleset_fd, "/storage/self/primary", rights, 0);
+        ll_add_rule(ruleset_fd, "/sdcard", rights, 0);
+    }
+    static const char *const devices[] = {
+        "/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty"
+    };
+    for (size_t d = 0; d < sizeof devices / sizeof devices[0]; d++)
+        ll_add_rule(ruleset_fd, devices[d], rights, 0);
+    ll_add_rule(ruleset_fd, "/dev/pts", rights, 0);
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+        fprintf(stderr, "termux-exec-ns: landlock no_new_privs: %s\n", strerror(errno));
+        close(ruleset_fd);
+        return -1;
+    }
+    if (syscall(__NR_landlock_restrict_self, ruleset_fd, 0) != 0) {
+        fprintf(stderr, "termux-exec-ns: landlock restrict_self: %s\n", strerror(errno));
+        close(ruleset_fd);
+        return -1;
+    }
+    close(ruleset_fd);
+    return 0;
+}
 
 #define APP_UID 10001
 #define APP_GID 10001
@@ -91,7 +198,7 @@ int main(int argc, char **argv) {
     const char *bind_specs[32];
     int bind_count = 0;
     int i = 2, host_bind = 1, root_id = 0, storage_ro = 0, pid_ns = 0;
-    int minimal_devices = 0, host_sys = 1;
+    int minimal_devices = 0, host_sys = 1, landlock_write = 0;
     while (i < argc && argv[i][0] == '-' && strcmp(argv[i], "--") != 0) {
         if (strcmp(argv[i], "--no-host-bind") == 0) host_bind = 0;
         else if (strcmp(argv[i], "--root-id") == 0) root_id = 1;
@@ -101,6 +208,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--pid-ns") == 0) pid_ns = 1;
         else if (strcmp(argv[i], "--minimal-devices") == 0) minimal_devices = 1;
         else if (strcmp(argv[i], "--no-host-sys") == 0) host_sys = 0;
+        else if (strcmp(argv[i], "--landlock-write") == 0) landlock_write = 1;
         else if (strcmp(argv[i], "--seccomp-profile") == 0 && i + 1 < argc) seccomp_profile = argv[++i];
         else if (strcmp(argv[i], "--bind") == 0 && i + 1 < argc) {
             if (bind_count >= (int)(sizeof bind_specs / sizeof bind_specs[0]))
@@ -260,7 +368,8 @@ int main(int argc, char **argv) {
             rmkdir_p(path);
             xmount(storage_dir, path, NULL, MS_BIND, NULL);
             if (storage_ro)
-                xmount(NULL, path, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY, NULL);
+                xmount(NULL, path, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY |
+                       MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL);
         }
     }
     snprintf(path, sizeof path, "%s/etc", rootfs); rmkdir(path);
@@ -280,6 +389,12 @@ int main(int argc, char **argv) {
         if (setresuid(APP_UID, APP_UID, APP_UID) != 0) die("setresuid-failed", NULL);
     }
 
+    if (landlock_write) {
+        if (ll_enable_write_confinement(storage_dir, storage_ro) != 0) {
+            errno = EPERM;
+            die("landlock-failed", "write confinement");
+        }
+    }
     if (seccomp_profile != NULL) {
         int serr = tr_seccomp_install(&seccomp);
         tr_seccomp_free_profile(&seccomp);
