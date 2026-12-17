@@ -91,14 +91,20 @@ def qemu_base(image, mode, arch="x86_64"):
     accel = ("kvm" if kvm_available() else "tcg") if mode == "auto" else mode
     if accel == "kvm" and not kvm_available():
         return None, None, "KVM requested but /dev/kvm is unavailable"
+    smp = 1
+    tcg_thread = "single"
+    if accel != "kvm" and arch == "x86_64":
+        # MTTCG speeds up functional TCG CI jobs; still labelled HOST_LIMITATION.
+        smp = 2
+        tcg_thread = "multi"
     cmd = [qemu, "-nodefaults", "-no-reboot", "-no-user-config", "-display", "none",
-           "-monitor", "none", "-serial", "stdio", "-m", "256M", "-smp", "1"]
+           "-monitor", "none", "-serial", "stdio", "-m", "256M", "-smp", str(smp)]
     if arch == "aarch64":
         cmd += ["-M", "virt"]
     if accel == "kvm":
         cmd += ["-enable-kvm", "-cpu", "host"]
     else:
-        cmd += ["-accel", "tcg,thread=single", "-cpu", "max"]
+        cmd += ["-accel", f"tcg,thread={tcg_thread}", "-cpu", "max"]
     cmd += ["-kernel", kernel, "-initrd", initrd]
     return cmd, accel, None
 

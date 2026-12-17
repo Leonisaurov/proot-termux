@@ -7,6 +7,7 @@ on:
       - 'termux-runtime/tests/test_microvm_exec.sh'
       - 'termux-runtime/tests/microvm_pty_test.py'
       - 'termux-runtime/tests/nix/guest_functional.sh'
+      - 'termux-runtime/tests/nix/guest_microvm.sh'
       - 'termux-runtime/tests/test_nix_runtime.sh'
       - 'termux-runtime/scripts/prepare-nix-rootfs.py'
       - 'termux-runtime/tests/android_compat/corpus.py'
@@ -20,6 +21,7 @@ on:
       - 'termux-runtime/tests/test_microvm_exec.sh'
       - 'termux-runtime/tests/microvm_pty_test.py'
       - 'termux-runtime/tests/nix/guest_functional.sh'
+      - 'termux-runtime/tests/nix/guest_microvm.sh'
       - 'termux-runtime/tests/test_nix_runtime.sh'
       - 'termux-runtime/scripts/prepare-nix-rootfs.py'
       - 'termux-runtime/tests/android_compat/corpus.py'
@@ -313,7 +315,8 @@ jobs:
             --bootstrap "$HOME/.cache/termux-runtime/termux-nix/bootstrap-x86_64.tar.gz" \
             --out "$HOME/.termux-runtime/envs/x86_64/termux-nix/rootfs" \
             --termux-nix-repo "$GITHUB_WORKSPACE/.ci/termux-nix"
-          chmod 755 termux-runtime/tests/nix/guest_functional.sh
+          chmod 755 termux-runtime/tests/nix/guest_functional.sh \
+            termux-runtime/tests/nix/guest_microvm.sh
       - name: Build labeled ext4 rootfs image for Nix inside microVM
         env:
           TMPDIR: ${{ runner.temp }}
@@ -326,7 +329,7 @@ jobs:
             --contexts termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/contexts.bin \
             --resolver termux-runtime/src/termux-context \
             --seccomp-dir termux-runtime/policies/seccomp \
-            --extra "termux-runtime/tests/nix/guest_functional.sh:/data/data/com.termux/files/usr/bin/trvm-nix-functional.sh"
+            --extra "termux-runtime/tests/nix/guest_microvm.sh:/data/data/com.termux/files/usr/bin/trvm-nix-functional.sh"
       - name: Run termux-nix functional suite inside microVM backend
         env:
           TMPDIR: ${{ runner.temp }}
