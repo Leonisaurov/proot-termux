@@ -601,9 +601,21 @@ static const char *netdev_name(void) {
     DIR *d = opendir("/sys/class/net");
     struct dirent *ent;
     static char name[IFNAMSIZ];
+    /* Prefer the virtio-net Ethernet interface. Tunnel pseudo-devices such as
+     * sit0/ip6tnl0/tunl0 can appear first in sysfs and must never be picked. */
+    if (if_nametoindex("eth0") > 0) {
+        snprintf(name, sizeof(name), "eth0");
+        return name;
+    }
     if (d) {
         while ((ent = readdir(d)) != NULL) {
-            if (strcmp(ent->d_name, "lo") == 0 || ent->d_name[0] == '.') continue;
+            if (strcmp(ent->d_name, "lo") == 0 || ent->d_name[0] == '.' ||
+                strcmp(ent->d_name, "sit0") == 0 ||
+                strcmp(ent->d_name, "ip6tnl0") == 0 ||
+                strcmp(ent->d_name, "tunl0") == 0 ||
+                strcmp(ent->d_name, "gre0") == 0 ||
+                strcmp(ent->d_name, "gretap0") == 0)
+                continue;
             snprintf(name, sizeof(name), "%.*s", (int)sizeof(name) - 1, ent->d_name);
             closedir(d);
             return name;

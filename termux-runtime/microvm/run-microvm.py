@@ -782,7 +782,10 @@ def run_exec(args):
             extra_cmdline.append("termux.pty=1")
         if args.network:
             extra_cmdline.append("termux.net=1")
-            cmd += ["-netdev", "user,id=net0"]
+            netdev = "user,id=net0"
+            if args.network_dns:
+                netdev += f",dns={args.network_dns}"
+            cmd += ["-netdev", netdev]
             if arch == "aarch64":
                 cmd += ["-device", "virtio-net-device,netdev=net0"]
             else:
@@ -986,6 +989,8 @@ def main():
                     help="reuse/persist a qcow2 writable rootfs overlay at FILE")
     ap.add_argument("--network", action="store_true",
                     help="attach QEMU user networking (10.0.2.0/24) for the guest")
+    ap.add_argument("--network-dns", default=None, metavar="IP",
+                    help="optional upstream DNS IP for QEMU user networking")
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("command", nargs=argparse.REMAINDER,
                     help="-- cmd [args...] (exec mode; requires --rootfs-image/--rootfs)")
