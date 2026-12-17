@@ -483,7 +483,6 @@ static void setup_exec_rootfs(void) {
     mount_or_die("tmpfs", ROOTFS_DIR "/data/data/com.termux/files/usr/tmp", "tmpfs", 0,
                  TMPFS_OPTS, "mount_usr_tmp");
     mount_or_die("proc", ROOTFS_DIR "/proc", "proc", 0, NULL, "mount_rootfs_proc");
-    mount_or_die("selinuxfs", ROOTFS_DIR "/sys", "selinuxfs", 0, NULL, "mount_rootfs_selinuxfs");
     /* Private tmpfs without a mount context so the zygote_exec file can carry
      * its real AOSP type label (mount-context filesystems reject relabeling). */
     mount_or_die("tmpfs", ROOTFS_DIR "/run", "tmpfs", 0, "mode=0755", "mount_run");
@@ -504,6 +503,10 @@ static void stage2_exec_parent(void) {
 
     get_context(ctx, sizeof(ctx));
     logmsg("MICROVM_STAGE2 context=%s\n", ctx);
+    /* Keep the selinuxfs enforce file open across chroot; the init-domain
+     * parent switches enforcing after the app child reports its context. */
+    int enforce_fd = open("/selinux/enforce", O_RDWR);
+    if (enforce_fd < 0) die_msg("open_enforce");
     setup_exec_rootfs();
     if (chroot(ROOTFS_DIR) != 0) die_msg("chroot_rootfs");
     if (chdir("/") != 0) die_msg("chdir_rootfs");
@@ -528,7 +531,7 @@ static void stage2_exec_parent(void) {
         ssize_t rn;
         do { rn = read(ready_pipe[0], &rbuf, 1); } while (rn < 0 && errno == EINTR);
         if (rn == 1) {
-            if (write_file_str_nul("/sys/enforce", "1", 0) < 0)
+            if (lseek(enforce_fd, 0, SEEK_SET) < 0 || write(enforce_fd, "1", 1) != 1)
                 logmsg("MICROVM_ERROR stage=init what=enforce_write errno=%d\n", errno);
             else if (write_all_fd(go_pipe[1], "G", 1) != 0)
                 logmsg("MICROVM_ERROR stage=init what=enforce_ack errno=%d\n", errno);
@@ -541,8 +544,20 @@ static void stage2_exec_parent(void) {
     do {
         waited = waitpid(pid, &status, 0);
     } while (waited < 0 && errno == EINTR);
-    if (read_file_str("/sys/enforce", enf, sizeof(enf)) < 0)
+    if (lseek(enforce_fd, 0, SEEK_SET) < 0) {
+        logmsg("MICROVM_ERROR stage=init what=enforce_seek errno=%d\n", errno);
         snprintf(enf, sizeof(enf), "error");
+    } else {
+        ssize_t en = read(enforce_fd, enf, sizeof(enf) - 1);
+        if (en < 0) {
+            logmsg("MICROVM_ERROR stage=init what=enforce_read errno=%d\n", errno);
+            snprintf(enf, sizeof(enf), "error");
+        } else {
+            enf[en] = '\0';
+            while (en > 0 && (enf[en - 1] == '\n' || enf[en - 1] == '\r')) enf[--en] = '\0';
+        }
+    }
+    close(enforce_fd);
     logmsg("MICROVM_ENFORCE value=%s\n", enf);
     logmsg("MICROVM_COMMAND_DONE child_exit=%d enforce=%s\n",
            (waited == pid && WIFEXITED(status)) ? WEXITSTATUS(status) : -1, enf);

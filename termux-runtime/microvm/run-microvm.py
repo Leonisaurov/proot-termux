@@ -239,6 +239,7 @@ def run_exec(args):
     if not os.path.isdir(base_tmp):
         base_tmp = tempfile.gettempdir()
     ctl_dir = tempfile.mkdtemp(prefix="trvm-ctl-", dir=base_tmp)
+    os.chmod(ctl_dir, 0o777)  # guest uid 10001 must traverse the 9p share
     try:
         for name, data in (("trvm-request", build_request(command, envp, cwd)),
                            ("trvm-stdin", stdin_data),
