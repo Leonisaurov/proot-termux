@@ -156,9 +156,15 @@ offline classification rules and the per-backend SELinux classes.
   under PRoot, including the new `nix flake show termux`,
   `nix build termux#hello`, `nix shell termux#hello --command hello`,
   disposable `nix profile add/list/remove/rollback`, `pkg rollback` and all
-  earlier signed-cache/lifecycle checks. Artifact `nix-functional-x86_64`
-  contains `nix-functional.json` (`backend=proot`, `ok=true`) and
-  `termux-nix-prepare.json`.
-- MicroVM backend run: see the microVM workflow `nix-functional-microvm-x86_64`
-  job result recorded in `PROGRESS.md` (report `backend=microvm`, same
-  functional script, writable overlay + user networking).
+  earlier signed-cache/lifecycle checks.
+- Final pinned-closure run `50037230281` (commit `189c82e404`, new signed
+  m13 pin `79e88527…`): **PASS**; functional suite
+  **`RESULTADO: PASS=42 FAIL=0`** in **300.9 s** under PRoot. Artifact
+  `nix-functional-x86_64` contains `nix-functional.json`
+  (`backend=proot`, `ok=true`) and `termux-nix-prepare.json`.
+- MicroVM backend run `50037230108` (commit `189c82e404`):
+  `nix-functional-microvm-x86_64` **PASS**; report
+  `backend=microvm`, `ok=true`, **`RESULTADO: PASS=26 FAIL=0`**,
+  `elapsed_s=60.7` (bounded `guest_microvm.sh` with writable qcow2 overlay,
+  user networking, signed M13 bootstrap pin `79e88527…` and disposable
+  profiles; full lifecycle remains in the PRoot run above).

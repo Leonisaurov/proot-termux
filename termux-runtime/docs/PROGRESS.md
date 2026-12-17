@@ -154,6 +154,9 @@ y sesiones. Mantener actualizado con cada avance real.
 | `50015341138` | Termux runtime architecture matrix | **PASS 4/4** (commit `b5ad0bcf29`) |
 | `50015341213` | Android compatibility engine | **PASS 6/6** (commit `b5ad0bcf29`; incluye regeneración/validación de packs AOSP tras sanitizar el manifest) |
 | `50011465618` | Termux runtime microVM image | x86_64 + aarch64 **PASS** con kernel 6.6 `VIRTIO_NET`/`UNIX98_PTYS`, 20/20 exec tests (PTY/overlay/persistencia/seccomp) en ambas; job `nix-functional-microvm-x86_64` falló en `apt-get update` por repo externo Microsoft 403 (corregido en workflow) |
+| `50037229975` | Android compatibility engine | **PASS 6/6** (commit `189c82e404`, incluye packs AOSP y pin Nix actualizado) |
+| `50037230108` | Termux runtime microVM image | **PASS x86_64 + aarch64 + Nix microVM**: 20/20 exec tests en ambas, smoke Nix M13 acotado `PASS=26 FAIL=0` en 60.7 s (`backend=microvm`, overlay escribible + red `eth0`) |
+| `50037230281` | Termux runtime Nix functional suite | **PASS** (commit `189c82e404`, pin firmado m13 `79e88527…`): suite completa **PASS=42 FAIL=0** en 300.9 s |
 
 ## Hallazgos verificados
 
