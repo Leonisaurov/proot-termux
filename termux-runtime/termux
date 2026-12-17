@@ -485,6 +485,7 @@ cmd_doctor() {
   local hostarch="$HOST_ARCH" userns proot_namespaces proot_network_namespace ptrace rootfs linker network landlock_write landlock_abi=0 backend qemu=0 qemu_runtime=0 blockers=()
   local seccomp_filter=0 seccomp_evaluator=0 android_fast_profile_json=null
   local kvm=0 bpf_lsm=0 seccomp_helper profile_dir fast_profile
+  local context_resolver=0 context_table=0 decision_table=0 microvm_image=0
   userns=0; probe x userns && userns=1
   proot_namespaces=0; probe x proot_namespaces && proot_namespaces=1
   proot_network_namespace=0; probe x proot_network_namespace && proot_network_namespace=1
@@ -508,6 +509,14 @@ cmd_doctor() {
     seccomp_filter=1
   fi
   find_selinux_evaluator >/dev/null 2>&1 && seccomp_evaluator=1
+  find_termux_context >/dev/null 2>&1 && context_resolver=1
+  local selinux_dir_probe
+  if selinux_dir_probe="$(find_selinux_policy_dir 2>/dev/null || true)" && [ -n "$selinux_dir_probe" ]; then
+    ls_dir="$selinux_dir_probe/aosp-android13-plat-vendor-ts28"
+    [ -f "$ls_dir/contexts.bin" ] && context_table=1
+    [ -f "$ls_dir/decisions.bin" ] && decision_table=1
+  fi
+  find_microvm_image >/dev/null 2>&1 && microvm_image=1
   if profile_dir="$(find_seccomp_profile_dir)"; then
     case "$TARGET_ARCH" in
       x86_64|aarch64)
@@ -544,8 +553,8 @@ cmd_doctor() {
   [ "$TARGET_ARCH" = "$HOST_ARCH" ] && [ "$linker" = 1 ] && warn "host has $TERMUX_LINKER — direct native exec may be possible (--backend native)"
 
   if [ "$json" = 1 ]; then
-    printf '{"version":"%s","host_arch":"%s","target_arch":"%s","environment":"%s","userns":%s,"proot_namespaces":%s,"proot_network_namespace":%s,"landlock_write":%s,"landlock_abi":%s,"ptrace":%s,"qemu":%s,"qemu_runtime":%s,"abi_native":%s,"rootfs":%s,"native_linker":%s,"network":%s,"seccomp_filter":%s,"selinux_evaluator":%s,"android_fast_profile":%s,"kvm":%s,"bpf_lsm":%s,"selected_backend":"%s","blockers":[' \
-      "$TERMUX_RUNTIME_VERSION" "$hostarch" "$TARGET_ARCH" "${env_name:-base}" "$userns" "$proot_namespaces" "$proot_network_namespace" "$landlock_write" "$landlock_abi" "$ptrace" "$qemu" "$qemu_runtime" "$abi_native" "$rootfs" "$linker" "$network" "$seccomp_filter" "$seccomp_evaluator" "$android_fast_profile_json" "$kvm" "$bpf_lsm" "$backend"
+    printf '{"version":"%s","host_arch":"%s","target_arch":"%s","environment":"%s","userns":%s,"proot_namespaces":%s,"proot_network_namespace":%s,"landlock_write":%s,"landlock_abi":%s,"ptrace":%s,"qemu":%s,"qemu_runtime":%s,"abi_native":%s,"rootfs":%s,"native_linker":%s,"network":%s,"seccomp_filter":%s,"selinux_evaluator":%s,"selinux_context_resolver":%s,"selinux_context_table":%s,"selinux_decision_table":%s,"microvm_image":%s,"android_fast_profile":%s,"kvm":%s,"bpf_lsm":%s,"selected_backend":"%s","blockers":[' \
+      "$TERMUX_RUNTIME_VERSION" "$hostarch" "$TARGET_ARCH" "${env_name:-base}" "$userns" "$proot_namespaces" "$proot_network_namespace" "$landlock_write" "$landlock_abi" "$ptrace" "$qemu" "$qemu_runtime" "$abi_native" "$rootfs" "$linker" "$network" "$seccomp_filter" "$seccomp_evaluator" "$context_resolver" "$context_table" "$decision_table" "$microvm_image" "$android_fast_profile_json" "$kvm" "$bpf_lsm" "$backend"
     local first=1 b
     for b in "${blockers[@]:-}"; do [ -n "$b" ] && { [ $first = 1 ] || printf ','; printf '"%s"' "$b"; first=0; }; done
     printf ']}\n'
@@ -562,6 +571,8 @@ cmd_doctor() {
   say "  seccomp filter support:         $( [ "$seccomp_filter" = 1 ] && echo yes || echo NO)"
   say "  Android fast seccomp profile:   $( [ "$android_fast_profile_json" = null ] && echo unavailable || echo "${android_fast_profile_json//\"/}" )"
   say "  SELinux policy evaluator:       $( [ "$seccomp_evaluator" = 1 ] && echo simulated-evaluator || echo unavailable)"
+  say "  SELinux context resolver:       $( [ "$context_resolver" = 1 ] && echo available || echo unavailable ) / TRCX table $( [ "$context_table" = 1 ] && echo available || echo unavailable ) / TRDC table $( [ "$decision_table" = 1 ] && echo available || echo unavailable )"
+  say "  microVM image:                  $( [ "$microvm_image" = 1 ] && echo available || echo unavailable)"
   say "  KVM device:                     $( [ "$kvm" = 1 ] && echo available || echo unavailable)"
   say "  BPF LSM:                        $( [ "$bpf_lsm" = 1 ] && echo listed-by-kernel || echo unavailable)"
   say "  ptrace+proot:         $( [ "$ptrace" = 1 ] && echo yes || echo no)"
@@ -2304,13 +2315,16 @@ cmd_compatibility() {
           say "Fidelity matrix (honest coverage):"
           say "  backend ns (default): native Bionic execution; steady-state ≈ native; no syscall translation."
           say "  android --fidelity fast (ns): verified seccomp app profile + app uid 10001 + minimal devices +"
-          say "    filesystem isolation + read-only getprop. SELinux only simulated (hardlink EACCES approximation)."
+          say "    filesystem isolation + read-only getprop; --selinux simulated adds contextual TRCX labels,"
+          say "    TRDC access masks and a Bionic libselinux shim (simulation, NOT a kernel security boundary)."
           say "  android --fidelity hybrid (proot, default for --profile android): ptrace translation; no seccomp"
           say "    policy pack or SELinux simulation enforced (known gap, differential suite reports UNSUPPORTED)."
-          say "  Real SELinux enforcing: NOT implemented in ns/fast/hybrid; requires optional microVM backend."
+          say "  Real SELinux enforcing: optional microVM (termux microvm test|run, --fidelity microvm) with"
+          say "    independent Linux 6.6 kernel + AOSP policy; requires image and x86_64 rootfs."
           say ""
           say "  Run: python3 tests/android_compat/run_differential.py --out report.json"
-          say "  Run: bash tests/test_selinux_evaluator.sh"
+          say "  Run: python3 tests/android_compat/corpus.py --out corpus.json"
+          say "  Run: bash tests/test_selinux_evaluator.sh && bash tests/test_selinux_context.sh"
           ;;
         *) bad "usage: termux compatibility report [--json]"; return 2;;
       esac

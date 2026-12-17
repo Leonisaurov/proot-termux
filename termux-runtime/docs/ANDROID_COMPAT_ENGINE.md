@@ -41,10 +41,12 @@ capability carries an honest classification.
    `setfilecon`/`restorecon` in a private overlay. It is still a simulation,
    not label-aware kernel SELinux; the CLI and JSON outputs call it
    simulated. See `SELINUX_CONTEXT_RESOLUTION.md`.
-6. **Backend selection and diagnostics**: `termux doctor --json`,
-   `termux policy info/validate/eval`, `termux compatibility report`, and the
-   per-run `android-compat:` stderr line. Explicitly requested higher fidelity
-   never silently degrades.
+6. **Backend selection and diagnostics**: `termux doctor --json` (including
+   `seccomp_filter`, `selinux_evaluator`, `selinux_context_resolver`,
+   `selinux_context_table`, `selinux_decision_table`, `microvm_image`,
+   `kvm`, `bpf_lsm`), `termux policy info/validate/plan/resolve/decide/eval`,
+   `termux compatibility report`, and the per-run `android-compat:` stderr
+   line. Explicitly requested higher fidelity never silently degrades.
 7. **Differential validation** (`tests/android_compat/`): one raw-syscall
    probe and reference semantics shared across host, seccomp host, fast ns,
    fast ns + simulated SELinux, and hybrid PRoot (with hooks for external

@@ -167,5 +167,6 @@ Still pending / explicit limits:
   (real SELinux applies; corpus marks the seccomp case `NOT_TESTED` there);
 - snapshot-restore (QEMU savevm/migration) and persistent sessions are not
   implemented;
-- `termux doctor --json` reports `kvm`/`bpf_lsm` hints; KVM is used when
-  available, TCG is functional only.
+- `termux doctor --json` reports `kvm`/`bpf_lsm`/`microvm_image` hints and
+  SELinux context/decision table availability; KVM is used when available,
+  TCG is functional only.
