@@ -1,0 +1,166 @@
+name: Termux runtime Android compatibility engine
+
+on:
+  push:
+    paths:
+      - 'termux-runtime/termux'
+      - 'termux-runtime/build.sh'
+      - 'termux-runtime/src/**'
+      - 'termux-runtime/scripts/**'
+      - 'termux-runtime/policies/**'
+      - 'termux-runtime/tests/android_compat/**'
+      - 'termux-runtime/tests/selinux/**'
+      - 'termux-runtime/tests/test_android_compat.sh'
+      - 'termux-runtime/tests/test_selinux_evaluator.sh'
+      - 'termux-runtime/tests/bench_compat.py'
+      - '.github/workflows/termux-runtime-compat.yml'
+  pull_request:
+    paths:
+      - 'termux-runtime/termux'
+      - 'termux-runtime/build.sh'
+      - 'termux-runtime/src/**'
+      - 'termux-runtime/scripts/**'
+      - 'termux-runtime/policies/**'
+      - 'termux-runtime/tests/android_compat/**'
+      - 'termux-runtime/tests/selinux/**'
+      - 'termux-runtime/tests/test_android_compat.sh'
+      - 'termux-runtime/tests/test_selinux_evaluator.sh'
+      - 'termux-runtime/tests/bench_compat.py'
+      - '.github/workflows/termux-runtime-compat.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  policy-packs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache pinned policy sources
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/termux-runtime/policy-sources
+          key: policy-sources-v1-${{ hashFiles('termux-runtime/scripts/build-seccomp-policy-pack.py') }}
+      - name: Build runtime helpers
+        run: bash termux-runtime/build.sh
+      - name: Verify seccomp policy packs match pinned sources
+        run: python3 termux-runtime/scripts/build-seccomp-policy-pack.py --check
+      - name: Validate policy packs and host seccomp behavior
+        run: bash termux-runtime/tests/test_android_compat.sh
+
+  host-seccomp-matrix:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build runtime helpers
+        run: bash termux-runtime/build.sh
+      - name: Run host seccomp differential cases for ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          python3 termux-runtime/scripts/termux_policy.py validate \
+            --seccomp-dir termux-runtime/policies/seccomp \
+            --selinux-dir termux-runtime/policies/selinux
+          python3 termux-runtime/tests/android_compat/run_differential.py \
+            --only host,host-seccomp --out "$RUNNER_TEMP/diff-${{ matrix.arch }}.json"
+          python3 - "$RUNNER_TEMP/diff-${{ matrix.arch }}.json" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          envs = {e["name"]: e for e in d["environments"]}
+          assert "host-seccomp" in envs, "host-seccomp missing"
+          c = envs["host-seccomp"]["counts"]
+          assert c["FAIL"] == 0 and c["PASS"] >= 20, c
+          print(f"host-seccomp {sys.argv[1]}: PASS={c['PASS']} UNSUPPORTED={c['UNSUPPORTED']}")
+          PY
+      - name: Upload differential report
+        uses: actions/upload-artifact@v4
+        with:
+          name: differential-host-seccomp-${{ matrix.arch }}
+          path: ${{ runner.temp }}/diff-${{ matrix.arch }}.json
+          retention-days: 14
+
+  selinux-evaluator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SELINUX_PREFIX: ${{ github.workspace }}/.ci/selinux-prefix
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools for pinned SELinux userspace
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential flex bison curl ca-certificates
+      - name: Cache pinned libsepol and checkpolicy build
+        uses: actions/cache@v4
+        with:
+          path: .ci/selinux-prefix
+          key: selinux-tools-3.12.1-${{ runner.os }}-v1
+      - name: Build libsepol + checkpolicy in private prefix
+        run: SELINUX_PREFIX="$PWD/.ci/selinux-prefix" bash termux-runtime/scripts/build-selinux-tools.sh
+      - name: Build evaluator and run tests
+        run: |
+          set -euo pipefail
+          SELINUX_PREFIX="$PWD/.ci/selinux-prefix" bash termux-runtime/scripts/build-selinux-evaluator.sh
+          SELINUX_PREFIX="$PWD/.ci/selinux-prefix" bash termux-runtime/tests/test_selinux_evaluator.sh
+      - name: Validate policy packs including evaluator
+        run: |
+          set -euo pipefail
+          python3 termux-runtime/scripts/termux_policy.py validate \
+            --seccomp-dir termux-runtime/policies/seccomp \
+            --selinux-dir termux-runtime/policies/selinux \
+            --evaluator termux-runtime/src/termux-selinux
+
+  fast-runtime-x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential libtalloc-dev pkg-config jq curl ca-certificates xz-utils
+      - name: Build PRoot and Termux Runtime helpers
+        run: |
+          set -euo pipefail
+          TMPDIR="$RUNNER_TEMP" bash ./proot/scripts/build-native.sh --skip-package
+          bash ./termux-runtime/build.sh
+      - name: Provision x86_64 rootfs
+        run: bash ./termux-runtime/termux setup --arch x86_64
+      - name: Report namespace capability honestly
+        run: |
+          if unshare --user --map-root-user --mount -- true 2>/dev/null; then
+            echo "unprivileged user namespaces: available"
+          else
+            echo "HOST_LIMITATION: unprivileged user namespaces unavailable on this runner; guest fast-backend tests will be reported as SKIP, never PASS"
+          fi
+      - name: Run compatibility regression suite
+        run: bash ./termux-runtime/tests/test_android_compat.sh
+      - name: Run lightweight paired benchmark
+        if: success()
+        run: |
+          if unshare --user --map-root-user --mount -- true 2>/dev/null; then
+            python3 ./termux-runtime/tests/bench_compat.py --reps 7 --out "$RUNNER_TEMP/bench-compat.csv"
+          else
+            echo "HOST_LIMITATION: benchmark skipped (namespaces unavailable)"
+          fi
+      - name: Upload benchmark results
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-compat-x86_64
+          path: ${{ runner.temp }}/bench-compat.csv
+          retention-days: 14
