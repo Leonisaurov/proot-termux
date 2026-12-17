@@ -50,19 +50,31 @@ in JSON:
 - evaluation: `nix eval --json --expr '1+1'` == `2`, string literal eval,
   `nix store prefetch-file file://...` (local input), `nix search --json
   termux hello` against the shipped signed flake catalog;
+- flake consumption: `nix search --json termux hello`, `nix flake show termux`,
+  `nix build --no-link --print-out-paths termux#hello` (reuses signed store
+  path and executes), `nix shell termux#hello --command hello`, and a
+  disposable `nix profile add/list/remove/rollback` cycle isolated from the
+  default profile;
 - package lifecycle: `pkg update` (signature-verified snapshot/catalog/flake),
   `pkg search hello`, `pkg install hello` (signed substitution from the
   published binary cache), `pkg list-installed`, `pkg run hello` prints
   `Hello, world!`, `pkg info`, `pkg files`;
-- generations/manager operations: `pkg install`, `pkg upgrade` (no-op) and
+- generations/manager operations: `pkg install`, `pkg upgrade` (no-op),
+  `pkg remove hello`, `pkg rollback` (restores hello), and a second
   `pkg remove hello` each create/update the profile generation (verified with
   `readlink -f .../profiles/default`), `pkg list-installed` confirms presence
   then absence, removed `hello` no longer executes, and `pkg clean --dry-run`
-  verifies GC is reachable. `pkg reinstall`/`pkg rollback` profile cycles are
-  covered by termux-nix's own CI/device matrix and are not repeated here
-  because each profile activation rewrites ~4k links and takes several minutes
-  under PRoot (the two required lifecycle operations install+remove already
-  represent the heavy activation path).
+  verifies GC is reachable. `pkg reinstall`/profile cycles are covered by
+  termux-nix's own CI/device matrix and by the disposable `nix profile` cycle
+  above; activations rewrite ~4k links and are kept bounded by the workflow
+  timeout.
+- **inside the microVM backend**: the `termux-runtime-microvm.yml` job
+  `nix-functional-microvm-x86_64` builds the same prepared environment rootfs
+  into a labeled ext4 image, boots the enforcing microVM with the ephemeral
+  writable qcow2 overlay and `--network`, and runs the same functional script
+  through `test_nix_runtime.sh --backend microvm`. This is reported separately
+  as microVM backend validation (`backend: "microvm"` in the JSON report), not
+  borrowed from the independent PRoot workflow.
 
 This suite is separate from the consumer corpus and is never satisfied by a
 rootfs without Nix: every check invokes the real prefix binaries/scripts and
@@ -74,8 +86,11 @@ the workflow requires `RESULTADO: PASS>=10 FAIL=0` with exit code 0.
   distinct: this Nix environment is a writable userspace/packaging test bed;
 - real kernel enforcement (SELinux + Android seccomp) is validated in the
   microVM (`termux-runtime-microvm.yml`) including the Nix M11 rev1/rev2
-  seccomp probes; the Nix workflow tests the real Termux-native package
-  manager/evaluator operations end to end rather than reimplementing them;
+  seccomp probes; the same workflow's `nix-functional-microvm-x86_64` job
+  runs the M13 functional script inside the microVM backend with the writable
+  overlay and user networking; the independent Nix workflow tests the real
+  Termux-native package manager/evaluator operations under PRoot rather than
+  reimplementing them, and is reported separately;
 - physical-device validation uses the TX bridge inside the Termux app
   process (`tests/android_compat/run_physical_device.py`, `corpus.py
   --device-tx`) and records `NOT_TESTED` honestly if no authorized device/TX

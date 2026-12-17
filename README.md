@@ -10,9 +10,28 @@ The goal is a lean, automated build pipeline that produces a ready-to-install `.
 
 ## Termux Runtime on Linux
 
-[Termux Runtime](termux-runtime/README.md) runs Termux binaries and packages on
-Linux x86_64. It uses Linux namespaces when available and can use this
-repository's native PRoot build as a fallback.
+[Termux Runtime](termux-runtime/README.md) is a lightweight Android
+compatibility engine that runs genuine Termux binaries, packages, Termux Nix
+and development tools on ordinary Linux (x86_64/aarch64, plus QEMU user-mode
+guests). Its default fast backend uses unprivileged user/mount namespaces and
+the host kernel directly; this repository's native PRoot build is the portable
+fallback. Optional Android compatibility adds versioned seccomp packs, app
+identity, contextual SELinux simulation and a QEMU microVM with real kernel
+SELinux enforcing, guest seccomp, writable ephemeral/persistent overlay,
+interactive PTY and Termux Nix M13 validation. No root, Docker or mandatory
+daemon is required.
+
+```bash
+cd termux-runtime
+bash build.sh && ./termux doctor && ./termux setup
+./termux run -- uname -a
+./termux run --profile android --fidelity fast -- bash -c 'id -u; getprop ro.build.version.sdk'
+./termux run --profile android --fidelity microvm -- bash -c 'id -u; cat /proc/self/attr/current'
+```
+
+See [`termux-runtime/README.md`](termux-runtime/README.md) for installation,
+backend selection, microVM PTY/persistence/network, Termux Nix and the honest
+fidelity/limitations matrix.
 
 ## Declarative PRoot launcher
 

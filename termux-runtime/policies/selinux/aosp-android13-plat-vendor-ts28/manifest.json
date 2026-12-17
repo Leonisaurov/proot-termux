@@ -172,10 +172,10 @@
     ],
     "derivation_notes": [
       "domain from private/seapp_contexts: user=_app minTargetSdkVersion=28 domain=untrusted_app_27 type=app_data_file levelFrom=all",
-      "app data labels are assigned with the app's MLS categories (levelFrom=all); c512,c768 is an example pair, device reference observed c12,c259,c512,c768",
+      "app data labels are assigned with the app's MLS categories (levelFrom=all); c512,c768 is an example pair, device reference shows app/package-specific MCS categories (values omitted)",
       "system_file label from private/file_contexts /system(/.*)?"
     ],
-    "device_observed_termux_context": "u:r:untrusted_app_27:s0:c12,c259,c512,c768",
+    "device_observed_termux_context": "u:r:untrusted_app_27:s0:<device-app-MCS>",
     "file_contexts_system_file": "/system(/.*)?\t\tu:object_r:system_file:s0",
     "termux_app_data_file_example": "u:object_r:app_data_file:s0:c512,c768",
     "termux_app_domain_target_sdk_28": "untrusted_app_27",

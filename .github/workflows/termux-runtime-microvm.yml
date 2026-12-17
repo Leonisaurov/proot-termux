@@ -5,6 +5,10 @@ on:
     paths:
       - 'termux-runtime/microvm/**'
       - 'termux-runtime/tests/test_microvm_exec.sh'
+      - 'termux-runtime/tests/microvm_pty_test.py'
+      - 'termux-runtime/tests/nix/guest_functional.sh'
+      - 'termux-runtime/tests/test_nix_runtime.sh'
+      - 'termux-runtime/scripts/prepare-nix-rootfs.py'
       - 'termux-runtime/tests/android_compat/corpus.py'
       - 'termux-runtime/tests/android_compat/probe.c'
       - 'termux-runtime/termux'
@@ -14,6 +18,10 @@ on:
     paths:
       - 'termux-runtime/microvm/**'
       - 'termux-runtime/tests/test_microvm_exec.sh'
+      - 'termux-runtime/tests/microvm_pty_test.py'
+      - 'termux-runtime/tests/nix/guest_functional.sh'
+      - 'termux-runtime/tests/test_nix_runtime.sh'
+      - 'termux-runtime/scripts/prepare-nix-rootfs.py'
       - 'termux-runtime/tests/android_compat/corpus.py'
       - 'termux-runtime/tests/android_compat/probe.c'
       - 'termux-runtime/termux'
@@ -245,6 +253,9 @@ jobs:
           path: .ci/termux-nix
       - name: Install Nix/microVM test dependencies
         run: |
+          # Drop unrelated third-party repos (e.g. packages.microsoft.com) whose
+          # transient 403 can abort apt-get update on GitHub runners.
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* || true
           sudo apt-get update
           sudo apt-get install --yes build-essential libtalloc-dev pkg-config jq \
             curl ca-certificates xz-utils openssl e2fsprogs fakeroot \

@@ -18,6 +18,7 @@ import fcntl
 import gzip
 import json
 import os
+import resource
 import select
 import shlex
 import shutil
@@ -607,6 +608,7 @@ def _run_exec_pty(cmd, timeout, t0):
         session_deadline = deadline_for(timeout)
         in_fd = sys.stdin.fileno()
         out_fd = proc.stdout.fileno()
+        stdin_open = True
         while True:
             if session_deadline is not None and time.monotonic() > session_deadline:
                 timed_out = True
@@ -614,7 +616,7 @@ def _run_exec_pty(cmd, timeout, t0):
             if resize_flag[0]:
                 resize_flag[0] = False
                 send_resize()
-            rlist = [out_fd, in_fd]
+            rlist = [out_fd] + ([in_fd] if stdin_open else [])
             try:
                 r, _, _ = select.select(rlist, [], [], 0.1)
             except InterruptedError:
@@ -633,7 +635,7 @@ def _run_exec_pty(cmd, timeout, t0):
                     forwarded += len(out)
                 if parser.command_done:
                     break
-            if in_fd in r:
+            if stdin_open and in_fd in r:
                 try:
                     data = os.read(in_fd, 1024)
                 except OSError:
@@ -644,6 +646,8 @@ def _run_exec_pty(cmd, timeout, t0):
                         proc.stdin.flush()
                     except (BrokenPipeError, OSError):
                         pass
+                else:
+                    stdin_open = False
         out = parser.flush()
         if out and not parser.command_done:
             sys.stdout.buffer.write(out)
@@ -891,6 +895,10 @@ def run_exec(args):
             sig = int(result.get("signal", "0"))
         except ValueError:
             sig = 0
+        try:
+            max_rss_kb = int(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+        except (ValueError, OSError):
+            max_rss_kb = None
         meta = {
             "ok": ok,
             "mode": "exec",
@@ -917,6 +925,7 @@ def run_exec(args):
             "writable_rootfs": bool(writable_rootfs),
             "persistent_overlay": bool(persistent_used),
             "network": bool(args.network),
+            "max_rss_kb": max_rss_kb,
             "command": command,
             "cwd": cwd,
             "seccomp_profile": profile,

@@ -106,7 +106,7 @@ in this session; pointers alone are marked [source].
   BPF LSM acceleration is not viable unprivileged. Host kernel does not
   list SELinux in active LSMs, so a microVM needs its own SELinux-enabled
   kernel image (see `KERNEL_ACCELERATION.md`).
-- **Samsung SM-G781U device reference** [documented in termux-nix]:
+- **Physical Android 13 reference device** [documented in termux-nix; model identifier omitted]:
   Android 13/API 33, targetSdk 28, kernel 4.19.113, aarch64, SELinux
   Enforcing, `Seccomp: 2`; lethal syscall list vs graceful list recorded in
   `docs/ANDROID-CONSTRAINTS.md`; exact errno unknown for 7 graceful syscalls.

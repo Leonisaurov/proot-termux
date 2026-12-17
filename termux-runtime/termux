@@ -628,7 +628,10 @@ install_bionic_compat() {
   # so they get the current shim instead of silently running without it.
   local env_root
   for env_root in "$STORE/envs/$TARGET_ARCH"/*/rootfs; do
-    [ -d "$env_root" ] || continue
+    [ -d "$env_root" ] && [ ! -L "$env_root" ] || continue
+    # Skip incomplete/foreign experimental environments that have no Termux
+    # prefix lib directory; never fail the base rootfs refresh because of one.
+    [ -d "$env_root$TERMUX_PREFIX/lib" ] || continue
     _install_bionic_compat_into "$env_root" "$shim" || return 1
   done
 }

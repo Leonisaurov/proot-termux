@@ -137,7 +137,11 @@ no permissive enforcement window after policy load**:
 Exec mode I/O uses three QEMU virtio block devices (identified in the guest
 by their ext4 volume labels, so probe order does not matter):
 
-- `trvm-rootfs`: the labeled read-only rootfs image;
+- `trvm-rootfs`: the labeled ext4 rootfs image, backed read-only by QEMU and
+  exposed writable through a qcow2 copy-on-write overlay created per
+  invocation (ephemeral default, deleted on exit; `--persistent-overlay FILE`
+  keeps selected state across runs). Without `qemu-img` the base image is
+  mounted read-only and the JSON reports `writable_rootfs=false`;
 - `trvm-ctl`: a ~64 MB ephemeral ext4 control image built per invocation
   (~tens of ms) with pre-created regular files labeled
   `u:object_r:shell_data_file:s0`: `trvm-request` (`TRREQ1` argv/env/cwd),
@@ -156,6 +160,20 @@ by their ext4 volume labels, so probe order does not matter):
 - `termux.mode=exec` runs this flow; smoke mode uses a tiny writable fixture
   image generated from the initramfs `/init` (no extra artifact) and exits via
   `MICROVM_RESULT child_exit=95 ... ok=1`.
+- Interactive terminals: when host stdin/stdout are TTYs (or `--pty` is
+  forced), the init child creates a real guest PTY pair (`devpts` mounted at
+  boot), sets `setsid`/`TIOCSCTTY` and relays it over the serial console after
+  `MICROVM_PTY_READY`; host enters raw mode, forwards input/output, and maps
+  `SIGWINCH` to an out-of-band resize marker that updates `TIOCSWINSZ` on the
+  guest side. Ctrl+C (0x03), Ctrl+D, job control and signals are handled by the
+  guest PTY line discipline. Non-TTY callers retain the file-based byte-exact
+  path. `/dev/trvm-console` (c 5,1 labeled `owntty_device`, allowed to
+  `untrusted_app_27`) carries the serial relay; `console_device` remains
+  read-only to the app.
+- Optional `--network` attaches QEMU user networking (`10.0.2.0/24`, gateway
+  `10.0.2.2`, DNS `10.0.2.3`) with a virtio-net device; pre-policy init
+  configures the interface statically and writes `/etc/resolv.conf`. This is
+  used by the Nix M13 acceptance suite inside the microVM.
 
 Seccomp inside the microVM:
 
@@ -176,8 +194,10 @@ Seccomp inside the microVM:
 ### Verification and limits
 
 - Local KVM (Linux 7.3.8 host): smoke PASS with `enforce_boot=1`; exec tests
-  16/16 PASS; `prep_ms≈38 ms`, `boot_ms≈1.09 s` for a trivial command
-  (KVM), versus ~2.0 s before the enforcing/block-image redesign.
+  20/20 PASS (including writable ephemeral/persistent overlay, PTY tty/input,
+  Ctrl+C SIGINT exit 42 and resize 40x120); `prep_ms≈54 ms`,
+  `boot_ms≈1.09-1.12 s` for a trivial command (KVM), versus ~2.0 s before the
+  enforcing/block-image redesign.
 - CI final `49989108226` **PASS x86_64 + aarch64** (TCG, explicit
   `HOST_LIMITATION`): smoke `enforce_boot=1` (x86_64 `boot_ms=2619.7`,
   `prep_ms=67.7`; aarch64 `boot_ms=5314.4`, `prep_ms=48.1`), **16/16** exec
@@ -197,13 +217,16 @@ Seccomp inside the microVM:
 - `termux doctor --json` reports `kvm`/`bpf_lsm`/`microvm_image` hints;
   `--fidelity microvm` dispatches with `--seccomp-profile` derived from
   `--android-kernel` and fails closed if image/rootfs are missing.
-- Explicit limits: x86_64/aarch64 images only; rootfs is read-only (Nix store
-  installation runs in a writable env/other backend); per-file labels are
-  computed at image build from the AOSP tables and do not dynamically relabel
-  files created by the app on the data image; file-based stdio is non-TTY and
-  delivered after command completion (no streaming PTY); timeout kills QEMU and
-  removes per-run temp images, guest signals propagate via `signal=`/rc
-  `128+sig`; no RAM snapshot/persistent session is implemented.
+- Explicit limits: x86_64/aarch64 images only; per-file labels are computed
+  at image build from the AOSP tables and do not dynamically relabel files
+  created by the app on the rootfs overlay/data image; file-based stdio
+  (non-TTY callers) remains byte-exact and delivered after completion while
+  TTY/interactive callers use the PTY relay; timeout kills QEMU and removes
+  per-run temp images, guest signals propagate via `signal=`/rc `128+sig`;
+  optional persistent rootfs state is a qcow2 overlay file (no RAM snapshot
+  or resident session). The Nix M13 functional suite runs inside the
+  microVM backend with the writable overlay and `--network`; see
+  `NIX_ENVIRONMENT.md`.
 
 ### Snapshots and boot optimization audit
 

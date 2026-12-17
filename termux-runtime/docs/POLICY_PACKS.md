@@ -31,7 +31,7 @@ each invocation.
   - Bionic allowlist = `SYSCALLS.TXT` minus `SECCOMP_BLOCKLIST_{APP,COMMON}`
     plus `SECCOMP_ALLOWLIST_{APP,COMMON}`, per Bionic arch selector
     (`arm`, `arm64`, `x86`, `x86_64`, `lp32`, `lp64`, `all`).
-  - Lethal/graceful device deltas come from the physical SM-G781U
+  - Lethal/graceful device deltas come from the physical reference Android 13 device
     measurements recorded in termux-nix `docs/ANDROID-CONSTRAINTS.md`;
     the secondary 32-bit ABI receives the AOSP allowlist only (not measured).
   - Syscall numbers are parsed from pinned Linux v6.6 tables

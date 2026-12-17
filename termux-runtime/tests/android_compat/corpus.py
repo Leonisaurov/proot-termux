@@ -15,8 +15,9 @@ backend and records an honest capability classification:
   NOT_TESTED           environment/tool/image missing
   FAIL                 unexpected mismatch for a non-SELinux case
 
-The physical-device reference is the documented SM-G781U evidence in
-termux-runtime/docs and termux-nix docs; this script never contacts a phone.
+The physical-device reference is the documented physical Android 13
+reference evidence in termux-runtime/docs and termux-nix docs; this script
+never contacts a phone unless --device-tx is used explicitly.
 """
 import argparse
 import hashlib
@@ -540,7 +541,7 @@ def main():
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "host": {"arch": platform.machine(), "kernel": platform.release()},
         "reference": {
-            "device": "SM-G781U Android 13 API 33 targetSdk 28 aarch64 SELinux Enforcing",
+            "device": "Android 13 physical reference (API 33, targetSdk 28, aarch64, SELinux Enforcing)",
             "source": "termux-nix docs/ANDROID-CONSTRAINTS.md + termux-runtime reference JSON",
             "physical_device_run": "NOT_TESTED (no authorized device access in this run)",
         },

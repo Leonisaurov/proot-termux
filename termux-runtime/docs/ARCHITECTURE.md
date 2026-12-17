@@ -1,7 +1,8 @@
 # Termux Runtime — architecture decision record
 
-Status: v0.1 vertical slice, evidence-based decision after experiments A/C/D/F
-Date: 2026-12-05/06 session
+Status: v0.2 stable closure (vertical slice + Android Compatibility Engine and
+optional enforcing microVM), evidence-based
+Date: 2026-12-05/06 session; closure 2026-12-17
 Base: Leonisaurov/proot-termux (proot core preserved untouched)
 
 ## 1. Decision
@@ -149,7 +150,7 @@ execution backend (details in `ANDROID_COMPAT_ENGINE.md`):
 - **Seccomp packs:** precompiled classic BPF binaries in
   `policies/seccomp/` generated offline from pinned AOSP Bionic
   `android13-release` allow/block lists and Linux v6.6 syscall tables, with
-  SM-G781U device deltas. `termux-exec-ns` installs the filter immediately
+  physical reference device seccomp deltas. `termux-exec-ns` installs the filter immediately
   before `execve` after chroot and uid drop (`--seccomp-profile`), so the
   fast ns backend keeps one process and native execution.
 - **Fast Android profile:** `--profile android --fidelity fast` selects ns,
@@ -167,15 +168,25 @@ execution backend (details in `ANDROID_COMPAT_ENGINE.md`):
 - **Hybrid PRoot:** `PROOT_NO_SECCOMP` is applied only when the host has an
   active seccomp filter; on `Seccomp: 0` hosts the Android PRoot profile uses
   PRoot's seccomp fast path while extension syscalls remain in the filter.
-- **Diagnostics:** `terminal doctor --json` adds `seccomp_filter`,
-  `selinux_evaluator`, `android_fast_profile`, `kvm`, `bpf_lsm`;
+- **MicroVM (optional max fidelity):** independent Linux 6.6 kernel with
+  real AOSP SELinux enforcing from boot, per-inode ext4 labels, guest TRBP
+  seccomp, read-only base rootfs behind an ephemeral writable qcow2 overlay
+  (optional `--persistent-overlay`), optional QEMU user network, binary-safe
+  file stdio for non-TTY callers and a real guest PTY over the serial relay
+  for interactive terminals (Ctrl+C/signals/resize). Nix M13 functional suite
+  runs inside this backend in CI (`KERNEL_ACCELERATION.md`, `NIX_ENVIRONMENT.md`).
+- **Diagnostics:** `termux doctor --json` adds `seccomp_filter`,
+  `selinux_evaluator`, `android_fast_profile`, `kvm`, `bpf_lsm`,
+  `qemu_img`, `microvm_pty`, `microvm_overlay`;
   `termux policy info|validate|eval` and `termux compatibility report`
   expose packs, simulation classification and the honest coverage matrix.
 
 ## 4. Non-goals kept non-goals (spec §2 compliance)
 
 - No CPU emulation for matching arches (ns backend is native exec).
-- No Docker daemon, VM, KVM, or background service in the execution path.
+- No Docker daemon, resident VM/KVM service, or background daemon in the
+  default execution path; the microVM is an explicit, ephemeral-by-default
+  optional backend.
 - No syscall interception unless the user selects the proot backend.
 - No global host path modification (rootless by design; `/system` is never touched on the host).
 - No security-sandbox claims for Lite mode (see LIMITATIONS.md).

@@ -147,7 +147,7 @@ def build(args):
             if r.returncode != 0:
                 raise RuntimeError(f"rootfs stage copy failed: {r.stderr[-400:]}")
 
-        for rel in ("home", "tmp", "proc", "sys", "run", "dev",
+        for rel in ("home", "tmp", "proc", "sys", "run", "dev", "dev/pts",
                     "data/com.termux/files/home",
                     "data/com.termux/files/usr/tmp",
                     ".microvm-data"):

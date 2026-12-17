@@ -1138,8 +1138,8 @@ def main():
         contexts["aosp_seapp_contexts_lines"] = seapp_lines
         contexts["file_contexts_system_file"] = sys_line
         # Concrete Termux-like app contexts: targetSdk 28 uses untrusted_app_27
-        # with MLS categories assigned per app (levelFrom=all); use the
-        # category pair observed on the physical SM-G781U.
+        # with MLS categories assigned per app (levelFrom=all); use an example
+        # app category pair.
         levels = "s0:c512,c768"
         for target_sdk, domain in rel["domains"]:
             src = f"u:r:{domain}:{levels}"
@@ -1289,12 +1289,12 @@ def main():
             **contexts,
             "termux_app_domain_target_sdk_28": "untrusted_app_27",
             "termux_process_context_example": "u:r:untrusted_app_27:s0:c512,c768",
-            "device_observed_termux_context": "u:r:untrusted_app_27:s0:c12,c259,c512,c768",
+            "device_observed_termux_context": "u:r:untrusted_app_27:s0:<device-app-MCS>",
             "termux_app_data_file_example": "u:object_r:app_data_file:s0:c512,c768",
             "termux_system_file_example": "u:object_r:system_file:s0",
             "derivation_notes": [
                 "domain from private/seapp_contexts: user=_app minTargetSdkVersion=28 domain=untrusted_app_27 type=app_data_file levelFrom=all",
-                "app data labels are assigned with the app's MLS categories (levelFrom=all); c512,c768 is an example pair, device reference observed c12,c259,c512,c768",
+                "app data labels are assigned with the app's MLS categories (levelFrom=all); c512,c768 is an example pair, device reference shows app/package-specific MCS categories (values omitted)",
                 "system_file label from private/file_contexts /system(/.*)?",
             ],
         },

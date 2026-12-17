@@ -4,7 +4,7 @@
 Sources are pinned AOSP Bionic android13-release policy files plus pinned
 Linux UAPI syscall tables. Device-measured deltas for Termux's Android 13
 targetSdk 28 profile come from termux-nix docs/ANDROID-CONSTRAINTS.md and
-dev/device-syscall-probe.py (physical SM-G781U).
+dev/device-syscall-probe.py (physical reference device).
 
 The generated .bpf files contain a struct sock_filter array ready for
 prctl(PR_SET_SECCOMP), so the runtime never compiles policy at startup.
@@ -49,7 +49,7 @@ BPF_RET = 0x06
 SECCOMP_DATA_NR_OFFSET = 0
 SECCOMP_DATA_ARCH_OFFSET = 4
 
-# termux-nix physical device measurement (SM-G781U, Android 13, kernel 4.19,
+# termux-nix physical reference measurement (Android 13, kernel 4.19,
 # aarch64, targetSdk 28, Seccomp: 2). Keep in sync with
 # docs/ANDROID_CONSTRAINTS and termux-nix dev/device-syscall-probe.py.
 DEVICE_LETHAL = [

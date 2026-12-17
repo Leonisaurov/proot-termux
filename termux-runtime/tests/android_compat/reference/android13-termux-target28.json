@@ -1,10 +1,9 @@
 {
   "schema": 1,
-  "id": "android13-termux-target28-physical-sm-g781u",
-  "description": "Reference semantics for the Termux app on a physical SM-G781U (Android 13, API 33, targetSdk 28, kernel 4.19.113, aarch64, SELinux Enforcing, Seccomp 2). Evidence: termux-nix docs/ANDROID-CONSTRAINTS.md, docs/PATCHES.md (0007), dev/device-syscall-probe.py.",
+  "id": "android13-termux-target28-physical-reference",
+  "description": "Reference semantics for the Termux app on a physical Android 13 reference device (API 33, targetSdk 28, kernel 4.19.113, aarch64, SELinux Enforcing, Seccomp 2). Evidence: termux-nix docs/ANDROID-CONSTRAINTS.md, docs/PATCHES.md (0007), dev/device-syscall-probe.py, and termux-runtime TX physical-device validation. Device model/serial/fingerprint are intentionally not recorded.",
   "arch": "aarch64",
   "device": {
-    "model": "SM-G781U",
     "android_release": "13",
     "android_api": 33,
     "target_sdk": 28,
@@ -15,29 +14,218 @@
     "process": "com.termux app uid"
   },
   "cases": {
-    "openat2": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list; Nix M11 patch 0007"},
-    "fchmodat2": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list; Nix M11 patch 0007"},
-    "clone3": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
-    "open_tree": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
-    "move_mount": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
-    "landlock_create_ruleset": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
-    "landlock_add_rule": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
-    "landlock_restrict_self": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
-    "epoll_pwait2": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
-    "io_uring_setup": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
-    "rseq": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
-    "futex_waitv": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md lethal list"},
-    "close_range": {"class": "seccomp-graceful", "expected": {"result": "not_killed"}, "device_observed_errno": 38, "kernel_dependent": true, "confidence": "verified-device", "evidence": "close_range is allowlisted by AOSP Bionic (SECCOMP_ALLOWLIST_COMMON.TXT); the device Linux 4.19 kernel lacks the syscall and returned ENOSYS. On newer kernels the allowlisted syscall can succeed; profile -kernel419 emulates the 4.19 ENOSYS gap."},
-    "statx": {"class": "seccomp-graceful", "expected": {"result": "not_killed"}, "confidence": "measured-device-not-killed", "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"},
-    "memfd_create": {"class": "seccomp-graceful", "expected": {"result": "not_killed"}, "confidence": "measured-device-not-killed", "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"},
-    "copy_file_range": {"class": "seccomp-graceful", "expected": {"result": "not_killed"}, "confidence": "measured-device-not-killed", "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"},
-    "membarrier": {"class": "seccomp-graceful", "expected": {"result": "not_killed"}, "confidence": "measured-device-not-killed", "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"},
-    "capget": {"class": "seccomp-graceful", "expected": {"result": "not_killed"}, "confidence": "measured-device-not-killed", "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"},
-    "renameat2": {"class": "seccomp-graceful", "expected": {"result": "not_killed"}, "confidence": "measured-device-not-killed", "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"},
-    "pidfd_open": {"class": "seccomp-graceful", "expected": {"result": "not_killed"}, "device_observed": {"result": "ok", "note": "physical 2026-12-17 run returned a valid fd (3): vendor Linux 4.19.113 backported pidfd_open (syscall 434)"}, "kernel_dependent": true, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md graceful group; allowlisted by AOSP SYSCALLS.TXT; absent from generic Linux 4.19 (added 5.3) so kernel419 profile returns ENOSYS, while this vendor 4.19 kernel backported it; close_range remained ENOSYS (38) on the same device"},
-    "hardlink": {"class": "selinux", "expected": {"result": "error", "errno": 13}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md and PATCHES.md: link(2) EACCES under untrusted_app/SELinux"},
-    "symlink": {"class": "fra", "expected": {"result": "ok"}, "confidence": "verified-device", "evidence": "ANDROID-CONSTRAINTS.md: symlinks OK on device"},
-    "m11_rev1": {"class": "seccomp-lethal", "expected": {"result": "signal", "signal": 31}, "confidence": "verified-device", "evidence": "termux-nix ci/android-seccomp.sh rev1 must die by SIGSYS under Android seccomp"},
-    "m11_rev2": {"class": "regression", "expected": {"result": "ok"}, "confidence": "verified-device", "evidence": "Nix 2.36 patched 0007 succeeds (rev2 rc=0 in ci/android-seccomp.sh)"}
+    "openat2": {
+      "class": "seccomp-lethal",
+      "expected": {
+        "result": "signal",
+        "signal": 31
+      },
+      "confidence": "verified-device",
+      "evidence": "ANDROID-CONSTRAINTS.md lethal list; Nix M11 patch 0007"
+    },
+    "fchmodat2": {
+      "class": "seccomp-lethal",
+      "expected": {
+        "result": "signal",
+        "signal": 31
+      },
+      "confidence": "verified-device",
+      "evidence": "ANDROID-CONSTRAINTS.md lethal list; Nix M11 patch 0007"
+    },
+    "clone3": {
+      "class": "seccomp-lethal",
+      "expected": {
+        "result": "signal",
+        "signal": 31
+      },
+      "confidence": "verified-device",
+      "evidence": "ANDROID-CONSTRAINTS.md lethal list"
+    },
+    "open_tree": {
+      "class": "seccomp-lethal",
+      "expected": {
+        "result": "signal",
+        "signal": 31
+      },
+      "confidence": "verified-device",
+      "evidence": "ANDROID-CONSTRAINTS.md lethal list"
+    },
+    "move_mount": {
+      "class": "seccomp-lethal",
+      "expected": {
+        "result": "signal",
+        "signal": 31
+      },
+      "confidence": "verified-device",
+      "evidence": "ANDROID-CONSTRAINTS.md lethal list"
+    },
+    "landlock_create_ruleset": {
+      "class": "seccomp-lethal",
+      "expected": {
+        "result": "signal",
+        "signal": 31
+      },
+      "confidence": "verified-device",
+      "evidence": "ANDROID-CONSTRAINTS.md lethal list"
+    },
+    "landlock_add_rule": {
+      "class": "seccomp-lethal",
+      "expected": {
+        "result": "signal",
+        "signal": 31
+      },
+      "confidence": "verified-device",
+      "evidence": "ANDROID-CONSTRAINTS.md lethal list"
+    },
+    "landlock_restrict_self": {
+      "class": "seccomp-lethal",
+      "expected": {
+        "result": "signal",
+        "signal": 31
+      },
+      "confidence": "verified-device",
+      "evidence": "ANDROID-CONSTRAINTS.md lethal list"
+    },
+    "epoll_pwait2": {
+      "class": "seccomp-lethal",
+      "expected": {
+        "result": "signal",
+        "signal": 31
+      },
+      "confidence": "verified-device",
+      "evidence": "ANDROID-CONSTRAINTS.md lethal list"
+    },
+    "io_uring_setup": {
+      "class": "seccomp-lethal",
+      "expected": {
+        "result": "signal",
+        "signal": 31
+      },
+      "confidence": "verified-device",
+      "evidence": "ANDROID-CONSTRAINTS.md lethal list"
+    },
+    "rseq": {
+      "class": "seccomp-lethal",
+      "expected": {
+        "result": "signal",
+        "signal": 31
+      },
+      "confidence": "verified-device",
+      "evidence": "ANDROID-CONSTRAINTS.md lethal list"
+    },
+    "futex_waitv": {
+      "class": "seccomp-lethal",
+      "expected": {
+        "result": "signal",
+        "signal": 31
+      },
+      "confidence": "verified-device",
+      "evidence": "ANDROID-CONSTRAINTS.md lethal list"
+    },
+    "close_range": {
+      "class": "seccomp-graceful",
+      "expected": {
+        "result": "not_killed"
+      },
+      "device_observed_errno": 38,
+      "kernel_dependent": true,
+      "confidence": "verified-device",
+      "evidence": "close_range is allowlisted by AOSP Bionic (SECCOMP_ALLOWLIST_COMMON.TXT); the device Linux 4.19 kernel lacks the syscall and returned ENOSYS. On newer kernels the allowlisted syscall can succeed; profile -kernel419 emulates the 4.19 ENOSYS gap."
+    },
+    "statx": {
+      "class": "seccomp-graceful",
+      "expected": {
+        "result": "not_killed"
+      },
+      "confidence": "measured-device-not-killed",
+      "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"
+    },
+    "memfd_create": {
+      "class": "seccomp-graceful",
+      "expected": {
+        "result": "not_killed"
+      },
+      "confidence": "measured-device-not-killed",
+      "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"
+    },
+    "copy_file_range": {
+      "class": "seccomp-graceful",
+      "expected": {
+        "result": "not_killed"
+      },
+      "confidence": "measured-device-not-killed",
+      "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"
+    },
+    "membarrier": {
+      "class": "seccomp-graceful",
+      "expected": {
+        "result": "not_killed"
+      },
+      "confidence": "measured-device-not-killed",
+      "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"
+    },
+    "capget": {
+      "class": "seccomp-graceful",
+      "expected": {
+        "result": "not_killed"
+      },
+      "confidence": "measured-device-not-killed",
+      "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"
+    },
+    "renameat2": {
+      "class": "seccomp-graceful",
+      "expected": {
+        "result": "not_killed"
+      },
+      "confidence": "measured-device-not-killed",
+      "evidence": "ANDROID-CONSTRAINTS.md graceful group; exact return/errno not recorded"
+    },
+    "pidfd_open": {
+      "class": "seccomp-graceful",
+      "expected": {
+        "result": "not_killed"
+      },
+      "device_observed": {
+        "result": "ok",
+        "note": "physical 2026-12-17 run returned a valid fd (3): vendor Linux 4.19.113 backported pidfd_open (syscall 434)"
+      },
+      "kernel_dependent": true,
+      "confidence": "verified-device",
+      "evidence": "ANDROID-CONSTRAINTS.md graceful group; allowlisted by AOSP SYSCALLS.TXT; absent from generic Linux 4.19 (added 5.3) so kernel419 profile returns ENOSYS, while this vendor 4.19 kernel backported it; close_range remained ENOSYS (38) on the same device"
+    },
+    "hardlink": {
+      "class": "selinux",
+      "expected": {
+        "result": "error",
+        "errno": 13
+      },
+      "confidence": "verified-device",
+      "evidence": "ANDROID-CONSTRAINTS.md and PATCHES.md: link(2) EACCES under untrusted_app/SELinux"
+    },
+    "symlink": {
+      "class": "fra",
+      "expected": {
+        "result": "ok"
+      },
+      "confidence": "verified-device",
+      "evidence": "ANDROID-CONSTRAINTS.md: symlinks OK on device"
+    },
+    "m11_rev1": {
+      "class": "seccomp-lethal",
+      "expected": {
+        "result": "signal",
+        "signal": 31
+      },
+      "confidence": "verified-device",
+      "evidence": "termux-nix ci/android-seccomp.sh rev1 must die by SIGSYS under Android seccomp"
+    },
+    "m11_rev2": {
+      "class": "regression",
+      "expected": {
+        "result": "ok"
+      },
+      "confidence": "verified-device",
+      "evidence": "Nix 2.36 patched 0007 succeeds (rev2 rc=0 in ci/android-seccomp.sh)"
+    }
   }
 }

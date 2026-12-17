@@ -7,6 +7,62 @@ y sesiones. Mantener actualizado con cada avance real.
 
 - Motor de compatibilidad Android independiente del backend (`fast`/ns
   nativo, `hybrid`/PRoot, `kernel` opcional, `microvm` opcional).
+
+## Cierre técnico v0.2.0 (2026-12-17)
+
+- **Auditoría final**: revisados todos los cambios de la rama respecto a
+  `main` (85 archivos), incluyendo CLI, backend fast/ns, PRoot híbrido,
+  microVM, shim libselinux, packs de políticas, workflows y documentación.
+  Se corrigieron los problemas reales de esta fase (PTY/overlay/red/Nix,
+  mensajes de estado, desinstalación segura, sanitización de identificadores
+  del dispositivo, contradicciones documentales y tests offline). No se
+  hicieron refactorizaciones amplias del núcleo PRoot.
+- **MicroVM**:
+  - PTY interactiva real: `init.c` monta `devpts` antes de cargar la política,
+    crea un par PTY en el dominio `untrusted_app_27`, usa
+    `/dev/trvm-console` (label `owntty_device`) como relé serie, `setsid`/
+    `TIOCSCTTY`, modo raw en el host, Ctrl+C/SIGINT real, Ctrl+D y job
+    control; `SIGWINCH` del host se traduce a marcador fuera de banda y
+    `TIOCSWINSZ` en el invitado. `run-microvm.py` activa PTY automáticamente
+    cuando stdin/stdout son TTYs (`--pty`/`--no-pty`); el modo archivo sigue
+    siendo byte-exacto para no-TTY. `termux shell --profile android
+    --fidelity microvm` funciona interactivo.
+  - Rootfs escribible: overlay qcow2 copy-on-write por invocación (efímero por
+    defecto, imagen base reutilizable/read-only); `--persistent-overlay FILE`
+    conserva estado seleccionado; sin `qemu-img` se reporta
+    `writable_rootfs=false` y no se finge escritura. Campo `max_rss_kb` en el
+    JSON del runner.
+  - Red opcional `--network`: QEMU user networking 10.0.2.0/24, gateway
+    10.0.2.2, DNS 10.0.2.3, interfaz virtio-net estática configurada antes de
+    cargar la política y `resolv.conf` del invitado.
+  - Kernel 6.6 con `VIRTIO_NET`, `UNIX98_PTYS` y `DEVPTS_MULTIPLE_INSTANCES`
+    además de SELinux/EXT4_FS_SECURITY/VIRTIO ya existentes.
+  - Pruebas microVM ampliadas de 16 a **20** (overlay efímero, persistencia
+    opcional, PTY input/Ctrl+C exit 42, resize 40x120); `microvm_pty_test.py`
+    reproduce los casos PTY con un PTY real del host.
+- **Termux Nix M13**: suite funcional ampliada con `nix flake show termux`,
+  `nix build termux#hello` (reutilización de store firmado), `nix shell
+  termux#hello --command hello`, ciclo `nix profile add/list/remove/rollback`
+  en perfil desechable y `pkg rollback`. Nuevo job CI
+  `nix-functional-microvm-x86_64` ejecuta la misma suite dentro del backend
+  microVM con overlay escribible y `--network` (reporte `backend=microvm`),
+  separado del workflow Nix de PRoot.
+- **CLI/UX**: `termux update`, `termux uninstall --yes` con validación de
+  ruta, `termux doctor` informa PTY/overlay/`qemu-img`, `termux microvm
+  status` describe consola/overlay/red, opciones `--persistent-overlay` y
+  `--network` en `run`/`microvm run`; ayuda y README reescritos para usuario
+  nuevo (instalación, backends, microVM, Nix, fidelidad, límites).
+- **Privacidad/docs**: eliminados modelo/identificadores y categorías MCS
+  exactas del dispositivo físico de README/docs/referencia/manifests; la
+  referencia física queda genérica y reutilizable. Contradicciones de
+  rootfs read-only/PTY obsoletas corregidas en `COMPATIBILITY`,
+  `KERNEL_ACCELERATION`, `LIMITATIONS`, `ANDROID_COMPAT_ENGINE`,
+  `SELINUX_CONTEXT_RESOLUTION`.
+- **Rendimiento**: comparativa de cierre en `BENCHMARKS.md` (nativo, fast ns,
+  fast Android, +SELinux sim, PRoot, microVM KVM local con boot/`prep_ms`/
+  RSS/almacenamiento y microbench de filesystem); TCG sigue etiquetado
+  `HOST_LIMITATION` y no se presenta como KVM.
+- **CI de cierre**: ver tabla de RUN_IDs al final de este documento.
 - Seccomp nativo fiel a AOSP/Bionic + diferencias de versión de kernel.
 - Evaluador SELinux en espacio de usuario sobre libsepol y policy packs
   auténticos de AOSP (simulación explícita; enforcing real solo en microVM).
@@ -84,7 +140,7 @@ y sesiones. Mantener actualizado con cada avance real.
 
 ### Termux Nix M11 y seccomp
 
-- Referencia física SM-G781U (Android 13/API 33, targetSdk 28, kernel 4.19,
+- Referencia física Android 13 (API 33, targetSdk 28, kernel 4.19,
   aarch64, SELinux Enforcing, `Seccomp: 2`).
 - 12 syscalls letales medidos (SIGSYS): `openat2`, `fchmodat2`, `clone3`,
   `open_tree`, `move_mount`, `landlock_create_ruleset`/`add_rule`/
@@ -250,7 +306,7 @@ y sesiones. Mantener actualizado con cada avance real.
   version/eval si está instalado) + policy checks (TRCX/TRDC/libsepol) y
   matriz VERIFIED_KERNEL/VERIFIED_SIMULATION/POLICY_EVALUATED/APPROXIMATE/
   UNSUPPORTED/HOST_LIMITATION/NOT_TESTED. Física `NOT_TESTED` (sin acceso a
-  dispositivo en esta ejecución; referencia SM-G781U documentada).
+  dispositivo en esta ejecución; referencia física documentada).
 - Local base rootfs (sin Nix): `ns-fast` 10 PASS/1 UNSUPPORTED(SELinux)/3
   NOT_TESTED; `ns-fast-selinux-sim` 10 PASS/1 VERIFIED_SIMULATION/3 NOT_TESTED;
   `proot-android` 10 PASS/1 UNSUPPORTED/3 NOT_TESTED; `microvm` 10 PASS/1
@@ -439,7 +495,7 @@ y sesiones. Mantener actualizado con cada avance real.
   detecta `adb devices`; sin dispositivo autorizado (estado actual) escribe
   `classification:"NOT_TESTED"` sin tocar nada; con serie autorizada empuja el
   probe raw-syscall al home de Termux vía `run-as` y compara la referencia
-  SM-G781U. **Device actual: VERIFIED_DEVICE vía TX (ver sección siguiente).**
+  referencia física documentada. **Device actual: VERIFIED_DEVICE vía TX (ver sección siguiente).**
 
 ### Dispositivo físico real vía TX (2026-12-17)
 

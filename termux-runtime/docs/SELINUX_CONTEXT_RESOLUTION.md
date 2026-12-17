@@ -279,9 +279,11 @@ Observed on an authorized physical Android 13/API 33 aarch64 device
   single mount context: `/system` targets keep `system_*`/`system_linker_exec`
   types, Termux app-data files carry `app_data_file` with the app MCS level,
   control files are `shell_data_file`, and device nodes carry their AOSP
-  `*_device` labels. Files created at runtime on the ephemeral ext4 data image
-  inherit their label through ext4/SELinux transitions; the read-only rootfs
-  is not relabeled at runtime. See `KERNEL_ACCELERATION.md`.
+  `*_device` labels (the PTY relay uses `/dev/trvm-console` labeled
+  `owntty_device`, allowed to `untrusted_app_27`). Files created at runtime on
+  the writable rootfs qcow2 overlay or ephemeral ext4 data image inherit their
+  label through ext4/SELinux transitions; the base rootfs image is never
+  relabeled in place. See `KERNEL_ACCELERATION.md`.
 - `termux-context batch` delivers the same TRCX contextual resolution in one
   process for ordered `(mode, path)` lines (used by the rootfs image builder)
   and `test_selinux_context.sh` now cross-checks 155 TRDC masks against live

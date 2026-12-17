@@ -65,7 +65,7 @@ used to require TX explicitly.
 ## Reference semantics
 
 `tests/android_compat/reference/android13-termux-target28.json` encodes the
-physical SM-G781U measurements (Android 13, API 33, targetSdk 28, kernel
+physical reference measurements (Android 13, API 33, targetSdk 28, kernel
 4.19.113, aarch64, `untrusted_app_27`, SELinux Enforcing, `Seccomp: 2`):
 
 - 12 lethal syscalls (plus the `m11_rev1` probe) -> SIGSYS (signal 31);
@@ -136,7 +136,7 @@ backends and records the capability classification matrix:
 - `HOST_LIMITATION` — runner lacks unprivileged user namespaces (all fast
   guest cases reported explicitly, never PASS);
 - `NOT_TESTED` — Nix binary absent in that rootfs, seccomp covered by probe,
-  physical device not accessed in that run (documented SM-G781U reference).
+  physical device not accessed in that run (documented physical reference).
 - `FAIL` only for unexpected mismatches in non-SELinux cases.
 
 `--microvm-image DIR` adds the microVM environment (exec mode in the CI

@@ -130,18 +130,21 @@
     disabled (`unprivileged_bpf_disabled=2`, `bpf(BPF_PROG_LOAD)` EPERM even
     inside a user namespace), classified `HOST_LIMITATION`. The QEMU/Linux
     6.6 microVM (x86_64 and aarch64 images) supports smoke and exec mode:
-    arbitrary Termux Bionic commands via a read-only labeled ext4 rootfs
-    (per-inode AOSP xattrs, uid 10001, no guest user namespace), ephemeral
-    ext4 control/data images, argv/env/cwd/stdin/stdout/stderr, exit/signal
-    status, timeout/cleanup, TRBP seccomp profiles, and kernel SELinux
-    enforcing from boot (`enforcing=1` without a permissive post-load setup
-    window); `--fidelity microvm` uses it directly. Limits: rootfs is
-    read-only (Nix/pkg installation needs a writable env/backend); file-based
-    stdio is non-TTY and delivered after command completion (no interactive
-    PTY/streaming channel); aarch64 is TCG-functional in CI; no QEMU RAM
-    snapshots/persistent sessions (evaluated; ephemeral default kept); TCG is
-    labelled `HOST_LIMITATION`; `--fidelity kernel` fails closed. See
-    `KERNEL_ACCELERATION.md`.
+    arbitrary Termux Bionic commands via a labeled ext4 rootfs (per-inode
+    AOSP xattrs, uid 10001, no guest user namespace) behind a writable qcow2
+    overlay (ephemeral default; optional `--persistent-overlay FILE`),
+    ephemeral ext4 control/data images, argv/env/cwd, binary-safe file stdio
+    for non-TTY callers, a real interactive guest PTY over the serial relay
+    for TTY callers (input, Ctrl+C/SIGINT, resize/SIGWINCH), optional `--network`
+    QEMU user networking, exit/signal status, timeout/cleanup, TRBP seccomp
+    profiles, and kernel SELinux enforcing from boot (`enforcing=1` without a
+    permissive post-load setup window); `--fidelity microvm` uses it directly
+    and Nix M13 runs inside the backend in CI. Limits: no QEMU RAM
+    snapshots/resident session (persistent rootfs state is overlay-only);
+    aarch64 is TCG-functional in CI; TCG is labelled `HOST_LIMITATION`; the
+    file-based stdio path (non-TTY) is delivered after completion, while
+    interactive TTY callers use the PTY relay; `--fidelity kernel` fails
+    closed. See `KERNEL_ACCELERATION.md`.
 23. **Hybrid PRoot seccomp fast path is conditional.** It is enabled only
     when `/proc/self/status` reports `Seccomp: 0`; with a stacked host
     seccomp filter PRoot keeps the full ptrace path so extension emulation is

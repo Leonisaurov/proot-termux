@@ -128,6 +128,35 @@ bash termux-runtime/tests/bench_backends.sh
 python3 termux-runtime/tests/bench_compat.py --reps 15
 ```
 
+### Closeout backend comparison (2026-12-17, local x86_64 host + KVM)
+
+Measured on the same Linux 7.3.8 x86_64 host, unprivileged user, existing
+provisioned rootfs, local KVM available; p50 of 5 runs except microVM boot/RSS
+(local KVM image, Linux 6.6 guest). This is orientation, not a universal
+hardware claim; CI TCG values are functional only and are never used as
+performance results.
+
+| Backend / workload | Startup or boot | Execution / syscall / memory |
+|---|---:|---|
+| Host native `/bin/true` | 0.83 ms | reference |
+| Fast ns direct launcher (`bench-compat`: 9-15 reps) | 13.95 ms cold / 14.86 ms with seccomp | guest `stat` 1.50 µs, `open+close` 3.64 µs, `getpid` 0.48 µs; RSS small (no resident process) |
+| Fast ns CLI (`termux run -- true`) | 36.0 ms | includes Bash CLI parsing + namespace/profile |
+| Fast Android profile (`--profile android --fidelity fast -- true`) | 39.2 ms | seccomp + app uid + fs isolation + getprop |
+| Fast Android + `--selinux simulated` | 42.5 ms | +8.4% vs fast in this run; TRCX lookup ~3.2 µs, TRDC ~0.15 µs, libsepol AOSP eval ~15-16 ms one-shot |
+| Hybrid PRoot CLI (`--backend proot -- true`) | 60.2 ms | `bench_backends`: stat 36.94 µs (~18.7× ns), read 60.72 µs (~7.5× ns); no seccomp/SELinux pack enforcement |
+| MicroVM QEMU/KVM x86_64 (`true`) | prep 67.9 ms + boot 1011.6 ms | QEMU max RSS ~141 MB; guest probe `stat` 1325 ns/op, `open+close` 2607 ns/op, `getpid` 251 ns/op; base image 575 MB sparse (296 MB allocated) + kernel 10.4 MB + initrd 606 KB; ephemeral qcow2/data/ctl images deleted after run |
+| MicroVM QEMU/TCG CI | 2-5 s functional smoke | `HOST_LIMITATION`; never presented as KVM performance |
+
+Interpretation: fast ns is the lightweight default; PRoot remains the
+portability fallback and pays ptrace costs; simulated SELinux adds a small
+opt-in startup cost; microVM pays ~1 s KVM boot + ~140 MB QEMU RSS for real
+kernel SELinux/seccomp fidelity, while guest filesystem syscalls remain close
+to host-native. MicroVM persistence is opt-in via a qcow2 overlay whose size
+grows with written blocks (base images are reused, never copied per run).
+Reproduce the microVM part with `tests/test_microvm_exec.sh` (JSON `prep_ms`,
+`boot_ms`, `max_rss_kb`) and the host/fast/PRoot part with
+`tests/bench_compat.py --reps 15`.
+
 ### Audit 2026-12-17 (priorities 1/2/5/7/9): microVM redesign and fast backend
 
 The microVM redesign (labeled ext4 block images, enforcing from boot, no user
