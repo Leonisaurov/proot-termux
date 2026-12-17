@@ -77,6 +77,8 @@ y sesiones. Mantener actualizado con cada avance real.
 | `49988529300` | Termux runtime microVM image | **PASS x86_64 + aarch64**: smoke `enforce_boot=1` (`boot_ms` TCG 2.33 s / 5.22 s, `prep_ms` 93/44 ms), 16/16 exec tests en ambas, per-inode labels, seccomp, señales/cleanup y corpus microVM 10 PASS/1 VERIFIED_KERNEL/3 NOT_TESTED (corpus aarch64 aún sin `microvm` por binario QEMU hardcodeado) |
 | `49989108068` | Android compatibility engine | **PASS 6/6** (commit `e6f86c500e`; corpus `microvm` arreglado para QEMU aarch64) |
 | `49989108226` | Termux runtime microVM image | **PASS x86_64 + aarch64** final: smoke `enforce_boot=1`, **16/16** tests exec en ambas, corpus con `microvm` PASS 10 / `VERIFIED_KERNEL` 1 / `NOT_TESTED` 3 también en aarch64 (`failed=false`), fast envs `HOST_LIMITATION` 14/14 |
+| `50003506358` | Android compatibility engine | **PASS 6/6** (commit `858c411a56`): validación TX/dispositivo físico, shim status device-compatible (`mls=0`, `enforce=-1`), casos `nix_*`/`NOT_APPLICABLE`, regresiones offline 39/39 |
+| `50003506414` | Termux runtime microVM image | **PASS x86_64 + aarch64** (commit `858c411a56`): 16/16 exec tests en ambas, corpus microVM con casos `nix_*` en `NOT_TESTED` (rootfs APT sin Nix), smoke enforcing=1 y artefactos subidos |
 
 ## Hallazgos verificados
 
@@ -514,6 +516,10 @@ y sesiones. Mantener actualizado con cada avance real.
   reportan `HOST_LIMITATION` 14/14. Validación local adicional aarch64 con el
   `Image`/`initrd.gz` descargados y probe clang: `RESULT name=close_range rc=0
   errno=0`, contexto `untrusted_app_27`, `enforce_boot=1`, perfil aarch64.
+- CI posterior a la validación física: compat `50003506358` **PASS 6/6** y
+  microVM `50003506414` **PASS x86_64 + aarch64** (16/16 exec tests en ambas,
+  corpus con `nix_*` = `NOT_TESTED` en rootfs APT sin Nix); sin regresiones
+  por los cambios de shim/corpus/runner físico.
 - Compat engine `49989108068` **PASS 6/6** (commit `e6f86c500e`): 48/48
   `test_selinux_context.sh`, 155 decisiones TRDC/libsepol, shim simulado
   ampliado, packs AOSP 13/14, matriz de arquitecturas `49982427554` 4/4.
