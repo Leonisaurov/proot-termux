@@ -333,6 +333,7 @@ static void write_result(int exit_code, int sig, const char *ctx, int err) {
 
 static void stage3_exec(void) {
     char ctx[256];
+    char ack;
     struct request req;
     unsigned char *reqbuf = NULL;
     size_t reqlen = 0;
@@ -345,6 +346,14 @@ static void stage3_exec(void) {
         write_result(127, 0, ctx, EACCES);
         _exit(2);
     }
+    /* Match Android's zygote child: drop to the app UID in the zygote domain,
+     * then dyntransition into the app domain. Enforcing is enabled by the
+     * init-domain parent only after this child reports the verified context
+     * (the app UID cannot write selinuxfs/enforce itself). */
+    if (setresgid(10001, 10001, 10001) != 0 || setresuid(10001, 10001, 10001) != 0) {
+        write_result(127, 0, ctx, errno);
+        _exit(3);
+    }
     if (write_file_str_nul("/proc/self/attr/current", APP_CONTEXT, 1) < 0) {
         write_result(127, 0, ctx, errno);
         _exit(3);
@@ -355,13 +364,15 @@ static void stage3_exec(void) {
         _exit(4);
     }
     logmsg("MICROVM_APP_CONTEXT context=%s\n", ctx);
-    /* Switch the whole kernel to enforcing. This write is checked while still
-     * permissive by design (same as Android init's enforcing switch); every
-     * subsequent file/exec operation is mediated by SELinux in enforcing mode. */
-    if (write_file_str_nul("/sys/enforce", "1", 0) < 0) {
+    /* Signal the parent init-domain process that the app context is active,
+     * then wait for it to switch the kernel to enforcing (fd 10 ready, fd 11
+     * go; no CLOEXEC so they survive exec). */
+    if (write_all_fd(10, "R", 1) != 0 || read(11, &ack, 1) != 1) {
         write_result(127, 0, ctx, errno);
         _exit(5);
     }
+    close(10);
+    close(11);
 
     reqbuf = read_file_alloc(REQUEST_PATH, &reqlen);
     if (!reqbuf || parse_request(reqbuf, reqlen, &req) != 0) {
@@ -497,15 +508,36 @@ static void stage2_exec_parent(void) {
     if (chroot(ROOTFS_DIR) != 0) die_msg("chroot_rootfs");
     if (chdir("/") != 0) die_msg("chdir_rootfs");
 
+    int ready_pipe[2], go_pipe[2];
+    if (pipe(ready_pipe) != 0 || pipe(go_pipe) != 0) die_msg("pipe");
     pid = fork();
     if (pid < 0) die_msg("fork");
     if (pid == 0) {
-        /* Drop to the Android app UID before the zygote/domain transition. */
-        if (setresgid(10001, 10001, 10001) != 0) _exit(20);
-        if (setresuid(10001, 10001, 10001) != 0) _exit(21);
+        close(ready_pipe[0]);
+        close(go_pipe[1]);
+        if (dup2(ready_pipe[1], 10) < 0 || dup2(go_pipe[0], 11) < 0) _exit(20);
+        if (ready_pipe[1] != 10 && ready_pipe[1] != 11) close(ready_pipe[1]);
+        if (go_pipe[0] != 10 && go_pipe[0] != 11) close(go_pipe[0]);
         execl("/run/zygote_exec", "zygote_exec", "--stage3-exec", (char *)NULL);
         _exit(7);
     }
+    close(ready_pipe[1]);
+    close(go_pipe[0]);
+    {
+        char rbuf;
+        ssize_t rn;
+        do { rn = read(ready_pipe[0], &rbuf, 1); } while (rn < 0 && errno == EINTR);
+        if (rn == 1) {
+            if (write_file_str_nul("/sys/enforce", "1", 0) < 0)
+                logmsg("MICROVM_ERROR stage=init what=enforce_write errno=%d\n", errno);
+            else if (write_all_fd(go_pipe[1], "G", 1) != 0)
+                logmsg("MICROVM_ERROR stage=init what=enforce_ack errno=%d\n", errno);
+        } else {
+            logmsg("MICROVM_ERROR stage=init what=ready_read errno=%d\n", errno);
+        }
+    }
+    close(ready_pipe[0]);
+    close(go_pipe[1]);
     do {
         waited = waitpid(pid, &status, 0);
     } while (waited < 0 && errno == EINTR);
