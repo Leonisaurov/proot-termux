@@ -97,6 +97,90 @@ def validate_bpf_header(path):
     return True, f"version=1 primary=0x{primary:x} secondary=0x{secondary:x} insns={count}"
 
 
+def parse_env_plan(path):
+    out = {}
+    with open(path) as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            out[k] = v
+    return out
+
+
+def eval_policy(evaluator, policy_path, source, target, klass, perms):
+    import subprocess
+    cmd = [evaluator, "eval", "--policy", policy_path, "--source", source,
+           "--target", target, "--class", klass]
+    for p in perms:
+        cmd += ["--perm", p]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode == 2:
+        return None, r.stderr.strip() or r.stdout.strip()
+    try:
+        data = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        return None, "non-JSON evaluator output"
+    return {e["name"]: bool(e["allowed"]) for e in data.get("perms", [])}, None
+
+
+def validate_selinux_decisions(m, d, policy_path, evaluator):
+    errors = 0
+    plan_path = os.path.join(d, "backend-plan.env")
+    if os.path.isfile(plan_path) and isinstance(m.get("decisions"), dict):
+        plan = parse_env_plan(plan_path)
+        sdk = str(plan.get("SELINUX_TARGET_SDK", ""))
+        dec = m["decisions"].get(sdk, {}).get("decisions", {})
+        checks = [
+            ("SELINUX_HARDLINK_APP_DATA_DENY",
+             dec.get("app_data_file:file", {}).get("link") is False),
+            ("SELINUX_EXECUTE_APP_DATA_ALLOWED",
+             dec.get("app_data_file:file", {}).get("execute_no_trans") is True),
+            ("SELINUX_READ_SYSTEM_FILE_ALLOWED",
+             dec.get("system_file:file", {}).get("read") is True),
+            ("SELINUX_WRITE_APP_DATA_ALLOWED",
+             dec.get("app_data_file:file", {}).get("write") is True),
+        ]
+        for key, expected in checks:
+            got = plan.get(key) == "1"
+            if got != expected:
+                print(f"FAIL: {m.get('id')}: backend plan {key}={plan.get(key)} inconsistent with manifest decisions")
+                errors += 1
+        if plan.get("SELINUX_POLICY_SHA256") != m.get("sha256"):
+            print(f"FAIL: {m.get('id')}: backend plan policy sha256 mismatch")
+            errors += 1
+        elif errors == 0:
+            print(f"PASS: {m.get('id')}: backend plan matches manifest decisions (targetSdk {sdk})")
+    if evaluator and os.access(evaluator, os.X_OK) and isinstance(m.get("decisions"), dict):
+        for sdk, info in sorted(m["decisions"].items()):
+            source = info["context"]
+            domain = info["domain"]
+            ok = True
+            for key, expected in info["decisions"].items():
+                tname, klass = key.split(":")
+                if tname == "app_data_file":
+                    # context levels are shared; transform domain type to file label
+                    level = info["context"].split(":", 3)[-1]
+                    target = f"u:object_r:app_data_file:{level}"
+                else:
+                    target = "u:object_r:system_file:s0"
+                allowed, err = eval_policy(evaluator, policy_path, source, target, klass, list(expected.keys()))
+                if allowed is None:
+                    print(f"FAIL: {m.get('id')}: evaluator error for targetSdk {sdk} {key}: {err}")
+                    ok = False
+                    break
+                if allowed != expected:
+                    print(f"FAIL: {m.get('id')}: manifest decisions differ from evaluator for sdk={sdk} {key}: {allowed} != {expected}")
+                    ok = False
+                    break
+            if ok:
+                print(f"PASS: {m.get('id')}: evaluator reproduces all manifest decisions for targetSdk {sdk} ({domain})")
+            else:
+                errors += 1
+    return errors
+
+
 def cmd_validate(args):
     errors = 0
     if args.seccomp_dir:
@@ -149,6 +233,7 @@ def cmd_validate(args):
                     continue
                 print(f"PASS: {m.get('id')}: policy sha256 ok ({actual[:16]}...), "
                       f"classification={m.get('classification')}")
+                errors += validate_selinux_decisions(m, d, policy_path, args.evaluator)
             else:
                 print(f"PASS: {m.get('id')}: manifest sha256 present (policy path external/not included)")
     if args.evaluator and os.access(args.evaluator, os.X_OK) and args.selinux_dir:

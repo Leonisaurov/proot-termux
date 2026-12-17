@@ -40,6 +40,7 @@ STORAGE_ACCESS="rw"
 PROOT_LANDLOCK_ISOLATED=0
 PROOT_QEMU_DISABLED=0     # 1 = the kernel runs the guest natively; no -q QEMU
 ANDROID_SELINUX="off"
+ANDROID_SELINUX_PLAN_ID=""
 ANDROID_FAST_ISOLATED=0
 ANDROID_FAST_PROFILE=""
 ANDROID_FAST_PROFILE_ID=""
@@ -1489,6 +1490,7 @@ cmd_run() {
   local limit_cpu="" limit_mem="" limit_fd="" limit_proc="" android_profile=0
   local android_api_level=35 android_api_level_explicit=0
   local android_fidelity="" android_fidelity_resolved="" android_selinux=""
+  local android_kernel="host"
   local -a resource_limits=()
   local args=()
   while [ $# -gt 0 ]; do
@@ -1508,6 +1510,8 @@ cmd_run() {
       --fidelity=*) android_fidelity="${1#--fidelity=}"; shift;;
       --selinux) [ $# -ge 2 ] || { bad "--selinux needs a value (off|simulated|real)"; return 2; }; android_selinux="$2"; shift 2;;
       --selinux=*) android_selinux="${1#--selinux=}"; shift;;
+      --android-kernel) [ $# -ge 2 ] || { bad "--android-kernel needs a value (host|4.19)"; return 2; }; android_kernel="$2"; shift 2;;
+      --android-kernel=*) android_kernel="${1#--android-kernel=}"; shift;;
       --android-api-level) [ $# -ge 2 ] || { bad "--android-api-level needs a value"; return 2; }; android_api_level="$2"; android_api_level_explicit=1; shift 2;;
       --android-api-level=*) android_api_level="${1#--android-api-level=}"; android_api_level_explicit=1; shift;;
       --cpu-limit) [ $# -ge 2 ] || { bad "--cpu-limit needs a number"; return 2; }; limit_cpu="$2"; shift 2;;
@@ -1534,8 +1538,12 @@ cmd_run() {
     *) bad "--selinux must be off, simulated, or real"; return 2;;
   esac
   android_selinux="${android_selinux:-off}"
-  if [ -z "$profile" ] && { [ "$android_fidelity" != auto ] || [ "$android_selinux" != off ]; }; then
-    bad "--fidelity and --selinux require --profile android"
+  case "$android_kernel" in
+    host|4.19) ;;
+    *) bad "--android-kernel must be host or 4.19"; return 2;;
+  esac
+  if [ -z "$profile" ] && { [ "$android_fidelity" != auto ] || [ "$android_selinux" != off ] || [ "$android_kernel" != host ]; }; then
+    bad "--fidelity, --selinux, and --android-kernel require --profile android"
     return 2
   fi
   configure_arch "$arch" || { bad "unsupported architecture: $arch"; return 2; }
@@ -1578,6 +1586,10 @@ cmd_run() {
             bad "--selinux $android_selinux requires --fidelity fast (or the microvm backend for real SELinux); hybrid does not enforce simulated SELinux constraints"
             return 2
           fi
+          if [ "$android_kernel" != host ]; then
+            bad "--android-kernel $android_kernel requires --fidelity fast"
+            return 2
+          fi
           ;;
         fast)
           android_fidelity_resolved="fast"
@@ -1600,7 +1612,30 @@ cmd_run() {
             bad "no seccomp policy packs found (expected policies/seccomp/manifest.json)"
             return 1
           }
+          if [ "$android_selinux" = simulated ]; then
+            local plan_file="" policy_dir
+            for policy_dir in "$STORE/runtime/policies/selinux" "$RUNTIME_DIR/policies/selinux"; do
+              if [ -f "$policy_dir/aosp-android13-plat-vendor-ts28/backend-plan.env" ] &&
+                  [ ! -L "$policy_dir/aosp-android13-plat-vendor-ts28/backend-plan.env" ]; then
+                plan_file="$policy_dir/aosp-android13-plat-vendor-ts28/backend-plan.env"
+                break
+              fi
+            done
+            [ -n "$plan_file" ] || {
+              bad "--selinux simulated requires the AOSP SELinux policy pack plan (aosp-android13-plat-vendor-ts28/backend-plan.env)"
+              return 1
+            }
+            # shellcheck disable=SC1090
+            . "$plan_file"
+            if [ "${SELINUX_HARDLINK_APP_DATA_DENY:-0}" != 1 ] ||
+                [ "${SELINUX_EXECUTE_APP_DATA_ALLOWED:-0}" != 1 ]; then
+              bad "AOSP SELinux plan does not support the targetSdk 28 fast-backend approximation"
+              return 1
+            fi
+            ANDROID_SELINUX_PLAN_ID="$SELINUX_PACK_ID"
+          fi
           seccomp_profile_id="android13-app-target28-$TARGET_ARCH"
+          [ "$android_kernel" = 4.19 ] && seccomp_profile_id="$seccomp_profile_id-kernel419"
           [ "$android_selinux" = simulated ] && seccomp_profile_id="$seccomp_profile_id-simulated-selinux"
           [ -f "$seccomp_profile_dir/$seccomp_profile_id.bpf" ] || {
             bad "missing seccomp policy pack: $seccomp_profile_id"
@@ -1647,8 +1682,10 @@ cmd_run() {
   if [ "$android_profile" = 1 ]; then
     if [ "$android_fidelity_resolved" = fast ]; then
       local selinux_state="disabled"
-      [ "$android_selinux" = simulated ] && selinux_state="simulated (seccomp hardlink EACCES approximation; not real SELinux)"
-      printf '%s\n' "android-compat: requested_backend=$requested_backend effective_backend=ns fidelity=fast seccomp_profile=$ANDROID_FAST_PROFILE_ID selinux=$selinux_state active=seccomp+app_uid_10001+minimal_devices+fs_isolation+read_only_getprop limits=no_real_selinux,no_binder,no_android_framework,host_proc_view" >&2
+      if [ "$android_selinux" = simulated ]; then
+        selinux_state="simulated (plan=$ANDROID_SELINUX_PLAN_ID policy_sha256=${SELINUX_POLICY_SHA256:0:12} hardlink=seccomp-EACCES; not real SELinux)"
+      fi
+      printf '%s\n' "android-compat: requested_backend=$requested_backend effective_backend=ns fidelity=fast seccomp_profile=$ANDROID_FAST_PROFILE_ID kernel=$android_kernel selinux=$selinux_state active=seccomp+app_uid_10001+minimal_devices+fs_isolation+read_only_getprop limits=no_real_selinux,no_binder,no_android_framework,host_proc_view" >&2
     elif [ "$android_profile_proc_partial" = 1 ]; then
       if [ "$isolate_namespaces" = 1 ]; then
         warn "Android profile on 32-bit QEMU leaves PRoot's /proc filter off for QEMU maps compatibility; the requested Linux PID namespace isolates the process view."
@@ -1991,6 +2028,22 @@ cmd_policy() {
       }
       exec "$evaluator" eval "$@"
       ;;
+    plan)
+      local json=0
+      [ "${1:-}" = --json ] && { json=1; shift; }
+      for selinux_dir in "$STORE/runtime/policies/selinux" "$RUNTIME_DIR/policies/selinux"; do
+        if [ -f "$selinux_dir/aosp-android13-plat-vendor-ts28/backend-plan.json" ]; then
+          if [ "$json" = 1 ]; then
+            cat "$selinux_dir/aosp-android13-plat-vendor-ts28/backend-plan.json"
+          else
+            cat "$selinux_dir/aosp-android13-plat-vendor-ts28/backend-plan.env"
+          fi
+          return 0
+        fi
+      done
+      bad "AOSP Android 13 SELinux backend plan is unavailable (aosp-android13-plat-vendor-ts28)"
+      return 1
+      ;;
     info|validate)
       script="$(find_policy_script)" || {
         bad "policy helper script is unavailable (scripts/termux_policy.py)"
@@ -2006,7 +2059,7 @@ cmd_policy() {
       python3 "$script" "$action" "${pargs[@]}" "$@"
       ;;
     *)
-      bad "usage: termux policy info [--json] | validate | eval --policy FILE ..."
+      bad "usage: termux policy info [--json] | validate | plan [--json] | eval --policy FILE ..."
       return 2
       ;;
   esac
@@ -2072,6 +2125,9 @@ termux — lightweight Termux compatibility layer for Linux (v0.1.0)
        --selinux off|simulated|real
                              simulated (fast only): seccomp approximation of untrusted_app hardlink denial;
                              real is refused unless a real SELinux-enforcing backend exists
+       --android-kernel host|4.19
+                             host (default): allowlisted syscalls reach the host kernel;
+                             4.19: emulate Linux 4.19 gaps (close_range/pidfd_open -> ENOSYS)
        --android-api-level N select the profile's read-only getprop compatibility level (default: 35)
        --storage-dir PATH   explicitly expose this existing host directory at
                              /storage/emulated/0, /storage/self/primary, and /sdcard
@@ -2084,8 +2140,9 @@ termux — lightweight Termux compatibility layer for Linux (v0.1.0)
                              run apt-get operations in the selected rootfs
   termux cache usage|trim [--arch ARCH] [--max-size SIZE]
                              report or trim the shared per-architecture .deb cache
-  termux policy info [--json] | validate | eval --policy FILE ...
-                             inspect/validate versioned seccomp/SELinux policy packs
+  termux policy info [--json] | validate | plan [--json] | eval --policy FILE ...
+                             inspect/validate versioned seccomp/SELinux policy packs,
+                             print the AOSP-based fast-backend enforcement plan
                              (SELinux eval is a userspace simulation, not enforcing)
   termux compatibility report [--json]
                              capabilities, active restrictions, and honest coverage matrix

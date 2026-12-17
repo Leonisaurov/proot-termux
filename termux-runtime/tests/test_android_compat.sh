@@ -99,8 +99,41 @@ if [ -x "$ROOT/src/termux-selinux" ]; then
   else
     bad "termux policy eval wrapper (allow read)"
   fi
+  AOSP_POLICY="$ROOT/policies/selinux/aosp-android13-plat-vendor-ts28/plat_vendor_sepolicy.policy"
+  if [ -f "$AOSP_POLICY" ]; then
+    out="$("$ROOT/src/termux-selinux" eval --policy "$AOSP_POLICY" \
+        --source 'u:r:untrusted_app_27:s0:c512,c768' \
+        --target 'u:object_r:app_data_file:s0:c512,c768' \
+        --class file --perm read --perm execute_no_trans --perm link 2>/dev/null)"
+    rc=$?
+    if [ $rc -eq 1 ] && printf '%s' "$out" | grep -q '"name":"execute_no_trans","allowed":true' &&
+        printf '%s' "$out" | grep -q '"name":"link","allowed":false' &&
+        printf '%s' "$out" | grep -q '"classification":"simulated"'; then
+      ok "authentic AOSP 13 policy: targetSdk28 untrusted_app_27 executes app data, link denied"
+    else
+      bad "AOSP 13 targetSdk28 decision mismatch (rc=$rc out=$out)"
+    fi
+    out="$("$ROOT/src/termux-selinux" eval --policy "$AOSP_POLICY" \
+        --source 'u:r:untrusted_app_30:s0:c512,c768' \
+        --target 'u:object_r:app_data_file:s0:c512,c768' \
+        --class file --perm read --perm execute_no_trans 2>/dev/null)"
+    rc=$?
+    if [ $rc -eq 1 ] && printf '%s' "$out" | grep -q '"name":"execute_no_trans","allowed":false' &&
+        printf '%s' "$out" | grep -q '"name":"read","allowed":true'; then
+      ok "authentic AOSP 13 policy: targetSdk30 untrusted_app_30 denies app-data execute (W^X)"
+    else
+      bad "AOSP 13 targetSdk30 decision mismatch (rc=$rc out=$out)"
+    fi
+  else
+    bad "AOSP Android 13 policy pack binary missing"
+  fi
+  if "$CLI" policy plan --json 2>/dev/null | grep -q '"hardlink_app_data_deny": true'; then
+    ok "fast-backend SELinux enforcement plan derived from AOSP policy pack"
+  else
+    bad "termux policy plan missing hardlink denial derived from AOSP policy"
+  fi
 else
-  skp "SELinux evaluator not built (run build_seccomp: scripts/build-selinux-tools.sh + build-selinux-evaluator.sh)"
+  skp "SELinux evaluator not built (run: scripts/build-selinux-tools.sh + build-selinux-evaluator.sh)"
 fi
 
 echo "== differential suite =="
@@ -188,7 +221,23 @@ if [ -x "$STORE/runtime/bin/termux-exec-ns" ] && [ -x "$rootfs$PREFIX/bin/bash" 
     bad "M11 rev2 failed rc=$rc ($out)"
   fi
   out="$(run_fast -- "$guest_probe" close_range "$PREFIX/tmp")"
-  if printf '%s' "$out" | grep -q 'errno=38'; then ok "graceful close_range returns ENOSYS"; else bad "close_range expected errno=38: $out"; fi
+  if printf '%s' "$out" | grep -q 'RESULT name=close_range'; then
+    ok "allowlisted close_range is not killed (host kernel decides result)"
+  else
+    bad "close_range expected graceful result: $out"
+  fi
+  out="$("$CLI" run --profile android --fidelity fast --android-kernel 4.19 -- "$guest_probe" close_range "$PREFIX/tmp" 2>/dev/null)"
+  if printf '%s' "$out" | grep -q 'errno=38'; then
+    ok "kernel419 profile emulates Linux 4.19 close_range ENOSYS"
+  else
+    bad "kernel419 close_range expected errno=38: $out"
+  fi
+  out="$("$CLI" run --profile android --fidelity fast --android-kernel 4.19 -- "$guest_probe" pidfd_open "$PREFIX/tmp" 2>/dev/null)"
+  if printf '%s' "$out" | grep -q 'errno=38'; then
+    ok "kernel419 profile emulates Linux 4.19 pidfd_open ENOSYS"
+  else
+    bad "kernel419 pidfd_open expected errno=38: $out"
+  fi
   out="$(run_fast -- "$guest_probe" hardlink "$PREFIX/tmp")"
   if printf '%s' "$out" | grep -q 'RESULT name=hardlink rc=0'; then
     ok "standard seccomp profile does not fake SELinux (hardlink allowed)"

@@ -4,16 +4,16 @@
   "linux_uapi_commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa",
   "profiles": [
     {
-      "allowed_primary": 212,
+      "allowed_primary": 220,
       "allowed_secondary": 243,
       "android_api": 33,
       "android_release": "13",
       "arch": "x86_64",
       "bionic_source_commit": "0b981d1ec055efaef86d8a5d402cf1b3167ba10b",
-      "bpf_instructions": 630,
+      "bpf_instructions": 609,
       "classification": "simulated-seccomp-policy",
       "device_overrides": {
-        "graceful_enosys": [
+        "graceful_allowlisted": [
           "close_range",
           "statx",
           "memfd_create",
@@ -23,6 +23,7 @@
           "renameat2",
           "pidfd_open"
         ],
+        "kernel419_missing_enosys": [],
         "lethal_trap": [
           "openat2",
           "fchmodat2",
@@ -41,32 +42,33 @@
       },
       "file": "android13-app-target28-x86_64.bpf",
       "id": "android13-app-target28-x86_64",
+      "kernel_profile": "host-kernel",
       "limits": [
-        "Models the Bionic app allowlist and device-measured deltas; not a full vendor seccomp policy.",
+        "Models the Bionic app allowlist; not a full vendor seccomp policy.",
         "Secondary 32-bit ABI uses the AOSP allowlist without physical-device deltas (not measured).",
-        "Device graceful syscalls are modeled as ENOSYS except where device showed SIGSYS; exact errno for some graceful syscalls is approximated.",
-        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variant approximates untrusted_app link() denial globally."
+        "Allowlisted syscalls (close_range, statx, memfd_create, copy_file_range, membarrier, capget, renameat2, pidfd_open) are passed to the guest kernel; ENOSYS vs success depends on kernel version/features. The -kernel419 variant emulates Linux 4.19 gaps (close_range, pidfd_open -> ENOSYS).",
+        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variants approximate the AOSP-policy-derived untrusted_app link() denial globally (EACCES)."
       ],
       "linux_uapi_commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa",
       "policy_family": "android-app-untrusted_app",
       "primary_bionic_arch": "x86_64",
       "secondary_arch": "i686",
       "selinux_simulation": false,
-      "sha256": "c7090b0f51f35a7595f65946aada199fcfb5b597bb468deba76c04597bf97829",
-      "size": 5072,
+      "sha256": "8eb01f86e08729baa4881f2664b522fb635db4ad6ce1785b10bef1567f9275e3",
+      "size": 4904,
       "target_sdk": 28
     },
     {
-      "allowed_primary": 211,
+      "allowed_primary": 219,
       "allowed_secondary": 242,
       "android_api": 33,
       "android_release": "13",
       "arch": "x86_64",
       "bionic_source_commit": "0b981d1ec055efaef86d8a5d402cf1b3167ba10b",
-      "bpf_instructions": 648,
+      "bpf_instructions": 627,
       "classification": "simulated-seccomp-policy",
       "device_overrides": {
-        "graceful_enosys": [
+        "graceful_allowlisted": [
           "close_range",
           "statx",
           "memfd_create",
@@ -76,6 +78,7 @@
           "renameat2",
           "pidfd_open"
         ],
+        "kernel419_missing_enosys": [],
         "lethal_trap": [
           "openat2",
           "fchmodat2",
@@ -94,32 +97,33 @@
       },
       "file": "android13-app-target28-x86_64-simulated-selinux.bpf",
       "id": "android13-app-target28-x86_64-simulated-selinux",
+      "kernel_profile": "host-kernel",
       "limits": [
-        "Models the Bionic app allowlist and device-measured deltas; not a full vendor seccomp policy.",
+        "Models the Bionic app allowlist; not a full vendor seccomp policy.",
         "Secondary 32-bit ABI uses the AOSP allowlist without physical-device deltas (not measured).",
-        "Device graceful syscalls are modeled as ENOSYS except where device showed SIGSYS; exact errno for some graceful syscalls is approximated.",
-        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variant approximates untrusted_app link() denial globally."
+        "Allowlisted syscalls (close_range, statx, memfd_create, copy_file_range, membarrier, capget, renameat2, pidfd_open) are passed to the guest kernel; ENOSYS vs success depends on kernel version/features. The -kernel419 variant emulates Linux 4.19 gaps (close_range, pidfd_open -> ENOSYS).",
+        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variants approximate the AOSP-policy-derived untrusted_app link() denial globally (EACCES)."
       ],
       "linux_uapi_commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa",
       "policy_family": "android-app-untrusted_app",
       "primary_bionic_arch": "x86_64",
       "secondary_arch": "i686",
       "selinux_simulation": true,
-      "sha256": "c7100a616edef8a72df67f04c20b685b8fa029c29d85fb6e8cd3adedcdbc1d12",
-      "size": 5216,
+      "sha256": "23df26e6e9dbf758a3897f5b5ae3ca62332d16b096efa422d76400bdab2f0d67",
+      "size": 5048,
       "target_sdk": 28
     },
     {
-      "allowed_primary": 206,
-      "allowed_secondary": 259,
+      "allowed_primary": 218,
+      "allowed_secondary": 243,
       "android_api": 33,
       "android_release": "13",
-      "arch": "aarch64",
+      "arch": "x86_64",
       "bionic_source_commit": "0b981d1ec055efaef86d8a5d402cf1b3167ba10b",
-      "bpf_instructions": 530,
+      "bpf_instructions": 603,
       "classification": "simulated-seccomp-policy",
       "device_overrides": {
-        "graceful_enosys": [
+        "graceful_allowlisted": [
           "close_range",
           "statx",
           "memfd_create",
@@ -127,6 +131,10 @@
           "membarrier",
           "capget",
           "renameat2",
+          "pidfd_open"
+        ],
+        "kernel419_missing_enosys": [
+          "close_range",
           "pidfd_open"
         ],
         "lethal_trap": [
@@ -145,34 +153,35 @@
         ],
         "simulated_selinux_hardlink_eacces": false
       },
-      "file": "android13-app-target28-aarch64.bpf",
-      "id": "android13-app-target28-aarch64",
+      "file": "android13-app-target28-x86_64-kernel419.bpf",
+      "id": "android13-app-target28-x86_64-kernel419",
+      "kernel_profile": "linux-4.19-gaps-enosys",
       "limits": [
-        "Models the Bionic app allowlist and device-measured deltas; not a full vendor seccomp policy.",
+        "Models the Bionic app allowlist; not a full vendor seccomp policy.",
         "Secondary 32-bit ABI uses the AOSP allowlist without physical-device deltas (not measured).",
-        "Device graceful syscalls are modeled as ENOSYS except where device showed SIGSYS; exact errno for some graceful syscalls is approximated.",
-        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variant approximates untrusted_app link() denial globally."
+        "Allowlisted syscalls (close_range, statx, memfd_create, copy_file_range, membarrier, capget, renameat2, pidfd_open) are passed to the guest kernel; ENOSYS vs success depends on kernel version/features. The -kernel419 variant emulates Linux 4.19 gaps (close_range, pidfd_open -> ENOSYS).",
+        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variants approximate the AOSP-policy-derived untrusted_app link() denial globally (EACCES)."
       ],
       "linux_uapi_commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa",
       "policy_family": "android-app-untrusted_app",
-      "primary_bionic_arch": "arm64",
-      "secondary_arch": "arm",
+      "primary_bionic_arch": "x86_64",
+      "secondary_arch": "i686",
       "selinux_simulation": false,
-      "sha256": "f62ef1de516297518c54ffa26360f70514df3ac2d907827b9d5bb2f3d65cfd29",
-      "size": 4272,
+      "sha256": "e4ca9d7bcc129d538b3845128305111b81e18db4b952eaf97c93f4f40c121a37",
+      "size": 4856,
       "target_sdk": 28
     },
     {
-      "allowed_primary": 205,
-      "allowed_secondary": 258,
+      "allowed_primary": 217,
+      "allowed_secondary": 242,
       "android_api": 33,
       "android_release": "13",
-      "arch": "aarch64",
+      "arch": "x86_64",
       "bionic_source_commit": "0b981d1ec055efaef86d8a5d402cf1b3167ba10b",
-      "bpf_instructions": 546,
+      "bpf_instructions": 621,
       "classification": "simulated-seccomp-policy",
       "device_overrides": {
-        "graceful_enosys": [
+        "graceful_allowlisted": [
           "close_range",
           "statx",
           "memfd_create",
@@ -180,6 +189,10 @@
           "membarrier",
           "capget",
           "renameat2",
+          "pidfd_open"
+        ],
+        "kernel419_missing_enosys": [
+          "close_range",
           "pidfd_open"
         ],
         "lethal_trap": [
@@ -198,21 +211,248 @@
         ],
         "simulated_selinux_hardlink_eacces": true
       },
+      "file": "android13-app-target28-x86_64-kernel419-simulated-selinux.bpf",
+      "id": "android13-app-target28-x86_64-kernel419-simulated-selinux",
+      "kernel_profile": "linux-4.19-gaps-enosys",
+      "limits": [
+        "Models the Bionic app allowlist; not a full vendor seccomp policy.",
+        "Secondary 32-bit ABI uses the AOSP allowlist without physical-device deltas (not measured).",
+        "Allowlisted syscalls (close_range, statx, memfd_create, copy_file_range, membarrier, capget, renameat2, pidfd_open) are passed to the guest kernel; ENOSYS vs success depends on kernel version/features. The -kernel419 variant emulates Linux 4.19 gaps (close_range, pidfd_open -> ENOSYS).",
+        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variants approximate the AOSP-policy-derived untrusted_app link() denial globally (EACCES)."
+      ],
+      "linux_uapi_commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa",
+      "policy_family": "android-app-untrusted_app",
+      "primary_bionic_arch": "x86_64",
+      "secondary_arch": "i686",
+      "selinux_simulation": true,
+      "sha256": "812f09c12893b6c1031a19e08aa3a2851923e88c9bd76ec2064216ce6caf4a96",
+      "size": 5000,
+      "target_sdk": 28
+    },
+    {
+      "allowed_primary": 214,
+      "allowed_secondary": 259,
+      "android_api": 33,
+      "android_release": "13",
+      "arch": "aarch64",
+      "bionic_source_commit": "0b981d1ec055efaef86d8a5d402cf1b3167ba10b",
+      "bpf_instructions": 509,
+      "classification": "simulated-seccomp-policy",
+      "device_overrides": {
+        "graceful_allowlisted": [
+          "close_range",
+          "statx",
+          "memfd_create",
+          "copy_file_range",
+          "membarrier",
+          "capget",
+          "renameat2",
+          "pidfd_open"
+        ],
+        "kernel419_missing_enosys": [],
+        "lethal_trap": [
+          "openat2",
+          "fchmodat2",
+          "clone3",
+          "open_tree",
+          "move_mount",
+          "landlock_create_ruleset",
+          "landlock_add_rule",
+          "landlock_restrict_self",
+          "epoll_pwait2",
+          "io_uring_setup",
+          "rseq",
+          "futex_waitv"
+        ],
+        "simulated_selinux_hardlink_eacces": false
+      },
+      "file": "android13-app-target28-aarch64.bpf",
+      "id": "android13-app-target28-aarch64",
+      "kernel_profile": "host-kernel",
+      "limits": [
+        "Models the Bionic app allowlist; not a full vendor seccomp policy.",
+        "Secondary 32-bit ABI uses the AOSP allowlist without physical-device deltas (not measured).",
+        "Allowlisted syscalls (close_range, statx, memfd_create, copy_file_range, membarrier, capget, renameat2, pidfd_open) are passed to the guest kernel; ENOSYS vs success depends on kernel version/features. The -kernel419 variant emulates Linux 4.19 gaps (close_range, pidfd_open -> ENOSYS).",
+        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variants approximate the AOSP-policy-derived untrusted_app link() denial globally (EACCES)."
+      ],
+      "linux_uapi_commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa",
+      "policy_family": "android-app-untrusted_app",
+      "primary_bionic_arch": "arm64",
+      "secondary_arch": "arm",
+      "selinux_simulation": false,
+      "sha256": "727bf1b34303e221151111f7ea00bc3a40a099de95562d37de98ef034f2fc8ee",
+      "size": 4104,
+      "target_sdk": 28
+    },
+    {
+      "allowed_primary": 213,
+      "allowed_secondary": 258,
+      "android_api": 33,
+      "android_release": "13",
+      "arch": "aarch64",
+      "bionic_source_commit": "0b981d1ec055efaef86d8a5d402cf1b3167ba10b",
+      "bpf_instructions": 525,
+      "classification": "simulated-seccomp-policy",
+      "device_overrides": {
+        "graceful_allowlisted": [
+          "close_range",
+          "statx",
+          "memfd_create",
+          "copy_file_range",
+          "membarrier",
+          "capget",
+          "renameat2",
+          "pidfd_open"
+        ],
+        "kernel419_missing_enosys": [],
+        "lethal_trap": [
+          "openat2",
+          "fchmodat2",
+          "clone3",
+          "open_tree",
+          "move_mount",
+          "landlock_create_ruleset",
+          "landlock_add_rule",
+          "landlock_restrict_self",
+          "epoll_pwait2",
+          "io_uring_setup",
+          "rseq",
+          "futex_waitv"
+        ],
+        "simulated_selinux_hardlink_eacces": true
+      },
       "file": "android13-app-target28-aarch64-simulated-selinux.bpf",
       "id": "android13-app-target28-aarch64-simulated-selinux",
+      "kernel_profile": "host-kernel",
       "limits": [
-        "Models the Bionic app allowlist and device-measured deltas; not a full vendor seccomp policy.",
+        "Models the Bionic app allowlist; not a full vendor seccomp policy.",
         "Secondary 32-bit ABI uses the AOSP allowlist without physical-device deltas (not measured).",
-        "Device graceful syscalls are modeled as ENOSYS except where device showed SIGSYS; exact errno for some graceful syscalls is approximated.",
-        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variant approximates untrusted_app link() denial globally."
+        "Allowlisted syscalls (close_range, statx, memfd_create, copy_file_range, membarrier, capget, renameat2, pidfd_open) are passed to the guest kernel; ENOSYS vs success depends on kernel version/features. The -kernel419 variant emulates Linux 4.19 gaps (close_range, pidfd_open -> ENOSYS).",
+        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variants approximate the AOSP-policy-derived untrusted_app link() denial globally (EACCES)."
       ],
       "linux_uapi_commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa",
       "policy_family": "android-app-untrusted_app",
       "primary_bionic_arch": "arm64",
       "secondary_arch": "arm",
       "selinux_simulation": true,
-      "sha256": "4dd6afb28fad4b902f882fab8098fa7115a17a396b1278c9db50763f89168e33",
-      "size": 4400,
+      "sha256": "0c7308df23f6b0b276d4cb0a62776581564e83eff7f00de45c565f7e62498ef1",
+      "size": 4232,
+      "target_sdk": 28
+    },
+    {
+      "allowed_primary": 212,
+      "allowed_secondary": 259,
+      "android_api": 33,
+      "android_release": "13",
+      "arch": "aarch64",
+      "bionic_source_commit": "0b981d1ec055efaef86d8a5d402cf1b3167ba10b",
+      "bpf_instructions": 503,
+      "classification": "simulated-seccomp-policy",
+      "device_overrides": {
+        "graceful_allowlisted": [
+          "close_range",
+          "statx",
+          "memfd_create",
+          "copy_file_range",
+          "membarrier",
+          "capget",
+          "renameat2",
+          "pidfd_open"
+        ],
+        "kernel419_missing_enosys": [
+          "close_range",
+          "pidfd_open"
+        ],
+        "lethal_trap": [
+          "openat2",
+          "fchmodat2",
+          "clone3",
+          "open_tree",
+          "move_mount",
+          "landlock_create_ruleset",
+          "landlock_add_rule",
+          "landlock_restrict_self",
+          "epoll_pwait2",
+          "io_uring_setup",
+          "rseq",
+          "futex_waitv"
+        ],
+        "simulated_selinux_hardlink_eacces": false
+      },
+      "file": "android13-app-target28-aarch64-kernel419.bpf",
+      "id": "android13-app-target28-aarch64-kernel419",
+      "kernel_profile": "linux-4.19-gaps-enosys",
+      "limits": [
+        "Models the Bionic app allowlist; not a full vendor seccomp policy.",
+        "Secondary 32-bit ABI uses the AOSP allowlist without physical-device deltas (not measured).",
+        "Allowlisted syscalls (close_range, statx, memfd_create, copy_file_range, membarrier, capget, renameat2, pidfd_open) are passed to the guest kernel; ENOSYS vs success depends on kernel version/features. The -kernel419 variant emulates Linux 4.19 gaps (close_range, pidfd_open -> ENOSYS).",
+        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variants approximate the AOSP-policy-derived untrusted_app link() denial globally (EACCES)."
+      ],
+      "linux_uapi_commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa",
+      "policy_family": "android-app-untrusted_app",
+      "primary_bionic_arch": "arm64",
+      "secondary_arch": "arm",
+      "selinux_simulation": false,
+      "sha256": "9450d6b9225f0de6509ff141642047091643157cdaf9b03db519ca3d8e4d86d3",
+      "size": 4056,
+      "target_sdk": 28
+    },
+    {
+      "allowed_primary": 211,
+      "allowed_secondary": 258,
+      "android_api": 33,
+      "android_release": "13",
+      "arch": "aarch64",
+      "bionic_source_commit": "0b981d1ec055efaef86d8a5d402cf1b3167ba10b",
+      "bpf_instructions": 519,
+      "classification": "simulated-seccomp-policy",
+      "device_overrides": {
+        "graceful_allowlisted": [
+          "close_range",
+          "statx",
+          "memfd_create",
+          "copy_file_range",
+          "membarrier",
+          "capget",
+          "renameat2",
+          "pidfd_open"
+        ],
+        "kernel419_missing_enosys": [
+          "close_range",
+          "pidfd_open"
+        ],
+        "lethal_trap": [
+          "openat2",
+          "fchmodat2",
+          "clone3",
+          "open_tree",
+          "move_mount",
+          "landlock_create_ruleset",
+          "landlock_add_rule",
+          "landlock_restrict_self",
+          "epoll_pwait2",
+          "io_uring_setup",
+          "rseq",
+          "futex_waitv"
+        ],
+        "simulated_selinux_hardlink_eacces": true
+      },
+      "file": "android13-app-target28-aarch64-kernel419-simulated-selinux.bpf",
+      "id": "android13-app-target28-aarch64-kernel419-simulated-selinux",
+      "kernel_profile": "linux-4.19-gaps-enosys",
+      "limits": [
+        "Models the Bionic app allowlist; not a full vendor seccomp policy.",
+        "Secondary 32-bit ABI uses the AOSP allowlist without physical-device deltas (not measured).",
+        "Allowlisted syscalls (close_range, statx, memfd_create, copy_file_range, membarrier, capget, renameat2, pidfd_open) are passed to the guest kernel; ENOSYS vs success depends on kernel version/features. The -kernel419 variant emulates Linux 4.19 gaps (close_range, pidfd_open -> ENOSYS).",
+        "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variants approximate the AOSP-policy-derived untrusted_app link() denial globally (EACCES)."
+      ],
+      "linux_uapi_commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa",
+      "policy_family": "android-app-untrusted_app",
+      "primary_bionic_arch": "arm64",
+      "secondary_arch": "arm",
+      "selinux_simulation": true,
+      "sha256": "11456b1035493c9b8e49cc11bc8bf6c2a50f894b9e1492100f7f2b97e7bda314",
+      "size": 4184,
       "target_sdk": 28
     }
   ],

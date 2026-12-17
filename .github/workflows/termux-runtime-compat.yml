@@ -13,6 +13,7 @@ on:
       - 'termux-runtime/tests/test_android_compat.sh'
       - 'termux-runtime/tests/test_selinux_evaluator.sh'
       - 'termux-runtime/tests/bench_compat.py'
+      - 'termux-runtime/scripts/build-aosp-selinux-pack.py'
       - '.github/workflows/termux-runtime-compat.yml'
   pull_request:
     paths:
@@ -26,6 +27,7 @@ on:
       - 'termux-runtime/tests/test_android_compat.sh'
       - 'termux-runtime/tests/test_selinux_evaluator.sh'
       - 'termux-runtime/tests/bench_compat.py'
+      - 'termux-runtime/scripts/build-aosp-selinux-pack.py'
       - '.github/workflows/termux-runtime-compat.yml'
   workflow_dispatch:
 
@@ -92,6 +94,53 @@ jobs:
           name: differential-host-seccomp-${{ matrix.arch }}
           path: ${{ runner.temp }}/diff-${{ matrix.arch }}.json
           retention-days: 14
+
+  aosp-selinux-pack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SELINUX_PREFIX: ${{ github.workspace }}/.ci/selinux-prefix
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential flex bison curl ca-certificates m4
+      - name: Cache pinned libsepol/checkpolicy build
+        uses: actions/cache@v4
+        with:
+          path: .ci/selinux-prefix
+          key: selinux-tools-3.12.1-${{ runner.os }}-v1
+      - name: Cache pinned AOSP sepolicy and selinux sources/tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/termux-runtime/aosp-selinux
+          key: aosp-selinux-pack-v1-${{ hashFiles('termux-runtime/scripts/build-aosp-selinux-pack.py') }}
+      - name: Build evaluator and verify AOSP Android 13 policy pack reproducibility
+        run: |
+          set -euo pipefail
+          SELINUX_PREFIX="$PWD/.ci/selinux-prefix" bash termux-runtime/scripts/build-selinux-tools.sh
+          SELINUX_PREFIX="$PWD/.ci/selinux-prefix" bash termux-runtime/scripts/build-selinux-evaluator.sh
+          python3 termux-runtime/scripts/build-aosp-selinux-pack.py --check
+      - name: Validate AOSP pack decisions with live evaluator
+        run: |
+          set -euo pipefail
+          python3 termux-runtime/scripts/termux_policy.py validate \
+            --seccomp-dir termux-runtime/policies/seccomp \
+            --selinux-dir termux-runtime/policies/selinux \
+            --evaluator termux-runtime/src/termux-selinux
+          bash termux-runtime/tests/test_android_compat.sh
+      - name: Upload AOSP policy pack artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aosp-android13-selinux-pack
+          path: |
+            termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/manifest.json
+            termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/plat_sepolicy.policy
+            termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/plat_vendor_sepolicy.policy
+            termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/backend-plan.env
+            termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/backend-plan.json
+          retention-days: 30
 
   selinux-evaluator:
     runs-on: ubuntu-24.04

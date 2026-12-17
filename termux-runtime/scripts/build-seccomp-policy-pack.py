@@ -57,10 +57,17 @@ DEVICE_LETHAL = [
     "landlock_create_ruleset", "landlock_add_rule", "landlock_restrict_self",
     "epoll_pwait2", "io_uring_setup", "rseq", "futex_waitv",
 ]
-DEVICE_GRACEFUL_ENOSYS = [
+# These syscalls are allowlisted by AOSP Bionic (SYSCALLS.TXT or
+# SECCOMP_ALLOWLIST_COMMON.TXT); on the physical device they are not killed.
+# The device's Linux 4.19 kernel lacks close_range (5.9) and pidfd_open (5.3),
+# so those returned ENOSYS there; on newer kernels the faithful profile lets
+# the kernel decide instead of forcing an errno.
+DEVICE_GRACEFUL_ALLOWLISTED = [
     "close_range", "statx", "memfd_create", "copy_file_range",
     "membarrier", "capget", "renameat2", "pidfd_open",
 ]
+# Syscalls allowlisted by AOSP but absent from Linux 4.19 (device kernel).
+KERNEL419_MISSING_ENOSYS = ["close_range", "pidfd_open"]
 
 ARCHES = {
     "x86_64": {"audit": AUDIT_ARCH_X86_64, "bionic": "x86_64",
@@ -357,20 +364,31 @@ def build_bpf(primary_arch, secondary_arch):
     return b"".join(out)
 
 
-def make_action_map(abi, src, tables, sim_selinux=False, device_profile=True):
+def make_action_map(abi, src, tables, sim_selinux=False, device_profile=True,
+                    kernel419=False):
     names = policy_names(src, abi)
     table = tables[abi]
     missing = sorted(n for n in names if n not in table)
     if missing:
         raise SystemExit(f"{abi}: bionic syscall names missing from Linux table: {missing}")
+    # Verify the AOSP allowlist already allows the device-measured graceful
+    # group; fail loudly if a source pin changes that assumption.
+    if device_profile and abi in ("x86_64", "arm64"):
+        for name in DEVICE_GRACEFUL_ALLOWLISTED:
+            if name not in names:
+                raise SystemExit(f"{abi}: expected allowlisted graceful syscall {name} missing from AOSP policy")
+        for name in DEVICE_LETHAL:
+            if name in names:
+                raise SystemExit(f"{abi}: expected lethal syscall {name} unexpectedly allowlisted")
     amap = {table[n]: SECCOMP_RET_ALLOW for n in names}
     if device_profile and abi in ("x86_64", "arm64"):
         for name in DEVICE_LETHAL:
             nr = table[name]
             amap[nr] = SECCOMP_RET_TRAP
-        for name in DEVICE_GRACEFUL_ENOSYS:
-            nr = table[name]
-            amap[nr] = SECCOMP_RET_ERRNO | 38  # ENOSYS
+        if kernel419:
+            for name in KERNEL419_MISSING_ENOSYS:
+                if name in table:
+                    amap[table[name]] = SECCOMP_RET_ERRNO | 38  # ENOSYS
         if sim_selinux:
             for name in ("link", "linkat"):
                 if name in table:
@@ -391,15 +409,16 @@ def bpf_header(primary_audit, secondary_audit, insn_count):
                        secondary_audit, insn_count, 0, 0, 0)
 
 
-def generate_profile(arch_name, src, tables, sim_selinux, device_profile):
+def generate_profile(arch_name, src, tables, sim_selinux, device_profile,
+                     kernel419=False):
     info = ARCHES[arch_name]
     primary = (arch_name, info["audit"], make_action_map(
-        info["bionic"], src, tables, sim_selinux, device_profile))
+        info["bionic"], src, tables, sim_selinux, device_profile, kernel419))
     secondary = None
     if info["secondary"]:
         sname, sbionic, saudit = info["secondary"]
         secondary = (sname, saudit, make_action_map(
-            sbionic, src, tables, sim_selinux, False))  # secondary: no 64-bit device delta
+            sbionic, src, tables, sim_selinux, False, False))  # no 64-bit device deltas
     code = build_bpf(primary, secondary)
     insn_count = len(code) // 8
     if insn_count > 4096:
@@ -413,9 +432,11 @@ def generate_profile(arch_name, src, tables, sim_selinux, device_profile):
         "allowed_primary": sum(1 for v in primary[2].values() if v == SECCOMP_RET_ALLOW),
         "allowed_secondary": (sum(1 for v in secondary[2].values() if v == SECCOMP_RET_ALLOW)
                                if secondary else 0),
+        "kernel_profile": "linux-4.19-gaps-enosys" if kernel419 else "host-kernel",
         "device_overrides": {
             "lethal_trap": DEVICE_LETHAL,
-            "graceful_enosys": DEVICE_GRACEFUL_ENOSYS,
+            "graceful_allowlisted": DEVICE_GRACEFUL_ALLOWLISTED,
+            "kernel419_missing_enosys": KERNEL419_MISSING_ENOSYS if kernel419 else [],
             "simulated_selinux_hardlink_eacces": bool(sim_selinux),
         } if device_profile else {},
     }
@@ -437,9 +458,14 @@ def main():
     artifacts = {}
 
     for arch_name in ("x86_64", "aarch64"):
-        for suffix, sim in (("", False), ("-simulated-selinux", True)):
+        for suffix, sim, k419 in (
+            ("", False, False),
+            ("-simulated-selinux", True, False),
+            ("-kernel419", False, True),
+            ("-kernel419-simulated-selinux", True, True),
+        ):
             pid = f"android13-app-target28-{arch_name}{suffix}"
-            blob, meta = generate_profile(arch_name, src, tables, sim, True)
+            blob, meta = generate_profile(arch_name, src, tables, sim, True, k419)
             artifacts[pid + ".bpf"] = blob
             profiles.append({
                 "id": pid,
@@ -455,10 +481,10 @@ def main():
                 "linux_uapi_commit": LINUX_COMMIT,
                 "selinux_simulation": bool(sim),
                 "limits": [
-                    "Models the Bionic app allowlist and device-measured deltas; not a full vendor seccomp policy.",
+                    "Models the Bionic app allowlist; not a full vendor seccomp policy.",
                     "Secondary 32-bit ABI uses the AOSP allowlist without physical-device deltas (not measured).",
-                    "Device graceful syscalls are modeled as ENOSYS except where device showed SIGSYS; exact errno for some graceful syscalls is approximated.",
-                    "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variant approximates untrusted_app link() denial globally.",
+                    "Allowlisted syscalls (close_range, statx, memfd_create, copy_file_range, membarrier, capget, renameat2, pidfd_open) are passed to the guest kernel; ENOSYS vs success depends on kernel version/features. The -kernel419 variant emulates Linux 4.19 gaps (close_range, pidfd_open -> ENOSYS).",
+                    "Seccomp filter cannot distinguish SELinux labels; the -simulated-selinux variants approximate the AOSP-policy-derived untrusted_app link() denial globally (EACCES).",
                 ],
                 **meta,
             })
