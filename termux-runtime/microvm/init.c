@@ -194,13 +194,11 @@ static void stage3_child(void) {
     /* Still permissive: console writes are allowed for this diagnostic only;
      * enforcement is enabled immediately afterwards for the real tests. */
     logmsg("MICROVM_APP_CONTEXT context=%s\n", ctx);
+    /* Writing switches the whole kernel to enforcing; reading selinuxfs is
+     * intentionally denied to untrusted_app_27 after this point (the parent
+     * init domain verifies the enforce value and logs it). */
     if (write_file_str_nul("/selinux/enforce", "1", 0) < 0)
         _exit(5);
-    char enf[16] = {0};
-    if (read_file_str("/selinux/enforce", enf, sizeof(enf)) < 0)
-        _exit(6);
-    if (strcmp(enf, "1") != 0)
-        _exit(6);
 
     int code = RES_OK_FLAG | RES_CHAIN_OK | RES_ENFORCE_OK;
     /* Tests run under real kernel SELinux enforcing in untrusted_app_27. */
@@ -236,8 +234,13 @@ static void stage2_parent(void) {
     int exit_code = -1;
     if (waited == pid && WIFEXITED(status))
         exit_code = WEXITSTATUS(status);
-    logmsg("MICROVM_RESULT child_exit=%d expected=%d ok=%d\n",
-           exit_code, RES_SUCCESS, exit_code == RES_SUCCESS ? 1 : 0);
+    char enf[16] = {0};
+    if (read_file_str("/selinux/enforce", enf, sizeof(enf)) < 0)
+        snprintf(enf, sizeof(enf), "error");
+    logmsg("MICROVM_ENFORCE value=%s\n", enf);
+    logmsg("MICROVM_RESULT child_exit=%d expected=%d enforce=%s ok=%d\n",
+           exit_code, RES_SUCCESS, enf,
+           (exit_code == RES_SUCCESS && strcmp(enf, "1") == 0) ? 1 : 0);
     for (;;) pause();
 }
 
