@@ -29,12 +29,12 @@ The Android compatibility engine additions are documented in
 [`ANDROID_COMPAT_ENGINE.md`](ANDROID_COMPAT_ENGINE.md),
 [`POLICY_PACKS.md`](POLICY_PACKS.md), [`DIFFERENTIAL_TESTS.md`](DIFFERENTIAL_TESTS.md)
 and [`KERNEL_ACCELERATION.md`](KERNEL_ACCELERATION.md). Local verification on
-2026-12-16 passed 31/31 compatibility checks and 14/14 SELinux evaluator
-checks (see [`PROGRESS.md`](PROGRESS.md)). CI workflow
-`.github/workflows/termux-runtime-compat.yml` run `49948013165` passed all
-six jobs (policy-packs, host-seccomp x86_64/aarch64, selinux-evaluator,
-aosp-selinux-pack, fast-runtime x86_64); the architecture matrix passed all
-four QEMU targets in run `49947036715`. The new microVM workflow
+2026-12-16/17 passed 33/33 compatibility checks (15 reps benchmark in
+`docs/bench-compat-results.csv`) and 14/14 SELinux evaluator checks (see
+[`PROGRESS.md`](PROGRESS.md)). CI workflow
+`.github/workflows/termux-runtime-compat.yml` run `49949460060` passed all
+six jobs including the Android 13 + Android 14 AOSP policy packs; the
+architecture matrix passed all four QEMU targets in run `49948582047`. The new microVM workflow
 `.github/workflows/termux-runtime-microvm.yml` builds and smoke-tests the
 minimal enforcing image (see `PROGRESS.md` for the latest RUN_ID).
 
