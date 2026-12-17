@@ -36,6 +36,14 @@ the `proot` backend and for `proot-termux` packaging. Termux Runtime adds:
 - honest differential testing against a documented physical Android reference,
   plus libsepol policy evaluation and reproducible CI.
 
+## Release
+
+Stable release `proot-5.1.107.99-127` publishes the `proot` aarch64 package
+and the `termux-runtime-0.2.0.tar.gz` source bundle with `SHA256SUMS`:
+<https://github.com/Leonisaurov/proot-termux/releases/tag/proot-5.1.107.99-127>.
+Extract the bundle, run `bash termux-runtime/build.sh`, then
+`./termux doctor` and `./termux setup` as below.
+
 ## Requirements
 
 - Linux x86_64 or aarch64 (other guest architectures use QEMU user mode on

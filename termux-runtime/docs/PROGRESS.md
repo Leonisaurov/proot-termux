@@ -157,6 +157,11 @@ y sesiones. Mantener actualizado con cada avance real.
 | `50037229975` | Android compatibility engine | **PASS 6/6** (commit `189c82e404`, incluye packs AOSP y pin Nix actualizado) |
 | `50037230108` | Termux runtime microVM image | **PASS x86_64 + aarch64 + Nix microVM**: 20/20 exec tests en ambas, smoke Nix M13 acotado `PASS=26 FAIL=0` en 60.7 s (`backend=microvm`, overlay escribible + red `eth0`) |
 | `50037230281` | Termux runtime Nix functional suite | **PASS** (commit `189c82e404`, pin firmado m13 `79e88527…`): suite completa **PASS=42 FAIL=0** en 300.9 s |
+| `50038500329` | Android compatibility engine (`main`) | **PASS 6/6** (commit `ceca145708`, post-integración) |
+| `50038500135` | Termux runtime microVM image (`main`) | **PASS x86_64 + aarch64 + Nix microVM** (commit `ceca145708`; kernel 6.6, 20/20 tests en ambas, Nix smoke `PASS=26`) |
+| `50038500284` | Termux runtime Nix functional suite (`main`) | **PASS** (commit `ceca145708`; suite completa M13 `PASS=42` con pin `79e88527…`, 8m3s) |
+| `50038500127` | Termux runtime architecture matrix (`main`) | **PASS 4/4** tras relanzar `armv7` (fallo transitorio de preflight QEMU; x86_64/aarch64/i686 pasaron al primer intento) |
+| `50040982817` | Build proot (`main`) | **PASS build + release**; publicada release `proot-5.1.107.99-127` con `proot-5.1.107.99-127-aarch64.pkg.tar.xz`, `termux-runtime-0.2.0.tar.gz` y `SHA256SUMS` |
 
 ## Hallazgos verificados
 
@@ -615,6 +620,25 @@ y sesiones. Mantener actualizado con cada avance real.
   tras 18 min por incluir reinstall+rollback pesados (cada activación de
   perfil recorre ~4k enlaces); la suite acotada install+remove cubre el ciclo
   de vida real sin exceder el timeout.
+
+### Release estable v0.2.0 (2026-12-17)
+
+- Integración en `main`: fast-forward limpio `d81abeff17..ceca145708`
+  (87 archivos, +20.570/-216).
+- Release: [`proot-5.1.107.99-127`](https://github.com/Leonisaurov/proot-termux/releases/tag/proot-5.1.107.99-127)
+  (`Latest`, publicada 2026-12-17T11:22:57Z) con:
+  - `proot-5.1.107.99-127-aarch64.pkg.tar.xz` (152 KB, xz verificado,
+    `.PKGINFO`: `pname=proot`, `pkgver=5.1.107.99-127`, `arch=aarch64`);
+  - `termux-runtime-0.2.0.tar.gz` (1000 KB, `git archive` desde `main`);
+  - `SHA256SUMS` (verificado con `sha256sum -c`, ambos OK).
+- Verificación del artefacto runtime descargado de la release: extraído,
+  `bash build.sh` OK, `./termux doctor --json` reporta `version=0.2.0`,
+  backend `ns`; `./termux run -- true` rc=0; `./termux microvm test` con
+  imagen local `ok=true enforce_boot=1`.
+- `main` workflows post-integración: compat `50038500329` PASS 6/6,
+  microVM `50038500135` PASS (x86_64/aarch64/Nix), Nix `50038500284` PASS
+  (M13 `PASS=42`), matriz `50038500127` PASS 4/4 (armv7 relanzado por fallo
+  transitorio de QEMU preflight).
 
 ## Bugs corregidos
 
