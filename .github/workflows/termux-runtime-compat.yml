@@ -12,6 +12,8 @@ on:
       - 'termux-runtime/tests/selinux/**'
       - 'termux-runtime/tests/test_android_compat.sh'
       - 'termux-runtime/tests/test_selinux_evaluator.sh'
+      - 'termux-runtime/tests/test_selinux_context.sh'
+      - 'termux-runtime/tests/probes/**'
       - 'termux-runtime/tests/test_kernel_accel_probe.sh'
       - 'termux-runtime/tests/bench_compat.py'
       - 'termux-runtime/scripts/build-aosp-selinux-pack.py'
@@ -27,6 +29,8 @@ on:
       - 'termux-runtime/tests/selinux/**'
       - 'termux-runtime/tests/test_android_compat.sh'
       - 'termux-runtime/tests/test_selinux_evaluator.sh'
+      - 'termux-runtime/tests/test_selinux_context.sh'
+      - 'termux-runtime/tests/probes/**'
       - 'termux-runtime/tests/test_kernel_accel_probe.sh'
       - 'termux-runtime/tests/bench_compat.py'
       - 'termux-runtime/scripts/build-aosp-selinux-pack.py'
@@ -78,7 +82,9 @@ jobs:
           set -euo pipefail
           python3 termux-runtime/scripts/termux_policy.py validate \
             --seccomp-dir termux-runtime/policies/seccomp \
-            --selinux-dir termux-runtime/policies/selinux
+            --selinux-dir termux-runtime/policies/selinux \
+            --evaluator termux-runtime/src/termux-selinux \
+            --context-resolver termux-runtime/src/termux-context
           python3 termux-runtime/tests/android_compat/run_differential.py \
             --only host,host-seccomp --out "$RUNNER_TEMP/diff-${{ matrix.arch }}.json"
           python3 - "$RUNNER_TEMP/diff-${{ matrix.arch }}.json" <<'PY'
@@ -136,7 +142,8 @@ jobs:
           python3 termux-runtime/scripts/termux_policy.py validate \
             --seccomp-dir termux-runtime/policies/seccomp \
             --selinux-dir termux-runtime/policies/selinux \
-            --evaluator termux-runtime/src/termux-selinux
+            --evaluator termux-runtime/src/termux-selinux \
+            --context-resolver termux-runtime/src/termux-context
           bash termux-runtime/tests/test_android_compat.sh
       - name: Upload AOSP policy pack artifact
         uses: actions/upload-artifact@v4
@@ -148,11 +155,13 @@ jobs:
             termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/plat_vendor_sepolicy.policy
             termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/backend-plan.env
             termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/backend-plan.json
+            termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/contexts.bin
             termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/manifest.json
             termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/plat_sepolicy.policy
             termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/plat_vendor_sepolicy.policy
             termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/backend-plan.env
             termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/backend-plan.json
+            termux-runtime/policies/selinux/aosp-android14-plat-vendor-ts28/contexts.bin
           retention-days: 30
 
   selinux-evaluator:

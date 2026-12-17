@@ -17,11 +17,13 @@ target SDK domains. Results are written into a manifest with provenance,
 hashes, contexts, decisions and a backend enforcement plan.
 """
 import argparse
+import functools
 import hashlib
 import io
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -241,6 +243,567 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+# ---------------------------------------------------------------------------
+# Contextual resolution tables (file_contexts + seapp_contexts)
+#
+# Semantics mirror AOSP external/selinux libselinux:
+#   - label_file.c / label_file.h: anchored full-path matching, last match wins,
+#     exact specs sorted after regex specs, stem prefilter, optional file type.
+#   - android_platform.c: seapp_contexts precedence and MCS levelFrom mapping,
+#     plus app-data path relabeling (pkgdir_selabel_lookup) overriding
+#     file_contexts inside /data/data, /data/user, /data/user_de.
+# The pack stores a compact read-only binary (TRCX v1) generated offline so
+# backends never parse the text policy on a hot path.
+# ---------------------------------------------------------------------------
+
+SELINUX_FS_MODE = {
+    "--": 0o100000,  # regular file
+    "-d": 0o040000,  # directory
+    "-l": 0o120000,  # symlink
+    "-c": 0o020000,  # char device
+    "-b": 0o060000,  # block device
+    "-p": 0o010000,  # fifo
+    "-s": 0o140000,  # socket
+}
+
+META_CHARS = ".^$?*+|[({"
+
+
+def spec_has_meta(pattern):
+    c = 0
+    n = len(pattern)
+    while c < n:
+        ch = pattern[c]
+        if ch in META_CHARS:
+            return True, c
+        if ch == "\\":
+            c += 1
+        c += 1
+    return False, n
+
+
+def unescape_literal(pattern):
+    out = []
+    i = 0
+    while i < len(pattern):
+        if pattern[i] == "\\" and i + 1 < len(pattern):
+            out.append(pattern[i + 1])
+            i += 2
+        else:
+            out.append(pattern[i])
+            i += 1
+    return "".join(out)
+
+
+def translate_pcre_to_ere(pattern):
+    # AOSP file_contexts is written for PCRE2; POSIX ERE covers almost all of
+    # it. Translate the handful of PCRE shorthands used (notably \d).
+    repl = {
+        r"\d": "[0-9]", r"\D": "[^0-9]",
+        r"\s": "[[:space:]]", r"\S": "[^[:space:]]",
+    }
+    out = []
+    i = 0
+    while i < len(pattern):
+        if pattern[i] == "\\" and i + 1 < len(pattern):
+            two = pattern[i:i + 2]
+            if two in repl:
+                out.append(repl[two])
+                i += 2
+                continue
+        out.append(pattern[i])
+        i += 1
+    return "".join(out)
+
+
+def get_stem_from_spec(pattern):
+    idx = pattern.find("/", 1)
+    if idx < 0:
+        return ""
+    for ch in pattern[:idx]:
+        if ch in ".^$?*+|[({":
+            return ""
+    return pattern[:idx]
+
+
+def parse_file_contexts_file(path):
+    specs = []
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) == 2:
+                pattern, mode_s, ctx = parts[0], None, parts[1]
+            elif len(parts) == 3:
+                pattern, mode_s, ctx = parts[0], parts[1], parts[2]
+            else:
+                raise SystemExit(f"invalid file_contexts line in {path}: {raw.strip()}")
+            mode = 0
+            if mode_s is not None:
+                if mode_s not in SELINUX_FS_MODE:
+                    raise SystemExit(f"invalid file type {mode_s} in {path}: {raw.strip()}")
+                mode = SELINUX_FS_MODE[mode_s]
+            has_meta, prefix_len = spec_has_meta(pattern)
+            stem = get_stem_from_spec(pattern)
+            if not has_meta:
+                kind = 1  # exact literal
+                stored = unescape_literal(pattern)
+            elif pattern.endswith("(/.*)?") and not spec_has_meta(pattern[:-6])[0]:
+                kind = 2  # literal prefix (base itself or base/...)
+                stored = unescape_literal(pattern[:-6])
+            else:
+                kind = 3  # anchored POSIX ERE
+                stored = translate_pcre_to_ere(pattern)
+            specs.append({
+                "kind": kind,
+                "pattern": stored,
+                "mode": mode,
+                "stem": stem,
+                "prefix_len": prefix_len,
+                "ctx": ctx,
+            })
+    # libselinux sort_specs(): meta specs first (original order), then exact
+    # specs (original order). Lookup walks the array in reverse so the last
+    # matching spec in file order wins; exact specs are tested first.
+    metas = [s for s in specs if s["kind"] != 1]
+    exacts = [s for s in specs if s["kind"] == 1]
+    return metas + exacts
+
+
+def parse_seapp_file(path):
+    rules = []
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line or line.startswith("#") or line.startswith("neverallow"):
+                continue
+            rule = {
+                "isSystemServer": False,
+                "isEphemeralAppSet": False, "isEphemeralApp": False,
+                "user": None, "user_prefix": False,
+                "seinfo": None,
+                "name": None, "name_prefix": False,
+                "isPrivAppSet": False, "isPrivApp": False,
+                "isIsolatedComputeSet": False, "isIsolatedCompute": False,
+                "isSdkSandboxNextSet": False, "isSdkSandboxNext": False,
+                "minTargetSdkVersion": 0,
+                "fromRunAs": False,
+                "domain": None, "type": None,
+                "level": None, "levelFrom": 0,
+            }
+            for token in line.split():
+                if "=" not in token:
+                    raise SystemExit(f"invalid seapp_contexts token {token!r} in {path}")
+                k, v = token.split("=", 1)
+                if k == "isSystemServer":
+                    rule["isSystemServer"] = (v.lower() == "true")
+                elif k == "isEphemeralApp":
+                    rule["isEphemeralAppSet"] = True
+                    rule["isEphemeralApp"] = (v.lower() == "true")
+                elif k == "user":
+                    rule["user"] = v
+                    rule["user_prefix"] = v.endswith("*")
+                elif k == "seinfo":
+                    rule["seinfo"] = v
+                elif k == "name":
+                    rule["name"] = v
+                    rule["name_prefix"] = v.endswith("*")
+                elif k == "isPrivApp":
+                    rule["isPrivAppSet"] = True
+                    rule["isPrivApp"] = (v.lower() == "true")
+                elif k == "isIsolatedComputeApp":
+                    rule["isIsolatedComputeSet"] = True
+                    rule["isIsolatedCompute"] = (v.lower() == "true")
+                elif k == "isSdkSandboxNext":
+                    rule["isSdkSandboxNextSet"] = True
+                    rule["isSdkSandboxNext"] = (v.lower() == "true")
+                elif k == "minTargetSdkVersion":
+                    rule["minTargetSdkVersion"] = int(v)
+                elif k == "fromRunAs":
+                    rule["fromRunAs"] = (v.lower() == "true")
+                elif k == "domain":
+                    rule["domain"] = v
+                elif k == "type":
+                    rule["type"] = v
+                elif k == "level":
+                    rule["level"] = v
+                elif k == "levelFrom":
+                    m = {"none": 0, "app": 1, "user": 2, "all": 3}
+                    if v not in m:
+                        raise SystemExit(f"invalid levelFrom {v} in {path}")
+                    rule["levelFrom"] = m[v]
+                elif k == "levelFromUid":
+                    rule["levelFrom"] = 1 if v.lower() == "true" else 0
+                else:
+                    raise SystemExit(f"unknown seapp selector {k} in {path}")
+            rules.append(rule)
+    rules.sort(key=functools.cmp_to_key(seapp_cmp))
+    return rules
+
+
+def seapp_cmp(s1, s2):
+    def cmp_bool(a, b):
+        return -1 if a and not b else (1 if b and not a else 0)
+    for key in ("isSystemServer", "isEphemeralAppSet"):
+        c = cmp_bool(s1[key], s2[key])
+        if c:
+            return c
+    if (s1["user"] is not None) != (s2["user"] is not None):
+        return -1 if s1["user"] is not None else 1
+    if s1["user"] is not None:
+        if s1["user_prefix"] != s2["user_prefix"]:
+            return -1 if not s1["user_prefix"] else 1
+        if s1["user_prefix"] and len(s1["user"]) != len(s2["user"]):
+            return -1 if len(s1["user"]) > len(s2["user"]) else 1
+    if (s1["seinfo"] is not None) != (s2["seinfo"] is not None):
+        return -1 if s1["seinfo"] is not None else 1
+    if (s1["name"] is not None) != (s2["name"] is not None):
+        return -1 if s1["name"] is not None else 1
+    if s1["name"] is not None:
+        if s1["name_prefix"] != s2["name_prefix"]:
+            return -1 if not s1["name_prefix"] else 1
+        if s1["name_prefix"] and len(s1["name"]) != len(s2["name"]):
+            return -1 if len(s1["name"]) > len(s2["name"]) else 1
+    c = cmp_bool(s1["isPrivAppSet"], s2["isPrivAppSet"])
+    if c:
+        return c
+    # Android 14 selectors: isIsolatedComputeApp / isSdkSandboxNext precede
+    # minTargetSdkVersion in android_platform.c precedence.
+    for key in ("isIsolatedComputeSet", "isSdkSandboxNextSet"):
+        c = cmp_bool(s1[key], s2[key])
+        if c:
+            return c
+    if s1["minTargetSdkVersion"] != s2["minTargetSdkVersion"]:
+        return -1 if s1["minTargetSdkVersion"] > s2["minTargetSdkVersion"] else 1
+    return cmp_bool(s1["fromRunAs"], s2["fromRunAs"])
+
+
+SEAPP_FLAGS = {
+    "system_server": 1 << 0,
+    "ephemeral_set": 1 << 1,
+    "ephemeral": 1 << 2,
+    "priv_set": 1 << 3,
+    "priv": 1 << 4,
+    "from_runas": 1 << 5,
+    "user_set": 1 << 6,
+    "user_prefix": 1 << 7,
+    "seinfo_set": 1 << 8,
+    "name_set": 1 << 9,
+    "name_prefix": 1 << 10,
+    "isolated_compute_set": 1 << 11,
+    "isolated_compute": 1 << 12,
+    "sdk_sandbox_next_set": 1 << 13,
+    "sdk_sandbox_next": 1 << 14,
+}
+
+
+def build_contexts_table(comb_sha, fc_specs, seapp_rules):
+    all_strings = {""}
+    for s in fc_specs:
+        all_strings.add(s["pattern"])
+        all_strings.add(s["ctx"])
+        all_strings.add(s["stem"])
+    for r in seapp_rules:
+        for key in ("user", "seinfo", "name", "domain", "type", "level"):
+            if r[key] is not None:
+                all_strings.add(r[key])
+        if r["user"] and r["user_prefix"]:
+            all_strings.add(r["user"][:-1])
+        if r["name"] and r["name_prefix"]:
+            all_strings.add(r["name"][:-1])
+    # Collect all SELinux type names mentioned by the contexts so the shim can
+    # validate context type names without libsepol on the hot path.
+    types = set()
+    for s in fc_specs:
+        parts = s["ctx"].split(":")
+        if len(parts) >= 3:
+            types.add(parts[2])
+    for r in seapp_rules:
+        for key in ("domain", "type"):
+            if r[key]:
+                types.add(r[key])
+    all_strings.update(types)
+    sorted_types = sorted(types)
+    strings = sorted(all_strings)
+    str_offsets = {}
+    pos = 0
+    for text in strings:
+        str_offsets[text] = pos
+        pos += len(text.encode()) + 1
+    strings_blob = b"".join(text.encode() + b"\0" for text in strings)
+
+    header_size = 96
+    fc_count = len(fc_specs)
+    seapp_count = len(seapp_rules)
+    type_count = len(sorted_types)
+    fc_off = header_size
+    seapp_off = fc_off + fc_count * 32
+    type_off = seapp_off + seapp_count * 40
+    strings_off = type_off + type_count * 4
+    # align strings to 4
+    while strings_off % 4:
+        strings_off += 1
+
+    def s_off(text):
+        return strings_off + str_offsets[text]
+
+    def field_off(key, text):
+        if text is None:
+            return s_off("")
+        if key in ("user_prefix", "name_prefix") and text:
+            text = text[:-1]
+        return s_off(text)
+
+    fc_blob = bytearray()
+    for s in fc_specs:
+        # flags: low 2 bits kind; bit 2 has explicit mode
+        flags = s["kind"] | (4 if s["mode"] else 0)
+        fc_blob += struct.pack("<IIIIIIII",
+                               s_off(s["pattern"]), s_off(s["ctx"]),
+                               s["mode"], flags, s["prefix_len"],
+                               s_off(s["stem"]), 0, 0)
+    seapp_blob = bytearray()
+    for r in seapp_rules:
+        flags = 0
+        if r["isSystemServer"]:
+            flags |= SEAPP_FLAGS["system_server"]
+        if r["isEphemeralAppSet"]:
+            flags |= SEAPP_FLAGS["ephemeral_set"]
+            if r["isEphemeralApp"]:
+                flags |= SEAPP_FLAGS["ephemeral"]
+        if r["isPrivAppSet"]:
+            flags |= SEAPP_FLAGS["priv_set"]
+            if r["isPrivApp"]:
+                flags |= SEAPP_FLAGS["priv"]
+        if r["fromRunAs"]:
+            flags |= SEAPP_FLAGS["from_runas"]
+        if r["isIsolatedComputeSet"]:
+            flags |= SEAPP_FLAGS["isolated_compute_set"]
+            if r["isIsolatedCompute"]:
+                flags |= SEAPP_FLAGS["isolated_compute"]
+        if r["isSdkSandboxNextSet"]:
+            flags |= SEAPP_FLAGS["sdk_sandbox_next_set"]
+            if r["isSdkSandboxNext"]:
+                flags |= SEAPP_FLAGS["sdk_sandbox_next"]
+        if r["user"] is not None:
+            flags |= SEAPP_FLAGS["user_set"]
+            if r["user_prefix"]:
+                flags |= SEAPP_FLAGS["user_prefix"]
+        if r["seinfo"] is not None:
+            flags |= SEAPP_FLAGS["seinfo_set"]
+        if r["name"] is not None:
+            flags |= SEAPP_FLAGS["name_set"]
+            if r["name_prefix"]:
+                flags |= SEAPP_FLAGS["name_prefix"]
+        seapp_blob += struct.pack("<IIIIIIIIII",
+                                  flags, r["minTargetSdkVersion"],
+                                  field_off("user", r["user"]),
+                                  field_off("seinfo", r["seinfo"]),
+                                  field_off("name", r["name"]),
+                                  field_off("domain", r["domain"]),
+                                  field_off("type", r["type"]),
+                                  field_off("level", r["level"]),
+                                  r["levelFrom"], 0)
+    type_blob = bytearray()
+    for t in sorted_types:
+        type_blob += struct.pack("<I", s_off(t))
+    header = struct.pack("<4sIIIIIIIIIIIII",
+                         b"TRCX", 1, header_size, 0,
+                         fc_count, seapp_count, type_count, 0,
+                         fc_off, seapp_off, type_off, strings_off,
+                         len(strings_blob), 0)
+    header += bytes.fromhex(comb_sha)[:32]
+    header += b"\0" * (header_size - len(header))
+    blob = header + bytes(fc_blob) + bytes(seapp_blob) + bytes(type_blob)
+    blob += b"\0" * (strings_off - len(blob))
+    blob += strings_blob
+    return blob, {
+        "magic": "TRCX", "version": 1, "file_contexts_entries": fc_count,
+        "seapp_entries": seapp_count, "type_names": type_count,
+        "strings_bytes": len(strings_blob), "size_bytes": len(blob),
+    }
+
+
+def get_pw_name(uid):
+    """AOSP android_filesystem_config identifiers relevant to seapp_contexts."""
+    table = {
+        0: "root", 1000: "system", 1001: "radio", 1002: "bluetooth",
+        1027: "nfc", 1037: "shared_relro", 1053: "webview_zygote",
+        1068: "secure_element", 1073: "network_stack", 2000: "shell",
+    }
+    return table.get(uid)
+
+
+def parse_seinfo_arg(seinfo):
+    base = seinfo.split(":", 1)[0] if seinfo else None
+    target_sdk = 0
+    if ":targetSdkVersion=" in seinfo:
+        val = seinfo.split(":targetSdkVersion=", 1)[1].split(":", 1)[0]
+        target_sdk = int(val)
+    return (base, target_sdk, ":privapp" in seinfo, ":ephemeralapp" in seinfo,
+            ":fromRunAs" in seinfo)
+
+
+def seapp_resolve_ref(rules, kind, uid, seinfo="default", pkgname=None):
+    base, target_sdk, is_priv, is_ephemeral, from_runas = parse_seinfo_arg(seinfo)
+    userid = uid // 100000
+    appid = uid % 100000
+    if appid < 10000:
+        username = get_pw_name(appid)
+    elif appid < 20000:
+        username = "_app"
+        appid -= 10000
+    elif appid < 90000:
+        username = "_sdksandbox"
+        appid -= 20000
+    else:
+        username = "_isolated"
+        appid -= 90000
+    if username is None:
+        raise SystemExit(f"seapp resolution: unknown uid {uid}")
+    for r in rules:
+        if r["isSystemServer"]:
+            continue
+        if r["isEphemeralAppSet"] and r["isEphemeralApp"] != is_ephemeral:
+            continue
+        if r["user"] is not None:
+            if r["user_prefix"]:
+                if not username.lower().startswith(r["user"][:-1].lower()):
+                    continue
+            elif username.lower() != r["user"].lower():
+                continue
+        if r["seinfo"] is not None:
+            if base is None or base.lower() != r["seinfo"].lower():
+                continue
+        if r["name"] is not None:
+            if pkgname is None:
+                continue
+            if r["name_prefix"]:
+                if not pkgname.lower().startswith(r["name"][:-1].lower()):
+                    continue
+            elif pkgname.lower() != r["name"].lower():
+                continue
+        if r["isPrivAppSet"] and r["isPrivApp"] != is_priv:
+            continue
+        if r["minTargetSdkVersion"] > target_sdk:
+            continue
+        if r["fromRunAs"] != from_runas:
+            continue
+        if kind == "type" and not r["type"]:
+            continue
+        if kind == "domain" and not r["domain"]:
+            continue
+        lvl = r["level"]
+        lf = r["levelFrom"]
+        if lf == 1:
+            lvl = f"s0:c{appid & 0xff},c{256 + ((appid >> 8) & 0xff)}"
+        elif lf == 2:
+            lvl = f"s0:c{512 + (userid & 0xff)},c{768 + ((userid >> 8) & 0xff)}"
+        elif lf == 3:
+            lvl = (f"s0:c{appid & 0xff},c{256 + ((appid >> 8) & 0xff)},"
+                   f"c{512 + (userid & 0xff)},c{768 + ((userid >> 8) & 0xff)}")
+        elif lf == 0 and lvl is None:
+            lvl = "s0"
+        if kind == "type":
+            return f"u:object_r:{r['type']}:{lvl}"
+        return f"u:r:{r['domain']}:{lvl}"
+    return None
+
+
+def app_data_pkgname(path):
+    for prefix in ("/data/data/",):
+        if path.startswith(prefix):
+            rest = path[len(prefix):]
+            parts = rest.split("/", 1)
+            return parts[0] if parts and parts[0] else None
+    for prefix in ("/data/user/", "/data/user_de/"):
+        if path.startswith(prefix):
+            rest = path[len(prefix):]
+            parts = rest.split("/", 2)
+            if len(parts) >= 2 and parts[0].isdigit():
+                return parts[1] if parts[1] else None
+            return None
+    for prefix in ("/data/misc_ce/", "/data/misc_de/"):
+        if path.startswith(prefix):
+            rest = path[len(prefix):]
+            parts = rest.split("/", 3)
+            if len(parts) >= 3 and parts[0].isdigit() and parts[1] == "sdksandbox":
+                return parts[2] if parts[2] else None
+    return None
+
+
+def file_resolve_ref(fc_specs, rules, path, mode=0o100000, uid=10001,
+                     seinfo="default", pkgname=None):
+    import re
+    # libselinux normalizes duplicate and trailing slashes
+    while "//" in path:
+        path = path.replace("//", "/")
+    if len(path) > 1 and path.endswith("/"):
+        path = path[:-1]
+    file_stem = path[:path.find("/", 1)] if path.find("/", 1) > 0 else ""
+    match = None
+    for s in reversed(fc_specs):
+        if s["mode"] and mode & 0o170000 != s["mode"]:
+            continue
+        if s["stem"] and s["stem"] != file_stem:
+            continue
+        if s["kind"] == 1:
+            ok = path == s["pattern"]
+        elif s["kind"] == 2:
+            base = s["pattern"]
+            ok = path == base or path.startswith(base + "/")
+        else:
+            ok = re.match("^(?:" + s["pattern"] + ")$", path, re.DOTALL) is not None
+        if ok:
+            if s["ctx"] == "<<none>>":
+                return None
+            match = s["ctx"]
+            break
+    if match is None:
+        return None
+    pkg = app_data_pkgname(path)
+    if pkg:
+        ctx = seapp_resolve_ref(rules, "type", uid, seinfo, pkg or pkgname)
+        if ctx:
+            match = ctx
+    return match
+
+
+def resolution_examples(fc_specs, rules):
+    examples = []
+    def add(kind, **kw):
+        if kind == "seapp":
+            got = seapp_resolve_ref(rules, kw["seapp_kind"], kw["uid"], kw["seinfo"], kw.get("package"))
+        else:
+            got = file_resolve_ref(fc_specs, rules, kw["path"], kw["mode"],
+                                   kw.get("uid", 10001), kw.get("seinfo", "default"),
+                                   kw.get("package"))
+        item = dict(kind=kind, context=got, **kw)
+        examples.append(item)
+    add("seapp", seapp_kind="domain", uid=10001,
+        seinfo="default:targetSdkVersion=28", package="com.termux")
+    add("seapp", seapp_kind="type", uid=10001,
+        seinfo="default:targetSdkVersion=28", package="com.termux")
+    add("seapp", seapp_kind="domain", uid=10001,
+        seinfo="default:targetSdkVersion=30", package="com.termux")
+    add("seapp", seapp_kind="domain", uid=10001,
+        seinfo="default:targetSdkVersion=24", package="com.termux")
+    add("file", path="/system/lib64/libc.so", mode=0o100000)
+    add("file", path="/system/bin/linker64", mode=0o100000)
+    add("file", path="/system/bin", mode=0o040000)
+    add("file", path="/data/local/tmp/probe", mode=0o100000)
+    add("file", path="/data/data/com.termux/files/usr/bin/bash", mode=0o100000,
+        uid=10001, seinfo="default:targetSdkVersion=28", package="com.termux")
+    add("file", path="/data/data/com.termux/files/usr/opt/aosp/system/bin/linker64",
+        mode=0o100000, uid=10001, seinfo="default:targetSdkVersion=28",
+        package="com.termux")
+    add("file", path="/dev/null", mode=0o020000)
+    add("file", path="/vendor/bin/hw/android.hardware.audio@2.0-service", mode=0o100000)
+    return examples
+
+
 def find_evaluator(arg):
     if arg:
         return arg
@@ -333,6 +896,33 @@ def main():
     plat_sha = sha256_file(plat_pol)
     comb_sha = sha256_file(comb_pol)
 
+    # Contextual resolution tables derived from the same pinned AOSP source.
+    fc_sources = [
+        os.path.join(sep_src, "private", "file_contexts"),
+        os.path.join(sep_src, "vendor", "file_contexts"),
+    ]
+    fc_specs = []
+    fc_source_meta = []
+    for src in fc_sources:
+        if os.path.isfile(src):
+            fc_specs.extend(parse_file_contexts_file(src))
+            relpath = os.path.relpath(src, sep_src)
+            fc_source_meta.append({"path": relpath, "sha256": sha256_file(src)})
+    seapp_src = os.path.join(sep_src, "private", "seapp_contexts")
+    seapp_rules = parse_seapp_file(seapp_src) if os.path.isfile(seapp_src) else []
+    contexts_blob, contexts_meta = build_contexts_table(comb_sha, fc_specs, seapp_rules)
+    contexts_sha = hashlib.sha256(contexts_blob).hexdigest()
+    examples = resolution_examples(fc_specs, seapp_rules)
+    # Every example must resolve to a context; catch table/parser regressions
+    # at build time rather than committing a broken pack.
+    for ex in examples:
+        if not ex.get("context"):
+            raise SystemExit(f"context resolution example did not resolve: {ex}")
+    resolved_proc = seapp_resolve_ref(seapp_rules, "domain", 10001,
+                                      "default:targetSdkVersion=28", "com.termux")
+    resolved_data = seapp_resolve_ref(seapp_rules, "type", 10001,
+                                      "default:targetSdkVersion=28", "com.termux")
+
     evaluator = find_evaluator(args.evaluator)
     decisions = {}
     contexts = {"aosp_seapp_contexts_lines": [], "file_contexts_system_file": None}
@@ -394,6 +984,11 @@ def main():
             "domain": "untrusted_app_27",
             "target_sdk": 28,
             "context": decisions["28"]["context"],
+            "process_context_uid_10001": resolved_proc,
+            "app_data_context_uid_10001": resolved_data,
+            "contexts_bin": "contexts.bin",
+            "contexts_bin_sha256": contexts_sha,
+            "contexts_bin_format": "TRCX/1",
             "hardlink_app_data_deny": d28["app_data_file:file"]["link"] is False,
             "execute_app_data_allowed": d28["app_data_file:file"]["execute_no_trans"] is True,
             "read_system_file_allowed": d28["system_file:file"]["read"] is True,
@@ -401,12 +996,14 @@ def main():
             "enforcement_mapping": {
                 "link": "seccomp RET_ERRNO(EACCES) on link/linkat via fast seccomp pack variant",
                 "execute_no_trans": "allowed: not restricted by fast backend (matches targetSdk 28)",
+                "context_labels": "simulated userspace resolution from precomputed AOSP file_contexts/seapp_contexts via LD_PRELOAD libandroid-selinux shim (not kernel-enforced)",
+                "access_decisions": "precomputed per-path/context label and selected decisions; not a kernel security boundary",
             },
             "not_emulated": [
-                "per-path SELinux label computation (seapp/file_contexts/restorecon)",
-                "label-dependent decisions for arbitrary targets outside app_data_file/system_file",
-                "full domain transitions and setexeccon",
+                "kernel SELinux enforcement or AVC mediation (simulated userspace state only)",
                 "Binder/framework permission checks",
+                "full domain transitions beyond seapp_contexts domain selection",
+                "OEM/vendor-specific seapp_contexts not present in AOSP generic vendor",
             ],
         }
 
@@ -467,11 +1064,33 @@ def main():
         },
         "decisions": decisions,
         "backend_plan": backend_plan,
+        "context_resolution": {
+            "format": "TRCX/1",
+            "path": "contexts.bin",
+            "sha256": contexts_sha,
+            "size_bytes": len(contexts_blob),
+            "stats": contexts_meta,
+            "sources": {
+                "file_contexts": fc_source_meta,
+                "seapp_contexts": {
+                    "path": "private/seapp_contexts",
+                    "sha256": sha256_file(seapp_src) if os.path.isfile(seapp_src) else None,
+                },
+            },
+            "semantics": [
+                "file_contexts: anchored full-path match, last matching rule wins, exact specs checked before regex specs, stem prefilter as in AOSP libselinux label_file.c",
+                "seapp_contexts: AOSP android_platform.c selector precedence, targetSdkVersion from seinfo, MCS categories computed from uid (levelFrom=app|user|all)",
+                "app data paths (/data/data/<pkg>, /data/user/<n>/<pkg>, /data/user_de/<n>/<pkg>) use seapp_contexts type labels with the app's MCS categories, overriding file_contexts as in pkgdir_selabel_lookup",
+                "regex engine for table matching is POSIX ERE with PCRE shorthands used by AOSP (\\d) translated at pack build time; PCRE2-specific features outside the AOSP file_contexts corpus are not supported",
+                "consumer-side shim resolves labels only inside the isolated test environment; it never reads or writes host security.selinux labels",
+            ],
+            "examples": examples,
+        },
         "limitations": [
             "simulated userspace evaluation only; never loads or enforces policy in the kernel",
             "combined binary includes AOSP generic vendor rules, not a specific OEM/vendor policy",
-            "no seapp_contexts/file_contexts label computation at runtime; contexts are supplied explicitly",
-            "fast backend approximates only link/linkat denial via seccomp EACCES; other decisions are reported/evaluated, not kernel-enforced",
+            "context resolution mirrors AOSP libselinux semantics from pinned file_contexts/seapp_contexts, but is a userspace simulation, not kernel SELinux enforcement",
+            "fast backend approximates only link/linkat denial via seccomp EACCES and exposes simulated labels/decisions via an opt-in shim; it is not a security boundary",
             f"policy version {policy_version} (Android {args.release}); other Android releases need separate pinned packs",
         ],
         "validation_evidence": {
@@ -486,6 +1105,7 @@ def main():
     outputs = {
         "plat_sepolicy.policy": open(plat_pol, "rb").read(),
         "plat_vendor_sepolicy.policy": open(comb_pol, "rb").read(),
+        "contexts.bin": contexts_blob,
         "manifest.json": (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode(),
     }
     if backend_plan is not None:
@@ -494,6 +1114,11 @@ def main():
             f"SELINUX_POLICY_SHA256={comb_sha}",
             f"SELINUX_DOMAIN={backend_plan['domain']}",
             f"SELINUX_TARGET_SDK={backend_plan['target_sdk']}",
+            f"SELINUX_APP_UID=10001",
+            f"SELINUX_CONTEXTS_BIN=contexts.bin",
+            f"SELINUX_CONTEXTS_SHA256={contexts_sha}",
+            f"SELINUX_PROCESS_CONTEXT={resolved_proc}",
+            f"SELINUX_APP_DATA_CONTEXT={resolved_data}",
             f"SELINUX_HARDLINK_APP_DATA_DENY={1 if backend_plan['hardlink_app_data_deny'] else 0}",
             f"SELINUX_EXECUTE_APP_DATA_ALLOWED={1 if backend_plan['execute_app_data_allowed'] else 0}",
             f"SELINUX_READ_SYSTEM_FILE_ALLOWED={1 if backend_plan['read_system_file_allowed'] else 0}",

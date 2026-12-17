@@ -4,27 +4,160 @@
     "any"
   ],
   "backend_plan": {
+    "app_data_context_uid_10001": "u:object_r:app_data_file:s0:c1,c256,c512,c768",
     "context": "u:r:untrusted_app_27:s0:c512,c768",
+    "contexts_bin": "contexts.bin",
+    "contexts_bin_format": "TRCX/1",
+    "contexts_bin_sha256": "7e9a541a0b9dbdfdecd75aa7c9f6cdccf71834dea7d985fc5688d2df638558ca",
     "domain": "untrusted_app_27",
     "enforcement_mapping": {
+      "access_decisions": "precomputed per-path/context label and selected decisions; not a kernel security boundary",
+      "context_labels": "simulated userspace resolution from precomputed AOSP file_contexts/seapp_contexts via LD_PRELOAD libandroid-selinux shim (not kernel-enforced)",
       "execute_no_trans": "allowed: not restricted by fast backend (matches targetSdk 28)",
       "link": "seccomp RET_ERRNO(EACCES) on link/linkat via fast seccomp pack variant"
     },
     "execute_app_data_allowed": true,
     "hardlink_app_data_deny": true,
     "not_emulated": [
-      "per-path SELinux label computation (seapp/file_contexts/restorecon)",
-      "label-dependent decisions for arbitrary targets outside app_data_file/system_file",
-      "full domain transitions and setexeccon",
-      "Binder/framework permission checks"
+      "kernel SELinux enforcement or AVC mediation (simulated userspace state only)",
+      "Binder/framework permission checks",
+      "full domain transitions beyond seapp_contexts domain selection",
+      "OEM/vendor-specific seapp_contexts not present in AOSP generic vendor"
     ],
     "pack_id": "aosp-android13-plat-vendor-ts28",
     "policy_sha256": "d3c3db20c047cce29c290ec5a39f3a5ee91aec4faa427d5285e7ca1a6dc533df",
+    "process_context_uid_10001": "u:r:untrusted_app_27:s0:c1,c256,c512,c768",
     "read_system_file_allowed": true,
     "target_sdk": 28,
     "write_app_data_allowed": true
   },
   "classification": "simulated",
+  "context_resolution": {
+    "examples": [
+      {
+        "context": "u:r:untrusted_app_27:s0:c1,c256,c512,c768",
+        "kind": "seapp",
+        "package": "com.termux",
+        "seapp_kind": "domain",
+        "seinfo": "default:targetSdkVersion=28",
+        "uid": 10001
+      },
+      {
+        "context": "u:object_r:app_data_file:s0:c1,c256,c512,c768",
+        "kind": "seapp",
+        "package": "com.termux",
+        "seapp_kind": "type",
+        "seinfo": "default:targetSdkVersion=28",
+        "uid": 10001
+      },
+      {
+        "context": "u:r:untrusted_app_30:s0:c1,c256,c512,c768",
+        "kind": "seapp",
+        "package": "com.termux",
+        "seapp_kind": "domain",
+        "seinfo": "default:targetSdkVersion=30",
+        "uid": 10001
+      },
+      {
+        "context": "u:r:untrusted_app_25:s0:c512,c768",
+        "kind": "seapp",
+        "package": "com.termux",
+        "seapp_kind": "domain",
+        "seinfo": "default:targetSdkVersion=24",
+        "uid": 10001
+      },
+      {
+        "context": "u:object_r:system_lib_file:s0",
+        "kind": "file",
+        "mode": 32768,
+        "path": "/system/lib64/libc.so"
+      },
+      {
+        "context": "u:object_r:system_linker_exec:s0",
+        "kind": "file",
+        "mode": 32768,
+        "path": "/system/bin/linker64"
+      },
+      {
+        "context": "u:object_r:system_file:s0",
+        "kind": "file",
+        "mode": 16384,
+        "path": "/system/bin"
+      },
+      {
+        "context": "u:object_r:shell_data_file:s0",
+        "kind": "file",
+        "mode": 32768,
+        "path": "/data/local/tmp/probe"
+      },
+      {
+        "context": "u:object_r:app_data_file:s0:c1,c256,c512,c768",
+        "kind": "file",
+        "mode": 32768,
+        "package": "com.termux",
+        "path": "/data/data/com.termux/files/usr/bin/bash",
+        "seinfo": "default:targetSdkVersion=28",
+        "uid": 10001
+      },
+      {
+        "context": "u:object_r:app_data_file:s0:c1,c256,c512,c768",
+        "kind": "file",
+        "mode": 32768,
+        "package": "com.termux",
+        "path": "/data/data/com.termux/files/usr/opt/aosp/system/bin/linker64",
+        "seinfo": "default:targetSdkVersion=28",
+        "uid": 10001
+      },
+      {
+        "context": "u:object_r:null_device:s0",
+        "kind": "file",
+        "mode": 8192,
+        "path": "/dev/null"
+      },
+      {
+        "context": "u:object_r:hal_audio_default_exec:s0",
+        "kind": "file",
+        "mode": 32768,
+        "path": "/vendor/bin/hw/android.hardware.audio@2.0-service"
+      }
+    ],
+    "format": "TRCX/1",
+    "path": "contexts.bin",
+    "semantics": [
+      "file_contexts: anchored full-path match, last matching rule wins, exact specs checked before regex specs, stem prefilter as in AOSP libselinux label_file.c",
+      "seapp_contexts: AOSP android_platform.c selector precedence, targetSdkVersion from seinfo, MCS categories computed from uid (levelFrom=app|user|all)",
+      "app data paths (/data/data/<pkg>, /data/user/<n>/<pkg>, /data/user_de/<n>/<pkg>) use seapp_contexts type labels with the app's MCS categories, overriding file_contexts as in pkgdir_selabel_lookup",
+      "regex engine for table matching is POSIX ERE with PCRE shorthands used by AOSP (\\d) translated at pack build time; PCRE2-specific features outside the AOSP file_contexts corpus are not supported",
+      "consumer-side shim resolves labels only inside the isolated test environment; it never reads or writes host security.selinux labels"
+    ],
+    "sha256": "7e9a541a0b9dbdfdecd75aa7c9f6cdccf71834dea7d985fc5688d2df638558ca",
+    "size_bytes": 81169,
+    "sources": {
+      "file_contexts": [
+        {
+          "path": "private/file_contexts",
+          "sha256": "254175a32470d89975b0cd53010d4e87ff776cb50e174cee1908a815c4051e58"
+        },
+        {
+          "path": "vendor/file_contexts",
+          "sha256": "96dc0e0820ad84ff9b98d017895924deff81cdf0550da266f19bdc069b8ed947"
+        }
+      ],
+      "seapp_contexts": {
+        "path": "private/seapp_contexts",
+        "sha256": "0bbfe4c995e23f0eb49a8ee3b50e52ef157a7af6cf27f6e442f1783858a7df4c"
+      }
+    },
+    "stats": {
+      "file_contexts_entries": 775,
+      "magic": "TRCX",
+      "seapp_entries": 36,
+      "size_bytes": 81169,
+      "strings_bytes": 52717,
+      "type_names": 529,
+      "version": 1
+    }
+  },
   "contexts": {
     "aosp_seapp_contexts_lines": [
       "user=_app minTargetSdkVersion=32 domain=untrusted_app type=app_data_file levelFrom=all",
@@ -178,8 +311,8 @@
   "limitations": [
     "simulated userspace evaluation only; never loads or enforces policy in the kernel",
     "combined binary includes AOSP generic vendor rules, not a specific OEM/vendor policy",
-    "no seapp_contexts/file_contexts label computation at runtime; contexts are supplied explicitly",
-    "fast backend approximates only link/linkat denial via seccomp EACCES; other decisions are reported/evaluated, not kernel-enforced",
+    "context resolution mirrors AOSP libselinux semantics from pinned file_contexts/seapp_contexts, but is a userspace simulation, not kernel SELinux enforcement",
+    "fast backend approximates only link/linkat denial via seccomp EACCES and exposes simulated labels/decisions via an opt-in shim; it is not a security boundary",
     "policy version 30 (Android 13); other Android releases need separate pinned packs"
   ],
   "platform_policy": {

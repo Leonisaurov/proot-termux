@@ -1,20 +1,27 @@
 {
+  "app_data_context_uid_10001": "u:object_r:app_data_file:s0:c1,c256,c512,c768",
   "context": "u:r:untrusted_app_27:s0:c512,c768",
+  "contexts_bin": "contexts.bin",
+  "contexts_bin_format": "TRCX/1",
+  "contexts_bin_sha256": "04ad60d5e881bfc0e590da8c89039b9fb6fe1b5ae6b4fb9ee20d5b0afc4a81ef",
   "domain": "untrusted_app_27",
   "enforcement_mapping": {
+    "access_decisions": "precomputed per-path/context label and selected decisions; not a kernel security boundary",
+    "context_labels": "simulated userspace resolution from precomputed AOSP file_contexts/seapp_contexts via LD_PRELOAD libandroid-selinux shim (not kernel-enforced)",
     "execute_no_trans": "allowed: not restricted by fast backend (matches targetSdk 28)",
     "link": "seccomp RET_ERRNO(EACCES) on link/linkat via fast seccomp pack variant"
   },
   "execute_app_data_allowed": true,
   "hardlink_app_data_deny": true,
   "not_emulated": [
-    "per-path SELinux label computation (seapp/file_contexts/restorecon)",
-    "label-dependent decisions for arbitrary targets outside app_data_file/system_file",
-    "full domain transitions and setexeccon",
-    "Binder/framework permission checks"
+    "kernel SELinux enforcement or AVC mediation (simulated userspace state only)",
+    "Binder/framework permission checks",
+    "full domain transitions beyond seapp_contexts domain selection",
+    "OEM/vendor-specific seapp_contexts not present in AOSP generic vendor"
   ],
   "pack_id": "aosp-android14-plat-vendor-ts28",
   "policy_sha256": "e700815c011efa22d50dbcf90d3d0242214e0e89e3d5326f89111e1d671f532d",
+  "process_context_uid_10001": "u:r:untrusted_app_27:s0:c1,c256,c512,c768",
   "read_system_file_allowed": true,
   "target_sdk": 28,
   "write_app_data_allowed": true

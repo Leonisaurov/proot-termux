@@ -41,6 +41,7 @@ PROOT_LANDLOCK_ISOLATED=0
 PROOT_QEMU_DISABLED=0     # 1 = the kernel runs the guest natively; no -q QEMU
 ANDROID_SELINUX="off"
 ANDROID_SELINUX_PLAN_ID=""
+ANDROID_SELINUX_PACK_DIR=""
 ANDROID_FAST_ISOLATED=0
 ANDROID_FAST_PROFILE=""
 ANDROID_FAST_PROFILE_ID=""
@@ -404,6 +405,29 @@ find_selinux_evaluator() {
   return 1
 }
 
+find_termux_context() {
+  local binary
+  for binary in "$STORE/runtime/bin/termux-context" "$RUNTIME_DIR/src/termux-context"; do
+    if [ -x "$binary" ] && [ ! -L "$binary" ]; then
+      printf '%s\n' "$binary"
+      return 0
+    fi
+  done
+  return 1
+}
+
+find_selinux_shim() {
+  local arch="${1:-$TARGET_ARCH}" binary
+  for binary in "$STORE/runtime/lib/libtermux-selinux-sim-$arch.so" \
+      "$RUNTIME_DIR/src/libtermux-selinux-sim-$arch.so"; do
+    if [ -f "$binary" ] && [ ! -L "$binary" ]; then
+      printf '%s\n' "$binary"
+      return 0
+    fi
+  done
+  return 1
+}
+
 probe_qemu_target() {
   local emulator="$1" guest_bash="$ROOTFS$TERMUX_PREFIX/bin/bash"
   [ -x "$guest_bash" ] || return 1
@@ -640,6 +664,10 @@ cmd_setup() {
         cp -a "$here/policies/seccomp/." "$STORE/runtime/policies/seccomp/" 2>/dev/null || true
     fi
     [ -x "$here/src/termux-selinux" ] && cp -f "$here/src/termux-selinux" "$STORE/runtime/bin/"
+    [ -x "$here/src/termux-context" ] && cp -f "$here/src/termux-context" "$STORE/runtime/bin/"
+    for _shim in "$here"/src/libtermux-selinux-sim-*.so; do
+      [ -f "$_shim" ] && cp -f "$_shim" "$STORE/runtime/lib/"
+    done
     if [ -d "$here/policies/selinux" ]; then
       mkdir -p "$STORE/runtime/policies/selinux" &&
         cp -a "$here/policies/selinux/." "$STORE/runtime/policies/selinux/" 2>/dev/null || true
@@ -741,6 +769,10 @@ PW
       cp -a "$here/policies/seccomp/." "$STORE/runtime/policies/seccomp/" 2>/dev/null || true
   fi
   [ -x "$here/src/termux-selinux" ] && cp -f "$here/src/termux-selinux" "$STORE/runtime/bin/"
+  [ -x "$here/src/termux-context" ] && cp -f "$here/src/termux-context" "$STORE/runtime/bin/"
+  for _shim in "$here"/src/libtermux-selinux-sim-*.so; do
+    [ -f "$_shim" ] && cp -f "$_shim" "$STORE/runtime/lib/"
+  done
   if [ -d "$here/policies/selinux" ]; then
     mkdir -p "$STORE/runtime/policies/selinux" &&
       cp -a "$here/policies/selinux/." "$STORE/runtime/policies/selinux/" 2>/dev/null || true
@@ -1234,6 +1266,7 @@ native32_pid_ns() {
 
 run_ns() {
   local ns_launcher rc=0
+  local selinux_state_host="" selinux_shim_host="" selinux_contexts_host=""
   # Fast path: the C launcher does unshare, mounts, chroot and exec in one
   # process.
   if ns_launcher="$(find_ns_launcher)"; then
@@ -1246,6 +1279,20 @@ run_ns() {
         return 1
       }
       launcher_args+=(--bind "$fast_getprop:$TERMUX_PREFIX/bin/getprop:ro")
+      if [ "$ANDROID_SELINUX" = simulated ]; then
+        selinux_shim_host="$(find_selinux_shim "$TARGET_ARCH")" || {
+          bad "simulated SELinux shim for $TARGET_ARCH is unavailable"
+          return 126
+        }
+        selinux_contexts_host="$ANDROID_SELINUX_PACK_DIR/contexts.bin"
+        [ -f "$selinux_contexts_host" ] || { bad "missing SELinux contexts table"; return 126; }
+        selinux_state_host="$(mktemp -d "${TMPDIR:-/tmp/opencode}/tr-selinux-state.XXXXXX")" || {
+          bad "could not create simulated SELinux state directory"; return 126;
+        }
+        launcher_args+=(--bind "$selinux_shim_host:/tmp/tr-selinux-shim.so:ro")
+        launcher_args+=(--bind "$selinux_contexts_host:/tmp/tr-selinux-contexts.bin:ro")
+        launcher_args+=(--bind "$selinux_state_host:/tmp/tr-selinux-state")
+      fi
       launcher_args+=(--seccomp-profile "$ANDROID_FAST_PROFILE")
     else
       [ "$HOST_BINDS" = 1 ] || launcher_args+=(--no-host-bind)
@@ -1271,9 +1318,29 @@ run_ns() {
       guest_env+=("TERMUX_RUNTIME_ANDROID_API_LEVEL=$PROOT_ANDROID_API_LEVEL"
           "TERMUX_RUNTIME_ANDROID_CPU_ABI=$PROOT_ANDROID_CPU_ABI")
     fi
+    local selinux_ldp=""
     [ -f "$ROOTFS$TERMUX_PREFIX/lib/libbionic-compat.so" ] &&
-      guest_env+=(LD_PRELOAD="$TERMUX_PREFIX/lib/libbionic-compat.so")
+      selinux_ldp="$TERMUX_PREFIX/lib/libbionic-compat.so"
+    if [ "$ANDROID_SELINUX" = simulated ]; then
+      if [ -n "$selinux_ldp" ]; then
+        selinux_ldp="$selinux_ldp:/tmp/tr-selinux-shim.so"
+      else
+        selinux_ldp="/tmp/tr-selinux-shim.so"
+      fi
+      guest_env+=("TERMUX_SELINUX_MODE=simulated"
+          "TERMUX_SELINUX_CONTEXTS=/tmp/tr-selinux-contexts.bin"
+          "TERMUX_SELINUX_STATE=/tmp/tr-selinux-state/state"
+          "TERMUX_SELINUX_CONTEXT=${SELINUX_PROCESS_CONTEXT:-u:r:untrusted_app_27:s0:c1,c256,c512,c768}"
+          "TERMUX_SELINUX_APP_UID=${SELINUX_APP_UID:-10001}"
+          "TERMUX_SELINUX_SEINFO=default:targetSdkVersion=${SELINUX_TARGET_SDK:-28}"
+          "TERMUX_SELINUX_PACKAGE=com.termux")
+    fi
+    [ -n "$selinux_ldp" ] && guest_env+=(LD_PRELOAD="$selinux_ldp")
     PATH="$TERMUX_PREFIX/bin" "$ns_launcher" "${launcher_args[@]}" "${guest_env[@]}" "$@" || rc=$?
+    if [ -n "$selinux_state_host" ]; then
+      rm -f -- "$selinux_state_host/state" "$selinux_state_host"/state.tmp.* 2>/dev/null
+      rmdir -- "$selinux_state_host" 2>/dev/null || true
+    fi
     # 125 means the launcher died before exec (e.g. uid_map blocked).
     [ "$rc" = 125 ] || return "$rc"
     if [ "$ANDROID_FAST_ISOLATED" = 1 ]; then
@@ -1615,16 +1682,21 @@ cmd_run() {
             return 1
           }
           if [ "$android_selinux" = simulated ]; then
-            local plan_file="" policy_dir
+            local plan_file="" policy_dir pack_dir
             for policy_dir in "$STORE/runtime/policies/selinux" "$RUNTIME_DIR/policies/selinux"; do
               if [ -f "$policy_dir/aosp-android13-plat-vendor-ts28/backend-plan.env" ] &&
                   [ ! -L "$policy_dir/aosp-android13-plat-vendor-ts28/backend-plan.env" ]; then
-                plan_file="$policy_dir/aosp-android13-plat-vendor-ts28/backend-plan.env"
+                pack_dir="$policy_dir/aosp-android13-plat-vendor-ts28"
+                plan_file="$pack_dir/backend-plan.env"
                 break
               fi
             done
             [ -n "$plan_file" ] || {
               bad "--selinux simulated requires the AOSP SELinux policy pack plan (aosp-android13-plat-vendor-ts28/backend-plan.env)"
+              return 1
+            }
+            [ -f "$pack_dir/contexts.bin" ] && [ ! -L "$pack_dir/contexts.bin" ] || {
+              bad "--selinux simulated requires $pack_dir/contexts.bin (rebuild the AOSP policy pack)"
               return 1
             }
             # shellcheck disable=SC1090
@@ -1634,7 +1706,13 @@ cmd_run() {
               bad "AOSP SELinux plan does not support the targetSdk 28 fast-backend approximation"
               return 1
             fi
+            find_termux_context >/dev/null || { bad "--selinux simulated requires termux-context (run termux-runtime/build.sh)"; return 126; }
+            find_selinux_shim "$TARGET_ARCH" >/dev/null || {
+              bad "--selinux simulated requires libtermux-selinux-sim-$TARGET_ARCH.so (run scripts/build-selinux-shim.sh with an Android NDK)"
+              return 126
+            }
             ANDROID_SELINUX_PLAN_ID="$SELINUX_PACK_ID"
+            ANDROID_SELINUX_PACK_DIR="$pack_dir"
           fi
           seccomp_profile_id="android13-app-target28-$TARGET_ARCH"
           [ "$android_kernel" = 4.19 ] && seccomp_profile_id="$seccomp_profile_id-kernel419"
@@ -1685,7 +1763,7 @@ cmd_run() {
     if [ "$android_fidelity_resolved" = fast ]; then
       local selinux_state="disabled"
       if [ "$android_selinux" = simulated ]; then
-        selinux_state="simulated (plan=$ANDROID_SELINUX_PLAN_ID policy_sha256=${SELINUX_POLICY_SHA256:0:12} hardlink=seccomp-EACCES; not real SELinux)"
+        selinux_state="simulated (plan=$ANDROID_SELINUX_PLAN_ID policy_sha256=${SELINUX_POLICY_SHA256:0:12} contexts=TRCX/1 contexts_sha256=${SELINUX_CONTEXTS_SHA256:0:12} labels=libselinux-shim hardlink=seccomp-EACCES; not real SELinux)"
       fi
       printf '%s\n' "android-compat: requested_backend=$requested_backend effective_backend=ns fidelity=fast seccomp_profile=$ANDROID_FAST_PROFILE_ID kernel=$android_kernel selinux=$selinux_state active=seccomp+app_uid_10001+minimal_devices+fs_isolation+read_only_getprop limits=no_real_selinux,no_binder,no_android_framework,host_proc_view" >&2
     elif [ "$android_profile_proc_partial" = 1 ]; then
@@ -2046,6 +2124,25 @@ cmd_policy() {
       bad "AOSP Android 13 SELinux backend plan is unavailable (aosp-android13-plat-vendor-ts28)"
       return 1
       ;;
+    resolve)
+      helper="$(find_termux_context)" || {
+        bad "SELinux context resolver is unavailable; build it with termux-runtime/build.sh"
+        return 126
+      }
+      local selinux_dir pack_dir="" contexts_file=""
+      selinux_dir="$(find_selinux_policy_dir || true)"
+      for pack_dir in "aosp-android13-plat-vendor-ts28" "aosp-android14-plat-vendor-ts28"; do
+        if [ -n "$selinux_dir" ] && [ -f "$selinux_dir/$pack_dir/contexts.bin" ]; then
+          contexts_file="$selinux_dir/$pack_dir/contexts.bin"
+          break
+        fi
+      done
+      [ -n "$contexts_file" ] || {
+        bad "SELinux context table is unavailable (rebuild the AOSP policy pack)"
+        return 1
+      }
+      exec "$helper" "$@" --contexts "$contexts_file"
+      ;;
     info|validate)
       script="$(find_policy_script)" || {
         bad "policy helper script is unavailable (scripts/termux_policy.py)"
@@ -2054,14 +2151,16 @@ cmd_policy() {
       seccomp_dir="$(find_seccomp_profile_dir || true)"
       selinux_dir="$(find_selinux_policy_dir || true)"
       evaluator="$(find_selinux_evaluator || true)"
+      context_resolver="$(find_termux_context || true)"
       local -a pargs=()
       [ -n "$seccomp_dir" ] && pargs+=(--seccomp-dir "$seccomp_dir")
       [ -n "$selinux_dir" ] && pargs+=(--selinux-dir "$selinux_dir")
       [ -n "$evaluator" ] && pargs+=(--evaluator "$evaluator")
+      [ -n "$context_resolver" ] && pargs+=(--context-resolver "$context_resolver")
       python3 "$script" "$action" "${pargs[@]}" "$@"
       ;;
     *)
-      bad "usage: termux policy info [--json] | validate | plan [--json] | eval --policy FILE ..."
+      bad "usage: termux policy info [--json] | validate | plan [--json] | resolve subcommand ... | eval --policy FILE ..."
       return 2
       ;;
   esac

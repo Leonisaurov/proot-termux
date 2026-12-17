@@ -24,7 +24,7 @@ trap cleanup EXIT
 
 echo "== syntax and policy packs =="
 for script in "$CLI" "$ROOT/build.sh" "$ROOT/scripts/build-seccomp-policy-pack.py" \
-    "$ROOT/scripts/termux_policy.py"; do
+    "$ROOT/scripts/termux_policy.py" "$ROOT/tests/test_selinux_context.sh"; do
   if [ "${script##*.}" = py ]; then
     python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$script" &&
       ok "python syntax: ${script##*/}" || bad "python syntax: ${script##*/}"
@@ -79,6 +79,14 @@ else
     cat "$TMP/cli-policy.out"
     bad "termux policy validate"
   fi
+fi
+
+echo "== SELinux contextual resolution (TRCX/1) =="
+if bash "$ROOT/tests/test_selinux_context.sh" >"$TMP/selinux-context.out" 2>&1; then
+  ok "SELinux context resolution suite (AOSP 13/14 file_contexts + seapp + APKC selabel semantics + restorecon simulation)"
+else
+  tail -40 "$TMP/selinux-context.out"
+  bad "SELinux context resolution suite failed"
 fi
 
 if [ -x "$ROOT/src/termux-selinux" ]; then

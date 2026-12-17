@@ -181,6 +181,133 @@ def validate_selinux_decisions(m, d, policy_path, evaluator):
     return errors
 
 
+
+def parse_env_plan_map(path):
+    return parse_env_plan(path)
+
+
+def validate_context_table(m, d, resolver):
+    errors = 0
+    cr = m.get("context_resolution")
+    if not isinstance(cr, dict):
+        if (m.get("provenance") or {}).get("origin") == "aosp-sources":
+            print(f"FAIL: {m.get('id')}: manifest missing context_resolution")
+            return 1
+        print(f"SKIP: {m.get('id')}: non-AOSP fixture has no context table")
+        return 0
+    table_rel = cr.get("path")
+    table_path = os.path.normpath(os.path.join(d, table_rel)) if table_rel else None
+    if not table_path or not os.path.isfile(table_path):
+        print(f"FAIL: {m.get('id')}: missing context table {table_path}")
+        return 1
+    actual_sha = sha256_file(table_path)
+    if actual_sha != cr.get("sha256"):
+        print(f"FAIL: {m.get('id')}: contexts.bin sha256 mismatch")
+        errors += 1
+    size = os.path.getsize(table_path)
+    if size != cr.get("size_bytes"):
+        print(f"FAIL: {m.get('id')}: contexts.bin size mismatch")
+        errors += 1
+    with open(table_path, "rb") as fh:
+        header = fh.read(96)
+    if len(header) != 96 or header[:4] != b"TRCX":
+        print(f"FAIL: {m.get('id')}: contexts.bin bad magic/header")
+        return errors + 1
+    import struct
+    (version, header_size, flags, fc_count, seapp_count, type_count,
+     _r0, fc_off, seapp_off, type_off, strings_off, strings_size,
+     _r1) = struct.unpack("<IIIIIIIIIIIII", header[4:56])
+    policy_sha = header[56:88].hex()
+    stats = cr.get("stats", {})
+    checks = [
+        (version == 1 and header_size == 96 and flags == 0,
+         "TRCX/1 header"),
+        (fc_count == stats.get("file_contexts_entries"),
+         "file_contexts entry count"),
+        (seapp_count == stats.get("seapp_entries"),
+         "seapp entry count"),
+        (type_count == stats.get("type_names"), "type name count"),
+        (strings_size == stats.get("strings_bytes"), "string table size"),
+        (policy_sha == m.get("sha256"), "embedded policy sha256 matches manifest"),
+        (fc_off + fc_count * 32 <= size and seapp_off + seapp_count * 40 <= size and
+         type_off + type_count * 4 <= size and strings_off + strings_size <= size,
+         "table section bounds"),
+        (strings_off + strings_size == size, "table has no trailing bytes"),
+    ]
+    for cond, label in checks:
+        if not cond:
+            print(f"FAIL: {m.get('id')}: contexts.bin {label}")
+            errors += 1
+    if errors == 0:
+        print(f"PASS: {m.get('id')}: contexts.bin TRCX/1 hash/header ok "
+              f"({fc_count} file rules, {seapp_count} seapp rules, {type_count} types)")
+    if not resolver:
+        print(f"SKIP: {m.get('id')}: context resolver unavailable (termux-context not built)")
+        return errors
+    if not os.access(resolver, os.X_OK):
+        print(f"FAIL: {m.get('id')}: context resolver not executable: {resolver}")
+        return errors + 1
+    import subprocess
+    mode_names = {0o100000: "file", 0o040000: "dir", 0o120000: "symlink",
+                  0o020000: "char", 0o060000: "block", 0o010000: "fifo",
+                  0o140000: "socket"}
+    examples = cr.get("examples", [])
+    if not examples:
+        print(f"FAIL: {m.get('id')}: no context resolution examples")
+        return errors + 1
+    for ex in examples:
+        if ex.get("kind") == "file":
+            cmd = [resolver, "file", "--contexts", table_path,
+                   "--path", ex["path"],
+                   "--mode", mode_names.get(ex.get("mode", 0o100000), "file")]
+            if ex.get("uid") is not None:
+                cmd += ["--uid", str(ex["uid"])]
+            if ex.get("seinfo"):
+                cmd += ["--seinfo", ex["seinfo"]]
+            if ex.get("package"):
+                cmd += ["--package", ex["package"]]
+        else:
+            cmd = [resolver, "seapp", "--contexts", table_path,
+                   "--kind", ex["seapp_kind"], "--uid", str(ex["uid"])]
+            if ex.get("seinfo"):
+                cmd += ["--seinfo", ex["seinfo"]]
+            if ex.get("package"):
+                cmd += ["--package", ex["package"]]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        try:
+            data = json.loads(r.stdout)
+        except json.JSONDecodeError:
+            print(f"FAIL: {m.get('id')}: resolver returned non-JSON for {ex}: {r.stdout[:120]}")
+            errors += 1
+            continue
+        if data.get("classification") != "simulated":
+            print(f"FAIL: {m.get('id')}: resolver classification is not simulated: {data}")
+            errors += 1
+            continue
+        if r.returncode != 0 or data.get("context") != ex.get("context"):
+            print(f"FAIL: {m.get('id')}: resolver mismatch for {ex}: got {data}")
+            errors += 1
+    if errors == 0:
+        print(f"PASS: {m.get('id')}: context resolver reproduces all {len(examples)} manifest examples")
+    # Backend plan fields must agree with the resolution examples for uid 10001.
+    plan_path = os.path.join(d, "backend-plan.env")
+    if os.path.isfile(plan_path):
+        plan = parse_env_plan(plan_path)
+        proc_ex = next((e for e in examples if e.get("kind") == "seapp" and
+                        e.get("seapp_kind") == "domain" and e.get("uid") == 10001 and
+                        "targetSdkVersion=28" in e.get("seinfo", "")), None)
+        data_ex = next((e for e in examples if e.get("kind") == "seapp" and
+                        e.get("seapp_kind") == "type" and e.get("uid") == 10001 and
+                        "targetSdkVersion=28" in e.get("seinfo", "")), None)
+        if plan.get("SELINUX_CONTEXTS_SHA256") != cr.get("sha256") or \
+           plan.get("SELINUX_PROCESS_CONTEXT") != (proc_ex or {}).get("context") or \
+           plan.get("SELINUX_APP_DATA_CONTEXT") != (data_ex or {}).get("context"):
+            print(f"FAIL: {m.get('id')}: backend plan context fields inconsistent with manifest")
+            errors += 1
+        else:
+            print(f"PASS: {m.get('id')}: backend plan context fields match TRCX examples")
+    return errors
+
 def cmd_validate(args):
     errors = 0
     if args.seccomp_dir:
@@ -234,6 +361,7 @@ def cmd_validate(args):
                 print(f"PASS: {m.get('id')}: policy sha256 ok ({actual[:16]}...), "
                       f"classification={m.get('classification')}")
                 errors += validate_selinux_decisions(m, d, policy_path, args.evaluator)
+                errors += validate_context_table(m, d, args.context_resolver)
             else:
                 print(f"PASS: {m.get('id')}: manifest sha256 present (policy path external/not included)")
     if args.evaluator and os.access(args.evaluator, os.X_OK) and args.selinux_dir:
@@ -275,9 +403,14 @@ def main():
         p.add_argument("--seccomp-dir", default=None)
         p.add_argument("--selinux-dir", default=None)
         p.add_argument("--evaluator", default=None)
+        p.add_argument("--context-resolver", default=None)
         if name == "info":
             p.add_argument("--json", action="store_true")
     args = ap.parse_args()
+    if args.context_resolver is None:
+        cand = os.path.join(here, "src", "termux-context")
+        if os.access(cand, os.X_OK):
+            args.context_resolver = cand
     if args.seccomp_dir is None:
         cand = os.path.join(here, "policies", "seccomp")
         if os.path.isfile(os.path.join(cand, "manifest.json")):

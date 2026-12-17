@@ -8,3 +8,5 @@
 /src/termux-selinux
 __pycache__/
 *.pyc
+/src/termux-context
+/src/libtermux-selinux-sim-*.so
