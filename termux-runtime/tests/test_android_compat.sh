@@ -27,7 +27,9 @@ trap cleanup EXIT
 
 echo "== syntax and policy packs =="
 for script in "$CLI" "$ROOT/build.sh" "$ROOT/scripts/build-seccomp-policy-pack.py" \
-    "$ROOT/scripts/termux_policy.py" "$ROOT/tests/test_selinux_context.sh"; do
+    "$ROOT/scripts/termux_policy.py" "$ROOT/tests/test_selinux_context.sh" \
+    "$ROOT/tests/android_compat/corpus.py" \
+    "$ROOT/tests/android_compat/run_physical_device.py"; do
   if [ "${script##*.}" = py ]; then
     python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$script" &&
       ok "python syntax: ${script##*/}" || bad "python syntax: ${script##*/}"
@@ -317,7 +319,8 @@ if [ -x "$STORE/runtime/bin/termux-exec-ns" ] && [ -x "$rootfs$PREFIX/bin/bash" 
       cp "$TMP/selinux-sim-probe" "$rootfs$guest_shim_probe" && chmod 755 "$rootfs$guest_shim_probe"
       out="$("$CLI" run --profile android --fidelity fast --selinux simulated -- "$guest_shim_probe" 2>/dev/null)"
       if printf '%s' "$out" | grep -qx 'enabled=1' &&
-         printf '%s' "$out" | grep -qx 'enforce=1' &&
+         printf '%s' "$out" | grep -qx 'mls=0' &&
+         printf '%s' "$out" | grep -qx 'enforce=-1' &&
          printf '%s' "$out" | grep -qx "context=u:r:untrusted_app_27:s0:c1,c256,c512,c768" &&
          printf '%s' "$out" | grep -qx 'linker=u:object_r:system_linker_exec:s0' &&
          printf '%s' "$out" | grep -qx "bash=u:object_r:app_data_file:s0:c1,c256,c512,c768" &&
@@ -378,6 +381,37 @@ if [ -x "$STORE/runtime/bin/termux-exec-ns" ] && [ -x "$rootfs$PREFIX/bin/bash" 
   fi
 else
   skp "guest runtime tests need provisioned x86_64/aarch64 rootfs and unprivileged user namespaces (HOST_LIMITATION on restricted runners)"
+fi
+
+echo "== physical-device corpus/runner offline checks =="
+if python3 - "$ROOT/tests/android_compat/corpus.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("corpus", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+defs = {c["id"]: c for c in m.case_definitions()}
+assert "--json --expr '1+1'" in defs["nix_eval"]["script"], "nix_eval must use valid --json expr"
+assert "exit 43" in defs["apt_version"]["script"], "APT absence must be explicit"
+assert "termux-nix/manager" in defs["nix_manager_state"]["script"]
+cls, _ = m.check_case(defs["apt_version"], "physical-termux", 43, "", "")
+assert cls == "NOT_APPLICABLE", cls
+cls, _ = m.check_case(defs["nix_eval"], "physical-termux", 0, "2\n", "")
+assert cls == "PASS", cls
+cls, _ = m.check_case(defs["nix_manager_state"], "physical-termux", 0, "nix\n", "")
+assert cls == "PASS", cls
+cls, _ = m.check_case(defs["nix_pkg_hello"], "physical-termux", 0, "Hello, world!\n", "")
+assert cls == "PASS", cls
+cls, _ = m.check_case(defs["hardlink_selinux"], "physical-termux", 0, "hardlink_rc=1\n", "")
+assert cls == "VERIFIED_DEVICE", cls
+cls, _ = m.check_case(defs["hardlink_selinux"], "microvm", 0, "hardlink_rc=1\n", "")
+assert cls == "VERIFIED_KERNEL", cls
+cls, _ = m.check_case(defs["hardlink_selinux"], "ns-fast-selinux-sim", 0, "hardlink_rc=1\n", "")
+assert cls == "VERIFIED_SIMULATION", cls
+PY
+then
+  ok "corpus classification: Nix eval JSON, termux-nix pkg cases, APT NOT_APPLICABLE and per-backend SELinux classes"
+else
+  bad "corpus offline regression checks failed"
 fi
 
 echo

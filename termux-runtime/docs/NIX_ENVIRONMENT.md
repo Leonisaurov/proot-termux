@@ -76,9 +76,48 @@ the workflow requires `RESULTADO: PASS>=10 FAIL=0` with exit code 0.
   microVM (`termux-runtime-microvm.yml`) including the Nix M11 rev1/rev2
   seccomp probes; the Nix workflow tests the real Termux-native package
   manager/evaluator operations end to end rather than reimplementing them;
-- physical-device validation remains `NOT_TESTED` unless an authorized device
-  is attached (`tests/android_compat/run_physical_device.py` records this
-  honestly; current runs have no device attached).
+- physical-device validation uses the TX bridge inside the Termux app
+  process (`tests/android_compat/run_physical_device.py`, `corpus.py
+  --device-tx`) and records `NOT_TESTED` honestly if no authorized device/TX
+  is available; the 2026-12-17 run validated the non-destructive m11 subset
+  above while the full m13 lifecycle remains CI-verified.
+
+## Physical device contrast (2026-12-17, non-destructive)
+
+An authorized physical Android 13/API 33 aarch64 Termux app process (targetSdk
+28, TX transport) has termux-nix installed as its active package manager.
+The installed bootstrap is **`m11 revision 2`** (Nix 2.36.0), not the `m13`
+artifact used by CI run `49982427544`; this is an environment-version
+difference, not a Termux Runtime incompatibility. Only read-only/non-mutating
+checks were run on the device; `pkg update/install/remove/rollback` were
+deliberately not executed to preserve the owner's personal profile and
+packages. `pkg clean --dry-run` reported `0 store paths would be deleted` (Nix
+pruned only stale temporary GC-root files); no package/profile was changed.
+
+| Functional check (from `guest_functional.sh`) | CI m13 (run `49982427544`) | Physical device m11 rev2 |
+|---|---|---|
+| prefix bash, native termux-nix frontend, manager state `nix` | PASS | PASS (`manager=nix`, `pkg` shim present) |
+| Nix binary version | 2.36.0 (m13 rev3 marker) | 2.36.0 (`termux-nix-build m11 revision 2`) |
+| store database + default profile | PASS | PASS (present; generations list readable) |
+| `nix.conf` signed substitution / HTTPS substituter | PASS at `$PREFIX/nix/etc/nix/nix.conf` | PASS (`require-sigs = true`, HTTPS substituter at `$PREFIX/etc/nix/nix.conf`; m11 layout) |
+| APT absent in Nix prefix | PASS | PASS (no `apt-get`/`dpkg-query`) |
+| `nix eval --json --expr '1+1'` / string literal | PASS | PASS (`2` / `"termux-runtime-nix"`) |
+| `nix store prefetch-file` local input | PASS | NOT_RUN (writes to the personal Nix store) |
+| `nix search --json termux hello` (shipped signed flake) | PASS | NOT_APPLICABLE: m11 bootstrap has no `termux-flake`/flake registry entry (`cannot find flake 'termux'`); m13 adds it |
+| `pkg list-installed` / `pkg search hello` | PASS | PASS (132 profile entries; hello 2.12.3-1 in catalog/store) |
+| `pkg info hello` / `pkg files hello` | PASS | PASS (returns metadata and `bin/hello` etc.) |
+| `pkg run hello` | PASS (`Hello, world!`) | PASS (`Hello, world!`) |
+| `pkg update` (signed snapshot) | PASS | NOT_RUN (mutates catalog; preserved) |
+| `pkg install hello` / `pkg remove hello` / `pkg upgrade` | PASS (new profile generations verified) | NOT_RUN (hello already installed; mutations preserved; profile generations 9..13 remain untouched) |
+| `pkg clean --dry-run` | PASS | PASS (`0 store paths would be deleted`) |
+
+New reproducible regression coverage: `corpus.py` adds `nix_manager_state`,
+`nix_pkg_list` and `nix_pkg_hello`, fixes `nix_eval` to use the valid
+`nix eval --json --expr '1+1'` invocation (the old `--raw` form failed on real
+Nix with "cannot coerce an integer to a string", exposed by this device run),
+and classifies missing APT/dpkg as `NOT_APPLICABLE` rather than `FAIL` when a
+termux-nix `pkg` frontend is active. `test_android_compat.sh` checks these
+offline classification rules and the per-backend SELinux classes.
 
 ## Verified CI result
 

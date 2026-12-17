@@ -153,6 +153,14 @@ and data image construction before QEMU starts):
 | TCG CI x86_64 `49989108226` smoke | 67.7 ms | 2619.7 ms | functional only, `HOST_LIMITATION`, no KVM claim; 16/16 exec + corpus |
 | TCG CI aarch64 `49989108226` smoke | 48.1 ms | 5314.4 ms | functional only, `HOST_LIMITATION`; 16/16 exec + corpus |
 
+Physical-device validation (2026-12-17, TX inside Termux app process) is
+functional evidence only: probe 24/24 `VERIFIED_DEVICE`, corpus 12 PASS / 1
+`VERIFIED_DEVICE` / 3 `NOT_APPLICABLE` / 1 `NOT_TESTED`, TRCX 3/3
+`VERIFIED_DEVICE`. No device timing deltas are claimed (single device, no
+paired benchmark). The shim status defaults changed (`mls=0`, `enforce=-1`)
+without touching the TRCX/TRDC lookup or hot path; paired benchmark numbers
+above remain the authoritative fast-backend measurements.
+
 Reusable artifacts: labeled rootfs image built once (~3.8 s for 6643 inodes,
 294 MB rootfs -> 549 MB sparse ext4; reused across commands and CI cache);
 kernel/initrd cached per architecture; control/data images are sparse ~64/256

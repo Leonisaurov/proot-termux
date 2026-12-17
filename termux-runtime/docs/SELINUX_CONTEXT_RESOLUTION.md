@@ -148,7 +148,7 @@ Interface coverage:
 
 | Interface family | Functions | Source of answer |
 |---|---|---|
-| Status | `is_selinux_enabled`, `is_selinux_mls_enabled`, `security_getenforce` | simulated profile config (enabled=1, enforce=1) |
+| Status | `is_selinux_enabled`, `is_selinux_mls_enabled`, `security_getenforce` | device-compatible defaults: enabled=1, mls=0, enforce=-1 (physical Android app cannot read selinuxfs); `TERMUX_SELINUX_ENFORCE=1` overrides the simulated enforce flag |
 | Process context | `getcon[_raw]`, `getpidcon[_raw]` (self), `setcon[_raw]`, `selinux_raw_to_trans_context`, `selinux_trans_to_raw_context` | `TERMUX_SELINUX_CONTEXT` / seapp resolution; self only |
 | File labels | `lgetfilecon[_raw]`, `getfilecon[_raw]`, `fgetfilecon[_raw]` | TRCX contextual resolution + overlay, `ENOENT` if the file is absent |
 | Simulated relabel | `setfilecon[_raw]`, `lsetfilecon[_raw]`, `fsetfilecon[_raw]`, `selinux_android_restorecon[_pkgdir]` | overlay state file only; no xattrs |
@@ -219,6 +219,39 @@ profile pays no shim, bind, or table cost. If a workload needs lower overhead
 it can run without `--selinux simulated` (labels unavailable, hardlink not
 modeled) or use the evaluator/microVM for on-demand questions.
 
+## 6.1 Physical-device contrast (2026-12-17, TX in Termux app process)
+
+Observed on an authorized physical Android 13/API 33 aarch64 device
+(targetSdk 28, SELinux domain `untrusted_app_27`, `Seccomp: 2`):
+
+- **Context resolution matches exactly**: feeding the device app UID and
+  `default:targetSdkVersion=28:complete` into `termux-context seapp` returns
+  the same context as `/proc/self/attr/current` (domain `untrusted_app_27` and
+  the device MCS category set). `termux-context file` returns the same labels
+  as physical `getfilecon`: `/system/bin/linker64` ->
+  `u:object_r:system_linker_exec:s0`, app-data temp dir/file ->
+  `u:object_r:app_data_file:s0:<same app MCS level>`. All three comparisons
+  are `VERIFIED_DEVICE` in `run_physical_device.py`.
+- **Real libandroid-selinux interfaces** (Bionic library on device):
+  `is_selinux_enabled()=1`; `is_selinux_mls_enabled()=0`;
+  `security_getenforce()=-1` (app cannot read `/sys/fs/selinux/enforce` or
+  `/sys/fs/selinux/mls`; errno unchanged); `getcon`/`getpidcon` return the
+  exact app context; `getfilecon` reads xattr labels. `setfilecon` returns -1
+  (even for the same label); `chcon -t app_data_file` is a successful no-op
+  while `chcon -t system_file` is denied; `setfattr security.selinux` is
+  denied. `selabel_open(NULL)` fails and `matchpathcon_init(explicit)` returns
+  -1 because `/system/etc/selinux/*` is unreadable to the app; the TRCX table
+  nevertheless resolves the same labels offline.
+- **Engine correction**: the fast shim now matches the device-visible status
+  defaults (`is_selinux_enabled`=1, `is_selinux_mls_enabled`=0,
+  `security_getenforce`=-1) while keeping `TERMUX_SELINUX_ENFORCE=1` as an
+  explicit override. Its offline TRCX label resolution, TRDC decisions and
+  overlay `setfilecon` remain classified `VERIFIED_SIMULATION`/simulated,
+  never kernel enforcement. The microVM and physical device both deny
+  `link()` with EACCES on app data; the libsepol evaluator reproduces the
+  targetSdk 28 allow(read, execute_no_trans)/deny(link) and targetSdk 30 W^X
+  deny decisions (`POLICY_EVALUATED`).
+
 ## 7. Honest limitations
 
 - Userspace simulation only; it is not an enforcing SELinux boundary.
@@ -230,7 +263,12 @@ modeled) or use the evaluator/microVM for on-demand questions.
 - TRDC covers the listed app domains, target types, six file-like classes and
   the documented source level; other queries are reported unsupported.
 - App-data labels use the simulated app UID (10001) and computed MCS
-  categories; a physical device's package UID/categories differ.
+  categories by default; a physical device's package UID/categories differ
+  (passing the real `--uid`/`--seinfo` reproduces them exactly, verified on
+  device).
+- Device status defaults (`mls=0`, `enforce=-1`) reflect the Android app's
+  inability to read selinuxfs; `TERMUX_SELINUX_ENFORCE=1` explicitly opts into
+  the simulated enforcing flag for callers/tests that need it.
 - The shim's writable state is an overlay file, not a real inode label; other
   processes and the kernel do not see it.
 - `security_check_context` validates syntax/types against the pack table, not

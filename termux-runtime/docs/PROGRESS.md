@@ -437,7 +437,71 @@ y sesiones. Mantener actualizado con cada avance real.
   detecta `adb devices`; sin dispositivo autorizado (estado actual) escribe
   `classification:"NOT_TESTED"` sin tocar nada; con serie autorizada empuja el
   probe raw-syscall al home de Termux vía `run-as` y compara la referencia
-  SM-G781U. **Device actual: NOT_TESTED (sin dispositivo conectado).**
+  SM-G781U. **Device actual: VERIFIED_DEVICE vía TX (ver sección siguiente).**
+
+### Dispositivo físico real vía TX (2026-12-17)
+
+- **Entorno**: dispositivo Android 13/API 33 `arm64-v8a`, kernel Linux
+  4.19.113 de fabricante, SELinux dominio `untrusted_app_27` con categorías
+  MCS de la app, `Seccomp: 2`, targetSdk 28, Termux `0.119.0-beta.3` (release
+  GITHUB no debuggable), termux-nix bootstrap `m11 revision 2` con Nix 2.36.0,
+  `libandroid-selinux.so` presente. Todo se ejecutó con `tx exec` dentro del
+  proceso real de Termux (no `adb shell`, sin root; no se desactivó SELinux ni
+  seccomp). No se publican serial/modelo/fingerprint; evidencia cruda local
+  fuera del repo.
+- **Corrección de transporte**: el APK release no es debuggable, por lo que
+  `adb shell run-as com.termux` no sirve. `run_physical_device.py` ahora usa
+  TX por defecto (upload gzip+base64 del probe a `$PREFIX/tmp/trvm-device-*`,
+  ejecución aislada por caso, cleanup de solo lo creado) y conserva `run-as`
+  solo como fallback. `corpus.py --device-tx` ejecuta el corpus por TX.
+- **Probe raw-syscall**: `run_physical_device.py` **VERIFIED_DEVICE 24/24**
+  (12 letales + `m11_rev1` -> SIGSYS 31; `m11_rev2` ok fallback portable;
+  `hardlink` EACCES 13; `symlink` ok). TRCX vs dispositivo **3/3
+  VERIFIED_DEVICE**: `seapp` reproduce exactamente `/proc/self/attr/current`,
+  `file` reproduce exactamente los labels de `getfilecon` (`linker64` ->
+  `system_linker_exec`, app-data -> `app_data_file` con MCS de la app).
+- **MicroVM vs dispositivo**: microVM local KVM (Linux 6.6) coincide en los
+  24 casos salvo valores dependientes del kernel: `close_range` ok en 6.6 vs
+  ENOSYS 38 en 4.19; `membarrier` máscara 1023 vs 127; `renameat2` EROFS 30
+  en ambos (root read-only) vs ENOENT 2 en host; `pidfd_open` ok rc=3 en
+  dispositivo **y** microVM/host (el kernel 4.19.113 de fabricante backporteó
+  el syscall 434), mientras el perfil `-kernel419` devuelve ENOSYS 38 en
+  ambos huecos genéricos. `close_range` del perfil `-kernel419` coincide con
+  el dispositivo. Se corrigió el JSON de referencia (`pidfd_open` medido ok,
+  no ENOSYS) sin generalizar el backport del fabricante.
+- **Corpus consumidor** (`corpus.py --device-tx`, `failed=false`):
+  physical-termux 12 PASS / 1 VERIFIED_DEVICE (hardlink) / 3 NOT_APPLICABLE
+  (APT/dpkg ausentes porque el prefijo usa el frontend `pkg` de termux-nix) /
+  1 NOT_TESTED (seccomp cubierto por probe). ns-fast 10 PASS/1 UNSUPPORTED/
+  6 NOT_TESTED; ns-fast-selinux-sim 10 PASS/1 VERIFIED_SIMULATION/6 NOT_TESTED;
+  proot-android 10 PASS/1 UNSUPPORTED/6 NOT_TESTED; microvm 10 PASS/1
+  VERIFIED_KERNEL/6 NOT_TESTED. `nix_*` PASA en dispositivo real; en rootfs
+  APT locales no hay Nix (cubierto por workflow Nix m13).
+- **SELinux/libselinux físico**: `is_selinux_enabled=1`,
+  `is_selinux_mls_enabled=0`, `security_getenforce=-1` (selinuxfs ilegible
+  para la app), `getcon`/`getpidcon`/`getfilecon` exactos; `setfilecon` -1
+  incluso mismo label; `chcon -t app_data_file` rc=0 no-op, `chcon -t
+  system_file` denegado; `setfattr security.selinux` denegado; `selabel_open`/
+  `matchpathcon_init` fallan porque `/system/etc/selinux/*` es ilegible
+  (TRCX resuelve offline los mismos labels). Corregido el shim fast:
+  `is_selinux_mls_enabled()`=0 y `security_getenforce()`=-1 por defecto
+  (override `TERMUX_SELINUX_ENFORCE=1`); probe de shim actualizado
+  (`enabled=1`, `mls=0`, `enforce=-1`). `test_android_compat.sh` **36/36**.
+  Evaluador libsepol: targetSdk28 allow read/execute + deny link; targetSdk30
+  deny execute_no_trans (W^X), todo `POLICY_EVALUATED`.
+- **Termux Nix físico (no destructivo)**: bootstrap `m11 revision 2` vs `m13`
+  en CI `49982427544`; Nix 2.36.0, manager `nix`, store DB/perfil, `nix.conf`
+  con `require-sigs=true` y substituter HTTPS (layout m11 `$PREFIX/etc/nix`,
+  m13 `$PREFIX/nix/etc/nix`), sin APT; `nix eval --json '1+1'`=2; `pkg list`
+  (132), `pkg info/files/run hello` -> `Hello, world!`, `pkg search hello`,
+  `pkg clean --dry-run` (0 paths) PASS. No se ejecutó update/install/remove/
+  rollback para preservar perfil personal; sin flake `termux` en m11
+  (diferencia de versión, no del runtime). Detalle en `NIX_ENVIRONMENT.md`.
+- **Bug real corregido**: el caso de corpus `nix_eval` usaba
+  `nix eval --raw --expr '1+1'`, inválido en Nix real (`cannot coerce an
+  integer to a string`); corregido a `--json` y cubierto con regresión
+  offline en `test_android_compat.sh` junto con clasificación
+  `NOT_APPLICABLE`/`VERIFIED_DEVICE`.
 
 ### Estado CI y pendientes de esta fase
 
@@ -510,7 +574,10 @@ y sesiones. Mantener actualizado con cada avance real.
    transporte con xattrs/overlay.
 4. Extender TRDC a más clases/dominios/versiones AOSP (15+) y añadir caché
    acotada por invocación si un consumidor consulta labels en bucle.
-5. Validar corpus Termux/Nix en dispositivo físico autorizado (hoy
-   `NOT_TESTED`) y con Nix instalado en rootfs/CI (hoy ausente en base).
+5. ~~Validar corpus Termux/Nix en dispositivo físico autorizado~~ (hecho
+   vía TX: probe 24/24, corpus y TRCX VERIFIED_DEVICE; Nix físico m11
+   no destructivo). Pendiente: dispositivo con m13/flake o entorno aislado
+   autorizado para el ciclo install/remove/rollback completo, y Nix en
+   rootfs/CI ya cubierto por `49982427544`.
 6. Medir microVM exec y snapshots en KVM local/CI y publicar CSV separado
    KVM vs TCG (`HOST_LIMITATION`).

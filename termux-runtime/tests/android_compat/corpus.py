@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
@@ -99,21 +100,24 @@ def case_definitions():
             "id": "package_dpkg_query",
             "scope": "package-manager",
             "reference": "dpkg-query reports installed bash package",
-            "script": "dpkg-query -W -f '${Package} ${Version}\\n' bash 2>/dev/null | head -n 1",
+            "script": ("if ! command -v dpkg-query >/dev/null 2>&1; then exit 43; fi; "
+                       "dpkg-query -W -f '${Package} ${Version}\\n' bash 2>/dev/null | head -n 1"),
             "check": "contains:bash",
         },
         {
             "id": "package_count",
             "scope": "package-manager",
             "reference": "installed dpkg database lists Termux packages",
-            "script": "dpkg-query -W -f '${Package}\\n' 2>/dev/null | wc -l",
+            "script": ("if ! command -v dpkg-query >/dev/null 2>&1; then exit 43; fi; "
+                       "dpkg-query -W -f '${Package}\\n' 2>/dev/null | wc -l"),
             "check": "int_ge:50",
         },
         {
             "id": "apt_version",
             "scope": "package-manager",
             "reference": "apt-get runs inside the runtime",
-            "script": "apt-get --version 2>/dev/null | head -n 1",
+            "script": ("if ! command -v apt-get >/dev/null 2>&1; then exit 43; fi; "
+                       "apt-get --version 2>/dev/null | head -n 1"),
             "check": "contains:apt",
         },
         {
@@ -146,9 +150,42 @@ def case_definitions():
             "reference": "Nix evaluator computes 1+1",
             "script": (
                 f"if [ ! -x \"{PREFIX}/bin/nix\" ]; then exit 42; fi; "
-                f"{PREFIX}/bin/nix eval --raw --expr '1+1' 2>/dev/null"
+                f"{PREFIX}/bin/nix eval --json --expr '1+1' 2>/dev/null"
             ),
             "check": "nix_eval",
+        },
+        {
+            "id": "nix_manager_state",
+            "scope": "nix",
+            "reference": "termux-nix manager state reports nix",
+            "script": (
+                f"if [ ! -f \"{PREFIX}/nix/var/lib/termux-nix/manager\" ]; then exit 42; fi; "
+                f"cat \"{PREFIX}/nix/var/lib/termux-nix/manager\""
+            ),
+            "check": "nix_manager_state",
+        },
+        {
+            "id": "nix_pkg_list",
+            "scope": "nix",
+            "reference": "termux-nix pkg frontend lists installed packages",
+            "script": (
+                f"if [ ! -f \"{PREFIX}/nix/var/lib/termux-nix/manager\" ]; then exit 42; fi; "
+                "if ! command -v pkg >/dev/null 2>&1; then exit 42; fi; "
+                "pkg list-installed 2>/dev/null | grep -cE '^(nix-|termux-)'"
+            ),
+            "check": "nix_pkg_list",
+        },
+        {
+            "id": "nix_pkg_hello",
+            "scope": "nix",
+            "reference": "installed termux-nix hello package executes through pkg run",
+            "script": (
+                f"if [ ! -f \"{PREFIX}/nix/var/lib/termux-nix/manager\" ]; then exit 42; fi; "
+                "if ! command -v pkg >/dev/null 2>&1; then exit 42; fi; "
+                "if ! pkg list-installed 2>/dev/null | grep -Eq 'hello'; then exit 42; fi; "
+                "pkg run hello 2>&1 | head -n 1"
+            ),
+            "check": "nix_pkg_hello",
         },
         {
             "id": "seccomp_lethal_openat2",
@@ -166,6 +203,9 @@ def check_case(case, env_name, rc, out, err):
     out = out.strip()
     if check == "skip":
         return "NOT_TESTED", "covered by the raw-syscall differential probe (run_differential.py)"
+    if rc == 43:
+        return ("NOT_APPLICABLE",
+                "APT/dpkg package manager absent in this environment (e.g. termux-nix pkg frontend); see nix_* cases")
     if check == "nix_version":
         if rc == 42:
             return "NOT_TESTED", "nix binary not present in this rootfs/environment"
@@ -176,8 +216,30 @@ def check_case(case, env_name, rc, out, err):
         if rc == 42:
             return "NOT_TESTED", "nix binary not present in this rootfs/environment"
         if rc == 0 and out.strip() == "2":
-            return "PASS", "nix eval 1+1 -> 2"
+            return "PASS", "nix eval --json 1+1 -> 2"
         return "FAIL", f"nix eval rc={rc} out={out[:120]!r} err={err[-120:]!r}"
+    if check == "nix_manager_state":
+        if rc == 42:
+            return "NOT_TESTED", "termux-nix manager state not present in this environment"
+        if rc == 0 and out.strip() == "nix":
+            return "PASS", "termux-nix manager state is nix"
+        return "FAIL", f"termux-nix manager state rc={rc} out={out[:120]!r} err={err[-120:]!r}"
+    if check == "nix_pkg_list":
+        if rc == 42:
+            return "NOT_TESTED", "termux-nix pkg frontend not present in this environment"
+        try:
+            val = int(out.splitlines()[-1].strip()) if out.strip() else 0
+        except ValueError:
+            val = 0
+        if rc == 0 and val >= 1:
+            return "PASS", f"pkg list-installed reports {val} nix/termux entries"
+        return "FAIL", f"termux-nix pkg list-installed rc={rc} count={val} out={out[:120]!r}"
+    if check == "nix_pkg_hello":
+        if rc == 42:
+            return "NOT_TESTED", "termux-nix pkg/hello not present in this environment"
+        if rc == 0 and "Hello, world!" in out:
+            return "PASS", "pkg run hello -> Hello, world!"
+        return "FAIL", f"pkg run hello rc={rc} out={out[:120]!r} err={err[-120:]!r}"
     if check == "hardlink":
         m = None
         for line in out.splitlines():
@@ -194,6 +256,10 @@ def check_case(case, env_name, rc, out, err):
             if rc == 0 and m not in (0, None):
                 return "VERIFIED_KERNEL", "hardlink denied by real kernel SELinux enforcing in untrusted_app_27"
             return "FAIL", f"microVM kernel SELinux should deny hardlink (rc={rc} observed={m})"
+        if env_name == "physical-termux":
+            if rc == 0 and m not in (0, None):
+                return "VERIFIED_DEVICE", "hardlink denied by real SELinux in physical Termux app process (ln failed; exact EACCES validated by raw probe)"
+            return "FAIL", f"physical device SELinux should deny hardlink (rc={rc} observed={m})"
         if env_name in ("ns-fast", "proot-android"):
             if rc == 0 and m == 0:
                 if env_name == "ns-fast":
@@ -296,6 +362,71 @@ def run_microvm(args, case, timeout):
                 "timed_out": True}
 
 
+def tx_status():
+    """Return (ok, reason) for the termux-bridge TX transport."""
+    if not shutil.which("tx"):
+        return False, "tx CLI not installed"
+    try:
+        p = subprocess.run(["tx", "status"], capture_output=True, text=True, timeout=20)
+    except Exception as exc:
+        return False, f"tx status failed: {exc}"
+    if p.returncode == 0 and "service=True" in p.stdout and "activity=True" in p.stdout:
+        return True, "ok"
+    return False, ((p.stderr or p.stdout).strip()[:200] or f"tx status rc={p.returncode}")
+
+
+def tx_exec(cmd, cwd=None, timeout=30):
+    """Run one command through TX in the real Termux app process context."""
+    args = ["tx", "exec"]
+    if cwd:
+        args += ["--cwd", cwd]
+    args += ["--timeout-ms", str(min(300000, max(1000, int(timeout * 1000))))]
+    args.append(cmd)
+    t0 = time.monotonic()
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout + 10)
+    except subprocess.TimeoutExpired:
+        return {"rc": None, "stdout": "", "stderr": "tx host timeout",
+                "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
+                "timed_out": True}
+    return {"rc": p.returncode, "stdout": clean_stdout(p.stdout), "stderr": p.stderr,
+            "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
+            "timed_out": False}
+
+
+def collect_device_metadata_tx(timeout=30):
+    script = r'''
+printf 'android_release=%s\n' "$(getprop ro.build.version.release 2>/dev/null)"
+printf 'android_api=%s\n' "$(getprop ro.build.version.sdk 2>/dev/null)"
+printf 'abi=%s\n' "$(getprop ro.product.cpu.abi 2>/dev/null)"
+printf 'kernel_release=%s\n' "$(uname -r)"
+printf 'selinux_context=%s\n' "$(cat /proc/self/attr/current 2>/dev/null)"
+printf 'uid=%s\n' "$(id -u)"
+printf 'seccomp=%s\n' "$(awk '/^Seccomp:/{print $2}' /proc/self/status 2>/dev/null)"
+printf 'target_sdk=%s\n' "${TERMUX_APP__TARGET_SDK:-}"
+printf 'termux_version=%s\n' "${TERMUX_VERSION:-}"
+printf 'nix_version=%s\n' "$(nix --version 2>/dev/null | head -n 1)"
+printf 'nix_build_marker=%s\n' "$(head -n 1 "$PREFIX"/nix/store/*-nix-*/share/nix/termux-build-marker.txt 2>/dev/null)"
+printf 'libandroid_selinux=%s\n' "$(test -f "$PREFIX/lib/libandroid-selinux.so" && echo present || echo absent)"
+'''
+    res = tx_exec(script, timeout=timeout)
+    meta = {}
+    for line in res["stdout"].splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            meta[k.strip()] = v.strip()
+    meta["transport"] = "tx (Termux app process, not adb shell)"
+    return meta
+
+
+def run_device_tx(case, workdir, timeout):
+    if case["check"] == "skip":
+        return {"rc": None, "stdout": "", "stderr": "", "elapsed_ms": 0,
+                "timed_out": False}
+    cmd = "bash -c " + shlex.quote(case["script"])
+    return tx_exec(cmd, cwd=workdir, timeout=timeout)
+
+
 def userns_available():
     try:
         return subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "--", "true"],
@@ -390,6 +521,9 @@ def main():
                     help="labeled ext4 rootfs image for the microVM")
     ap.add_argument("--microvm-mode", choices=["auto", "kvm", "tcg"], default="auto")
     ap.add_argument("--no-microvm", action="store_true")
+    ap.add_argument("--device-tx", action="store_true",
+                    help="also run the corpus on a physical Termux device via the tx bridge")
+    ap.add_argument("--device-timeout", type=float, default=30.0)
     args = ap.parse_args()
     args.restore_rootfs = os.path.join(args.store, "rootfs")
     # With --env, use that environment's rootfs for the microVM too.
@@ -540,6 +674,66 @@ def main():
             "cases": results,
         })
 
+    device_metadata = None
+    if args.device_tx:
+        tx_ok, tx_reason = tx_status()
+        if not tx_ok:
+            report["environments"].append({
+                "name": "physical-termux",
+                "kind": "physical-device",
+                "counts": {"NOT_TESTED": len(cases)},
+                "note": f"physical Termux device unavailable via tx: {tx_reason}",
+                "cases": {
+                    c["id"]: {
+                        "classification": "NOT_TESTED",
+                        "reason": f"tx unavailable: {tx_reason}",
+                        "scope": c["scope"],
+                        "reference": c["reference"],
+                        "observed": None,
+                    } for c in cases
+                },
+            })
+            report["reference"]["physical_device_run"] = f"NOT_TESTED ({tx_reason})"
+        else:
+            dev_work = f"{PREFIX}/tmp/trcorpus-dev-{os.getpid()}"
+            tx_exec(f"mkdir -p {shlex.quote(dev_work)}", timeout=15)
+            device_metadata = collect_device_metadata_tx()
+            counts = {}
+            results = {}
+            try:
+                for case in cases:
+                    obs = run_device_tx(case, dev_work, args.device_timeout)
+                    cls, reason = check_case(case, "physical-termux",
+                                             obs["rc"], obs["stdout"], obs["stderr"])
+                    counts[cls] = counts.get(cls, 0) + 1
+                    results[case["id"]] = {
+                        "classification": cls,
+                        "reason": reason,
+                        "scope": case["scope"],
+                        "reference": case["reference"],
+                        "observed": {
+                            "rc": obs["rc"],
+                            "stdout": obs["stdout"][-500:],
+                            "stderr": obs["stderr"][-500:],
+                            "elapsed_ms": obs["elapsed_ms"],
+                            "timed_out": obs.get("timed_out", False),
+                        },
+                    }
+            finally:
+                tx_exec(f"rm -rf {shlex.quote(dev_work)}", timeout=15)
+            report["environments"].append({
+                "name": "physical-termux",
+                "kind": "physical-device",
+                "metadata": device_metadata,
+                "counts": counts,
+                "cases": results,
+            })
+            report["reference"]["physical_device_run"] = (
+                "VERIFIED_DEVICE (tx transport in Termux app process)"
+                if not counts.get("FAIL") else
+                "FAIL (physical device run had mismatches)")
+    report["device_metadata"] = device_metadata
+
     report["policy_checks"] = policy_checks(args)
     failed = False
     for env in report["environments"]:
@@ -550,12 +744,13 @@ def main():
             failed = True
     report["failed"] = failed
     report["classification_matrix"] = {
-        "VERIFIED_DEVICE": "NOT_TESTED in this run (documented SM-G781U reference exists in repo)",
+        "VERIFIED_DEVICE": "observed on an authorized physical Termux app process via tx (or NOT_TESTED if unavailable)",
         "VERIFIED_KERNEL": "microvm environment (real Linux 6.6 + AOSP SELinux enforcing)",
         "VERIFIED_SIMULATION": "ns-fast-selinux-sim modeled behavior / TRCX context resolution",
         "POLICY_EVALUATED": "libsepol evaluator on compiled AOSP 13 policy",
         "APPROXIMATE": "observed with documented approximation (e.g. PRoot uid 0)",
         "UNSUPPORTED": "behavior intentionally not implemented by that backend profile",
+        "NOT_APPLICABLE": "environment variant lacks the interface (e.g. APT/dpkg absent on a termux-nix prefix); not a runtime incompatibility",
         "HOST_LIMITATION": "host capability unavailable (e.g. runner without userns)",
         "NOT_TESTED": "tool/image/device not available",
     }

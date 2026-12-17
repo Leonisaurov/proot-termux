@@ -46,7 +46,11 @@ static char g_state_path[2048];
 static uid_t g_uid = TRCX_APP_UID_DEFAULT;
 static char g_seinfo[256] = "default:targetSdkVersion=28";
 static char g_pkg[256] = "com.termux";
-static int g_enforce = 1;
+/* Physical Android apps cannot read selinuxfs (security_getenforce() returns
+ * -1 with errno unchanged), so the default matches the device; tests or
+ * callers that need the simulated enforcing flag can set
+ * TERMUX_SELINUX_ENFORCE=1. */
+static int g_enforce = -1;
 
 struct ov_entry {
     char *path;
@@ -213,7 +217,11 @@ int is_selinux_enabled(void) {
     return g_enabled ? 1 : 0;
 }
 
-int is_selinux_mls_enabled(void) { return is_selinux_enabled(); }
+/* Observed on a physical Android 13 Termux app process: libandroid-selinux
+ * reports is_selinux_enabled()=1 but is_selinux_mls_enabled()=0 because the
+ * app cannot read /sys/fs/selinux/mls; MCS categories still appear in label
+ * contexts. Return 0 to match the device-visible interface. */
+int is_selinux_mls_enabled(void) { return 0; }
 
 int security_getenforce(void) {
     init_once();

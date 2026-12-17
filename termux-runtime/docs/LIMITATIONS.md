@@ -148,6 +148,19 @@
     not bypassed by `SECCOMP_RET_ERRNO` precedence. The hybrid profile still
     does not enforce the seccomp policy packs or simulated SELinux (reported
     as `UNSUPPORTED` by the differential suite).
+24. **Physical-device evidence is scoped.** The 2026-12-17 `VERIFIED_DEVICE`
+    run used one authorized Android 13/API 33 aarch64 targetSdk-28 device via
+    TX in the real Termux app process (no root, SELinux/seccomp untouched).
+    Vendor kernel differences remain: Linux 4.19 `close_range` is ENOSYS but
+    this vendor kernel backported `pidfd_open` (returns a valid fd), so those
+    kernel-dependent values are not generalized as generic Android 4.19
+    behavior; the `-kernel419` profile models the generic gaps and the
+    reference JSON records the measured vendor deviation. The device's
+    termux-nix bootstrap is `m11 revision 2` (no flake catalog), older than
+    the `m13` CI pin, and its prefix uses the termux-nix `pkg` frontend
+    without APT/dpkg; destructive lifecycle operations on the owner's profile
+    were intentionally not run. Device identifiers (serial/model/fingerprint)
+    are not published; raw local evidence stays outside the repository.
 
 ## Infrastructure
 

@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 extern int is_selinux_enabled(void);
+extern int is_selinux_mls_enabled(void);
 extern int security_getenforce(void);
 extern int getcon(char **con);
 extern int lgetfilecon(const char *path, char **con);
@@ -41,6 +42,7 @@ static void print_con(const char *key, const char *path) {
 int main(void) {
     char *con = NULL;
     printf("enabled=%d\n", is_selinux_enabled());
+    printf("mls=%d\n", is_selinux_mls_enabled());
     printf("enforce=%d\n", security_getenforce());
     if (getcon(&con) == 0) {
         printf("context=%s\n", con);

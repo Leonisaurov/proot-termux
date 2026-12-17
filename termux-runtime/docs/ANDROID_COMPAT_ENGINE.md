@@ -52,8 +52,10 @@ capability carries an honest classification.
    line. Explicitly requested higher fidelity never silently degrades.
 7. **Differential validation** (`tests/android_compat/`): one raw-syscall
    probe and reference semantics shared across host, seccomp host, fast ns,
-   fast ns + simulated SELinux, and hybrid PRoot (with hooks for external
-   devices/emulators).
+   fast ns + simulated SELinux, hybrid PRoot and the microVM; the TX-based
+   physical-device runner (`run_physical_device.py`) and `corpus.py
+   --device-tx` add the real Termux app process as `VERIFIED_DEVICE` evidence
+   without `run-as`/root/debuggable builds.
 
 ## Seccomp profiles
 
@@ -174,7 +176,8 @@ silently).
 | Contextual label resolution (TRCX/1) | verified | 48/48 `test_selinux_context.sh`; AOSP 13/14 file_contexts/seapp/app-data/MCS/restorecon; batch resolver; APKC selabel text semantics |
 | Precomputed decisions (TRDC/1) | verified | 12000/15270 masks; validator + live cross-check of 155 TRDC/libsepol decisions across AOSP 13/14 (0 mismatches); guest shim probe checks label APIs, EACCES/EOPNOTSUPP and overlay separation |
 | Simulated libselinux shim (fast) | verified in guest (local; CI runners restrict userns) | `tests/test_android_compat.sh` guest probe: labels, check_context, selinux_check_access, setfilecon overlay, missing ENOENT; shim preload adds ~+8.8% cold start (opt-in) |
-| Termux/Nix consumer corpus | verified where backends available | fast/simulated/proot PASS where applicable; microVM VERIFIED_KERNEL; Nix itself `NOT_TESTED` when absent; physical device `NOT_TESTED` (documented reference) |
+| Termux/Nix consumer corpus | verified where backends available | fast/simulated/proot PASS where applicable; microVM VERIFIED_KERNEL; Nix itself `NOT_TESTED` when absent in APT rootfs; physical Termux app via TX (2026-12-17): 12 PASS / 1 VERIFIED_DEVICE (hardlink SELinux EACCES) / 3 NOT_APPLICABLE (APT absent, termux-nix `pkg` frontend) / 1 NOT_TESTED (raw seccomp probe); raw probe 24/24 VERIFIED_DEVICE; TRCX vs device contexts/labels 3/3 VERIFIED_DEVICE |
+| SELinux/libselinux interfaces vs physical device | verified via TX | `is_selinux_enabled=1`, `is_selinux_mls_enabled=0`, `security_getenforce=-1` (selinuxfs unreadable to app), `getcon/getfilecon` exact labels; shim defaults corrected to match device-visible status; rejected `setfilecon`/`chcon` to other type match enforcing policy; physical APT absence is environment variant, not runtime failure |
 | Real SELinux enforcing | verified in CI and locally with KVM | independent Linux 6.6 kernel + AOSP policy, `selinux=1 enforcing=1` from boot (`enforce_boot=1`), kernel denies `link()` with EACCES in `untrusted_app_27`; per-inode ext4 labels; smoke and exec modes |
 | ns backend Landlock write confinement | verified locally | rootfs/storage writes + read-only storage denial |
 | PRoot hybrid seccomp fast path | verified locally + CI | `Seccomp: 0` host, ~22 ms vs ~30 ms startup, extension emulation intact |
