@@ -385,10 +385,16 @@ __attribute__((naked, used)) void _start(void) {
         "hlt\n");
 }
 #elif defined(__aarch64__)
-__attribute__((naked, used)) void _start(void) {
-    __asm__ volatile(
-        "mov x0, sp\n"
-        "bl c_start\n"
-        "brk #0\n");
-}
+/* GCC does not implement __attribute__((naked)) on AArch64; define the
+ * entry point in a top-level asm block so the compiler never inserts a
+ * prologue before reading the original stack pointer (argc/argv). */
+__asm__(
+    ".text\n"
+    ".global _start\n"
+    ".type _start, %function\n"
+    "_start:\n"
+    "  mov x0, sp\n"
+    "  bl c_start\n"
+    "  brk #0\n"
+    ".size _start, .-_start\n");
 #endif
