@@ -235,8 +235,6 @@ jobs:
     needs: build-and-smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      TMPDIR: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@v4
       - name: Checkout pinned termux-nix components
@@ -292,6 +290,8 @@ jobs:
             bash termux-runtime/termux setup --arch x86_64
           fi
       - name: Build microVM image (cached kernel + new init)
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: bash termux-runtime/microvm/build-microvm.sh --out "$RUNNER_TEMP/microvm-image" --jobs 4
       - name: Create environment and install real termux-nix bootstrap
         run: |
@@ -306,6 +306,8 @@ jobs:
             "$HOME/.termux-runtime/envs/x86_64/termux-nix/rootfs/data/data/com.termux/files/home/trvm-nix-functional.sh"
           chmod 755 "$HOME/.termux-runtime/envs/x86_64/termux-nix/rootfs/data/data/com.termux/files/home/trvm-nix-functional.sh"
       - name: Build labeled ext4 rootfs image for Nix inside microVM
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: |
           set -euo pipefail
           python3 termux-runtime/microvm/build-rootfs-image.py \
@@ -316,6 +318,8 @@ jobs:
             --resolver termux-runtime/src/termux-context \
             --seccomp-dir termux-runtime/policies/seccomp
       - name: Run termux-nix functional suite inside microVM backend
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: |
           set -euo pipefail
           bash termux-runtime/tests/test_nix_runtime.sh \
