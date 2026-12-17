@@ -266,7 +266,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/termux-runtime/termux-nix
-          key: termux-nix-bootstrap-m13-x86_64-d452fbf8363d42ce
+          key: termux-nix-bootstrap-m13-x86_64-79e8852755ab167c
       - name: Cache provisioned Termux x86_64 rootfs
         uses: actions/cache@v4
         with:
@@ -282,7 +282,7 @@ jobs:
           set -euo pipefail
           cache="$HOME/.cache/termux-runtime/termux-nix"
           mkdir -p "$cache"
-          sha=d452fbf8363d42ce94eac8853c1f5a1cf381bc5d1241cdf2f2101abf9d9f3571
+          sha=79e8852755ab167cbb27d0ad1cb2cb2ddbc78c33263216d0779adc0f9e3a800f
           base="https://github.com/Leonisaurov/termux-nix/releases/download/m13"
           if [ ! -f "$cache/bootstrap-x86_64.tar.gz" ] || [ ! -f "$cache/bootstrap-x86_64.tar.gz.json" ] || [ ! -f "$cache/bootstrap-x86_64.tar.gz.json.sig" ]; then
             curl -fL --retry 3 --max-time 600 -o "$cache/bootstrap-x86_64.tar.gz.part" "$base/bootstrap-x86_64.tar.gz"

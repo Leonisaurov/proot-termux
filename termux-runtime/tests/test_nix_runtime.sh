@@ -93,8 +93,9 @@ t0 = time.monotonic()
 timed_out = False
 p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                      text=True, env=env, start_new_session=True)
+wait_timeout = timeout_s + 90 if backend == "microvm" else timeout_s
 try:
-    stdout, stderr = p.communicate(timeout=timeout_s)
+    stdout, stderr = p.communicate(timeout=wait_timeout)
     rc = p.returncode
 except subprocess.TimeoutExpired:
     timed_out = True

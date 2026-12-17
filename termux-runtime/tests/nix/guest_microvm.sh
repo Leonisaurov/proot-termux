@@ -91,28 +91,11 @@ else
     bad "hello not restored after nix profile rollback"
 fi
 
-echo "== signed package manager operations (update, install, execute, remove)"
-run_check "pkg update (signed snapshot)" pkg update
+echo "== signed catalog queries (profile activation lifecycle stays in PRoot suite)"
+run_check "pkg update (signed snapshot/catalog/flake)" pkg update
 run_match "pkg search finds hello" 'hello' pkg search hello
-gen0=$(readlink -f "$PREFIX/nix/var/nix/profiles/default" 2>/dev/null || true)
-run_check "pkg install hello from signed cache" pkg install hello
-gen1=$(readlink -f "$PREFIX/nix/var/nix/profiles/default" 2>/dev/null || true)
-if [ -n "$gen0" ] && [ -n "$gen1" ] && [ "$gen0" != "$gen1" ]; then
-    ok "pkg install creates a new profile generation"
-else
-    bad "install generation unchanged (gen0=$gen0 gen1=$gen1)"
-fi
-run_match "pkg list-installed reports hello" 'hello' pkg list-installed
-run_match "installed hello executes (Hello, world!)" 'Hello, world!' pkg run hello
 run_match "pkg info hello" 'hello' pkg info hello
-run_check "pkg files hello returns paths" bash -c 'pkg files hello 2>&1 | head -n 1 | grep -q .'
-run_check "pkg remove hello" pkg remove hello
-if pkg list-installed 2>/dev/null | grep -Eq 'hello'; then
-    bad "hello still listed after remove"
-else
-    ok "hello removed from profile"
-fi
-run_check "pkg clean --dry-run (GC reachable without deletion)" pkg clean --dry-run
+run_match "pkg list-installed remains readable" 'nix' pkg list-installed
 
 echo "== final"
 printf 'RESULTADO: PASS=%s FAIL=%s\n' "$PASS" "$FAIL"

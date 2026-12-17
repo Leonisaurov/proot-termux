@@ -40,13 +40,27 @@ y sesiones. Mantener actualizado con cada avance real.
   - Pruebas microVM ampliadas de 16 a **20** (overlay efímero, persistencia
     opcional, PTY input/Ctrl+C exit 42, resize 40x120); `microvm_pty_test.py`
     reproduce los casos PTY con un PTY real del host.
-- **Termux Nix M13**: suite funcional ampliada con `nix flake show termux`,
-  `nix build termux#hello` (reutilización de store firmado), `nix shell
-  termux#hello --command hello`, ciclo `nix profile add/list/remove/rollback`
-  en perfil desechable y `pkg rollback`. Nuevo job CI
-  `nix-functional-microvm-x86_64` ejecuta la misma suite dentro del backend
+- **Termux Nix M13**: suite funcional PRoot ampliada con `nix flake show
+  termux`, `nix build termux#hello` (reutilización de store firmado),
+  `nix shell termux#hello --command hello`, ciclo `nix profile
+  add/list/remove/rollback` en perfil desechable y `pkg rollback` (42 PASS).
+  Nuevo job CI `nix-functional-microvm-x86_64` ejecuta una aceptación M13
+  acotada (`tests/nix/guest_microvm.sh`, 26 checks) dentro del backend
   microVM con overlay escribible y `--network` (reporte `backend=microvm`),
-  separado del workflow Nix de PRoot.
+  separado del workflow Nix de PRoot; verificado localmente con KVM:
+  `PASS=26 FAIL=0` en ~8.6 s. Motivo del alcance: los runners GitHub no tienen
+  KVM (TCG funcional); un intento con la suite completa de 42 pruebas llegó a
+  35 PASS y agotó 40 min en las activaciones repetidas del perfil `pkg`, por
+  eso el ciclo pesado queda en PRoot y el microVM valida bootstrap/firma,
+  flake/search/show/build/shell, perfil desechable y consultas de catálogo
+  firmado. Se habilitó MTTCG x86_64 (`-smp 2`) para el TCG funcional sin
+  cambiar la etiqueta `HOST_LIMITATION`. La red microVM requirió elegir `eth0`
+  en lugar de `sit0` (pseudo-túnel que aparecía primero en sysfs).
+- **Reproducibilidad Nix M13**: el release `m13` de termux-nix fue
+  republicado el 2026-12-17 con nuevo manifiesto firmado; el pin antiguo
+  (`d452fbf8…`) ya no validaba en caché limpia. Pin actualizado al asset
+  firmado vigente (`79e88527…`, 113,328,863 bytes) en
+  `prepare-nix-rootfs.py`, workflows y docs (clave de caché nueva).
 - **CLI/UX**: `termux update`, `termux uninstall --yes` con validación de
   ruta, `termux doctor` informa PTY/overlay/`qemu-img`, `termux microvm
   status` describe consola/overlay/red, opciones `--persistent-overlay` y
@@ -415,7 +429,7 @@ y sesiones. Mantener actualizado con cada avance real.
 
 - Script `scripts/prepare-nix-rootfs.py`: bootstrap publicado por
   `Leonisaurov/termux-nix` release `m13` (SHA-256 fijado
-  `d452fbf8…`, manifiesto `.json`+`.json.sig` verificado contra
+  `79e88527…`, manifiesto `.json`+`.json.sig` verificado contra
   `keys/catalog-metadata.pub.pem`, repo fijado en
   `b69de7fa8cfd23fc55d63917c65284b40cebd866`), validación estructural y swap de
   prefijo con el workaround TR-007 (`opt/aosp` y shims del runtime) documentado.

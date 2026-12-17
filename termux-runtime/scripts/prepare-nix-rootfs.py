@@ -29,7 +29,7 @@ import sys
 import tarfile
 import tempfile
 
-PINNED_SHA256 = "d452fbf8363d42ce94eac8853c1f5a1cf381bc5d1241cdf2f2101abf9d9f3571"
+PINNED_SHA256 = "79e8852755ab167cbb27d0ad1cb2cb2ddbc78c33263216d0779adc0f9e3a800f"
 PINNED_RELEASE = "m13"
 PINNED_REPO_COMMIT = "b69de7fa8cfd23fc55d63917c65284b40cebd866"
 

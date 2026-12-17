@@ -8,7 +8,7 @@ This phase integrates the **real** Termux-native Nix product from
 | Input | Pin |
 |---|---|
 | termux-nix repository components (`scripts/`, `ci/`, tests) | commit `b69de7fa8cfd23fc55d63917c65284b40cebd866` (checked out by the workflow) |
-| Published bootstrap artifact | Release tag `m13`, `bootstrap-x86_64.tar.gz` (113,254,657 bytes), SHA-256 `d452fbf8363d42ce94eac8853c1f5a1cf381bc5d1241cdf2f2101abf9d9f3571` |
+| Published bootstrap artifact | Release tag `m13` (re-published upstream 2026-12-17 with signed manifest; pinned current asset), `bootstrap-x86_64.tar.gz` (113,328,863 bytes), SHA-256 `79e8852755ab167cbb27d0ad1cb2cb2ddbc78c33263216d0779adc0f9e3a800f` |
 | Signed manifest | `bootstrap-x86_64.tar.gz.json` + `.json.sig`, verified with the pinned repository key `keys/catalog-metadata.pub.pem` before extraction |
 | Base rootfs | Termux Runtime provisioned `x86_64` rootfs (same cache key as the compat/microVM workflows where available) |
 
@@ -71,10 +71,21 @@ in JSON:
 - **inside the microVM backend**: the `termux-runtime-microvm.yml` job
   `nix-functional-microvm-x86_64` builds the same prepared environment rootfs
   into a labeled ext4 image, boots the enforcing microVM with the ephemeral
-  writable qcow2 overlay and `--network`, and runs the same functional script
-  through `test_nix_runtime.sh --backend microvm`. This is reported separately
-  as microVM backend validation (`backend: "microvm"` in the JSON report), not
-  borrowed from the independent PRoot workflow.
+  writable qcow2 overlay and `--network`, and runs `guest_microvm.sh`
+  through `test_nix_runtime.sh --backend microvm`. This bounded M13 smoke
+  exercises the real bootstrap identity/signing, `nix eval`, signed flake
+  registry/search/show, `nix build termux#hello` execution, `nix shell`,
+  disposable `nix profile add/list/remove/rollback`, and signed catalog queries
+  (`pkg update`, `pkg search/info`, profile readability): **26 checks**,
+  locally verified `PASS=26 FAIL=0` inside the enforcing microVM with KVM in
+  ~8.6 s. It is reported separately as microVM backend validation
+  (`backend: "microvm"` in the JSON report), not borrowed from the independent
+  PRoot workflow. The full package install/run/remove/upgrade/rollback
+  lifecycle stays in the PRoot suite because GitHub microVM runners lack KVM
+  and run functional TCG; a full 42-test microVM run reached 35 passes then
+  timed out at 40 minutes in the repeated profile-link activations, so the
+  microVM acceptance scope is explicitly bounded rather than claiming the
+  full lifecycle there (MTTCG x86_64 is enabled for the remaining TCG smoke).
 
 This suite is separate from the consumer corpus and is never satisfied by a
 rootfs without Nix: every check invokes the real prefix binaries/scripts and
