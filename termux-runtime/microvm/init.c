@@ -189,7 +189,7 @@ static void stage3_child(void) {
     if (write_file_str_nul("/proc/self/attr/current", APP_CONTEXT, 1) < 0)
         _exit(3);
     get_context(ctx, sizeof(ctx));
-    if (strncmp(ctx, "u:r:untrusted_app_27:", 22) != 0)
+    if (strncmp(ctx, "u:r:untrusted_app_27:", strlen("u:r:untrusted_app_27:")) != 0)
         _exit(4);
     /* Still permissive: console writes are allowed for this diagnostic only;
      * enforcement is enabled immediately afterwards for the real tests. */
