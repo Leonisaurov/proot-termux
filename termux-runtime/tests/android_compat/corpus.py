@@ -427,11 +427,19 @@ def main():
         proot_bin = os.path.join(os.path.dirname(RUNTIME_DIR), "proot", "src", "proot")
         if os.path.exists(proot_bin) or os.path.exists(os.path.join(args.store, "runtime", "bin", "proot")):
             env_specs.append(("proot-android", ["--backend", "proot"]))
+    microvm_arch = "x86_64"
+    try:
+        with open(os.path.join(args.microvm_image, "manifest.json")) as fh:
+            microvm_arch = json.load(fh).get("arch", "x86_64")
+    except (OSError, ValueError):
+        if os.path.isfile(os.path.join(args.microvm_image, "Image")):
+            microvm_arch = "aarch64"
+    microvm_qemu = "qemu-system-aarch64" if microvm_arch == "aarch64" else "qemu-system-x86_64"
     microvm_ok = (not args.no_microvm and args.microvm_image and
                   (os.path.isfile(os.path.join(args.microvm_image, "bzImage")) or
                    os.path.isfile(os.path.join(args.microvm_image, "Image"))) and
                   os.path.isfile(os.path.join(args.microvm_image, "initrd.gz")) and
-                  shutil.which("qemu-system-x86_64") and rootfs_ok and
+                  shutil.which(microvm_qemu) and rootfs_ok and
                   (not args.microvm_rootfs_image or os.path.isfile(args.microvm_rootfs_image)))
 
     if rootfs_ok and not userns:
