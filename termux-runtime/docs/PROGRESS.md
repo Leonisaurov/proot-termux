@@ -62,7 +62,9 @@ y sesiones. Mantener actualizado con cada avance real.
 | `49958503941` | Termux runtime architecture matrix | FAIL por espejo apt de Termux desincronizado (`File has unexpected size` en `Packages.bz2`, ajeno al cambio); rerun posterior `49960830259` PASS 4/4 |
 | `49960830320` | Android compatibility engine | PASS 6/6 (commit `368b909781`; `fast-runtime-x86_64` incluyó el corpus Termux/Nix) |
 | `49960830259` | Termux runtime architecture matrix | PASS 4/4 (x86_64, i686, aarch64, armv7) |
-| `49960942196` | Termux runtime microVM image | ejecución en curso al escribir esta sección; cubre kernel 9p/virtio, smoke, `test_microvm_exec.sh` y corpus microVM |
+| `49960942196` … `49966176772` | Termux runtime microVM image | iteraciones de microVM exec; fallos en mapeo uid/userns, labels 9p y handshake de enforcing; `49966176772` falló de forma intermitente en `read()` del pipe heredado (ver bugs) |
+| `49967423643` | Termux runtime microVM image | cancelado por `concurrency` al publicar el fix del handshake |
+| `49967638030` | Termux runtime microVM image | **PASS** (commit `1cb963cbbe`): smoke + `test_microvm_exec.sh` 7/7 + corpus con `VERIFIED_KERNEL`; KVM ausente en runner => TCG `HOST_LIMITATION` |
 
 ## Hallazgos verificados
 
@@ -191,14 +193,25 @@ y sesiones. Mantener actualizado con cada avance real.
 
 - Kernel 6.6 con `PCI/VIRTIO/VIRTIO_PCI/9P_FS/NET_9P_VIRTIO/BINFMT_SCRIPT`
   built-in (cacheado en Actions por hash de `build-microvm.sh`).
-- `microvm/init.c --stage3-exec`: chroot a rootfs 9p read-only
-  (`context=u:object_r:app_data_file:s0`, `access=any`), devtmpfs con labels
-  AOSP reales (`null_device`, `zero_device`, `random_device`), tmpfs
-  efímero `app_data_file:s0` sobre `/tmp`, home y `$PREFIX/tmp`, proc,
-  selinuxfs, share de control 9p (`shell_data_file:s0`); uid 10001; dyntransition
-  a `u:r:untrusted_app_27:s0:c1,c256,c512,c768`; `enforce=1`; protocolo de
-  archivos precreados `trvm-request/stdin/stdout/stderr/result` (argv/env/cwd
-  binario con magic `TRREQ1`, `done=1`, exit/signal/errno/context).
+- `microvm/init.c --stage3-exec`: rootfs 9p read-only con
+  `fscontext="u:object_r:rootfs:s0"` y
+  `context="u:object_r:app_data_file:s0:c1,c256,c512,c768"` (comillas para que
+  el parser SELinux de opciones de montaje conserve las categorías MLS),
+  devtmpfs con labels AOSP reales (`null_device`, `zero_device`,
+  `random_device`), tmpfs efímero con `fscontext=tmpfs` y context
+  `app_data_file:s0:c1,...` sobre `/tmp`, home y `$PREFIX/tmp`, proc, share de
+  control 9p (`shell_data_file:s0`, dir 0777/archivos 0666); el padre init no
+  hace chroot y conserva `zygote_exec` etiquetado en el initramfs. El hijo
+  (dominio zygote) baja al uid/gid host del QEMU, crea un user namespace no
+  privilegiado **antes** del chroot (`create_user_ns` rechaza `current_chrooted`)
+  mapeando el uid/gid 10001 al del usuario host, restaura `PR_SET_DUMPABLE`,
+  hace chroot, dyntransition a `u:r:untrusted_app_27:s0:c1,c256,c512,c768`;
+  handshake por pipes (el padre espera a que `/proc/<pid>/syscall` muestre
+  `read(fd 11)` bloqueado antes de escribir `enforce=1` y liberar); protocolo
+  de archivos precreados `trvm-request/stdin/stdout/stderr/result`
+  (argv/env/cwd binario con magic `TRREQ1`, `done=1`,
+  exit/signal/errno/context). `argv[0]` se resuelve con el `PATH` del request
+  mediante `execve` propio (glibc `execvpe` ignora el `envp` del llamador).
 - `run-microvm.py` exec mode: crea mountpoints vacíos idempotentes en el
   rootfs host (`tmp,home,proc,dev,sys`, home/usr-tmp), espera `done=1`,
   verifica serial `MICROVM_ENFORCE value=1` y `context=u:r:untrusted_app_27:*`,
@@ -207,9 +220,14 @@ y sesiones. Mantener actualizado con cada avance real.
   del CLI despacha a este runner y falla cerrado si falta imagen/rootfs.
 - `tests/test_microvm_exec.sh`: stdio/exit/env/cwd/args, stdin, bytes binarios,
   Bionic `true`, hardlink denegado por SELinux real, timeout, CLI fidelity.
+  Verificado 7/7 en local (KVM y TCG; `id -u` = 10001, `enforce=1`) y en CI
+  `49967638030` (`test_microvm_exec.sh` 7/7, corpus microVM con
+  `VERIFIED_KERNEL`).
 - Limitaciones explícitas: sólo x86_64; labels rootfs por mount context (no
   por archivo); stdio por archivos (no streaming interactivo); seccomp BPF no
-  aplicado dentro de la microVM todavía; sin snapshots/sesión persistente.
+  aplicado dentro de la microVM todavía; sin snapshots/sesión persistente;
+  `boot_ms≈2.0–2.1 s` con KVM local y `≈3.6 s` en TCG CI (sin claim de
+  rendimiento TCG).
 
 ### Corpus consumidor Termux/Nix
 
@@ -221,9 +239,11 @@ y sesiones. Mantener actualizado con cada avance real.
   dispositivo en esta ejecución; referencia SM-G781U documentada).
 - Local base rootfs (sin Nix): `ns-fast` 10 PASS/1 UNSUPPORTED(SELinux)/3
   NOT_TESTED; `ns-fast-selinux-sim` 10 PASS/1 VERIFIED_SIMULATION/3 NOT_TESTED;
-  `proot-android` 10 PASS/1 UNSUPPORTED/3 NOT_TESTED; 6 policy checks PASS.
-  En runners sin userns los casos fast se reportan `HOST_LIMITATION` (nunca
-  PASS); el job microVM añade `VERIFIED_KERNEL` para hardlink.
+  `proot-android` 10 PASS/1 UNSUPPORTED/3 NOT_TESTED; `microvm` 10 PASS/1
+  VERIFIED_KERNEL(hardlink)/3 NOT_TESTED; 6 policy checks PASS.
+  En CI `49967638030` (sin userns en runner) los entornos fast reportan
+  `HOST_LIMITATION` 14/14 (nunca PASS) y `microvm` 10 PASS/1 VERIFIED_KERNEL/
+  3 NOT_TESTED.
 
 ## Componentes implementados
 
@@ -290,7 +310,19 @@ y sesiones. Mantener actualizado con cada avance real.
   cubiertos por tests.
 - MicroVM exec: mountpoints ausentes en rootfs recién provisionado
   (`mount_tmp errno=2`) -> `run-microvm.py` crea directorios vacíos
-  idempotentes; workflow con paso duplicado (YAML inválido) corregido.
+  idempotentes; workflow con paso duplicado (YAML inválido) corregido;
+  `setgroups EACCES` por `/proc` inservible tras `setresuid` -> `unshare`
+  movido antes del chroot (`create_user_ns` rechaza chroot) y
+  `PR_SET_DUMPABLE` restaurado; `fstatfs`/Bionic fallaba en 9p por superbloque
+  sin `fscontext=rootfs` y categorías MLS perdidas sin comillas en
+  `context=`; `bash` no se encontraba porque glibc `execvpe` ignoraba el
+  `PATH` del request -> resolución explícita por `execve`; fallo intermitente
+  `child_exit=5 errno=13` en CI: los pipes creados por init quedan etiquetados
+  `u:r:init:s0` (`fs_use_task pipefs`) y `untrusted_app_27` no tiene
+  `fifo_file read`, así que el `read` del hijo debe evaluarse en permisivo; el
+  padre ahora espera a `/proc/<pid>/syscall` con `SYS_read`/fd 11 (argumento
+  hex) antes de activar enforcing. Probado también con retraso adversarial de
+  50 ms en el hijo.
 - Shim: `security_check_context` rechazaba niveles con `:` (`s0:c...`);
   corregido. `--selinux simulated` fast pasó de 4 binds+mktemp a 2 binds y
   estado en `$PREFIX/tmp` (overhead 14.6% -> 8.8%).
