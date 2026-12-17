@@ -53,11 +53,13 @@ if [ ! -s "$KERNEL_CACHE" ]; then
     -e SECURITY -e SECURITY_SELINUX -e SECURITY_SELINUX_BOOTPARAM \
     -e SECURITY_SELINUX_DEVELOP -e SECURITYFS -e TMPFS -e TMPFS_XATTR \
     -e DEVTMPFS -e DEVTMPFS_MOUNT -e BLK_DEV_INITRD -e RD_GZIP \
-    -e BINFMT_ELF -e AUDIT -e RD_XZ -e XZ_DEC \
+    -e BINFMT_ELF -e BINFMT_SCRIPT -e AUDIT -e RD_XZ -e XZ_DEC \
+    -e PCI -e VIRTIO -e VIRTIO_PCI -e VIRTIO_PCI_LEGACY \
+    -e NET -e NET_9P -e NET_9P_VIRTIO -e 9P_FS -e 9P_FS_POSIX_ACL \
     --set-val SECURITY_SELINUX_BOOTPARAM_VALUE 0 \
     -d MODULES -d DEBUG_INFO -d DEBUG_INFO_DWARF5 -d DRM -d SOUND
   make -C "$KSRC" O="$BDIR/out" olddefconfig >/dev/null
-  grep -E '^CONFIG_SECURITY_SELINUX=|^CONFIG_SECURITY_SELINUX_DEVELOP=|^CONFIG_TMPFS_XATTR=|^CONFIG_BLK_DEV_INITRD=' "$BDIR/out/.config" || true
+  grep -E '^CONFIG_SECURITY_SELINUX=|^CONFIG_SECURITY_SELINUX_DEVELOP=|^CONFIG_TMPFS_XATTR=|^CONFIG_BLK_DEV_INITRD=|^CONFIG_NET_9P=|^CONFIG_NET_9P_VIRTIO=|^CONFIG_9P_FS=|^CONFIG_VIRTIO_PCI=' "$BDIR/out/.config" || true
   echo "building kernel bzImage (jobs=$JOBS)"
   make -C "$KSRC" O="$BDIR/out" -j"$JOBS" bzImage
   cp "$BDIR/out/arch/x86/boot/bzImage" "$KERNEL_CACHE.part"
@@ -87,7 +89,8 @@ man={
  'policy_sha256':sha(policy),
  'policy_path':'policies/selinux/aosp-android13-plat-vendor-ts28/plat_vendor_sepolicy.policy',
  'selinux_expected':'enforcing',
- 'domain':'u:r:untrusted_app_27:s0:c512,c768',
+ 'domain':'u:r:untrusted_app_27:s0:c1,c256,c512,c768',
+ 'modes':['smoke','exec'],
  'initramfs_bytes':os.path.getsize(os.path.join(out,'initrd.gz')),
 }
 open(os.path.join(out,'manifest.json'),'w').write(json.dumps(man,indent=2,sort_keys=True)+'\n')

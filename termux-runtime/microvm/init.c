@@ -1,29 +1,37 @@
-/* microvm/init.c — minimal static init for the Termux Runtime microVM smoke
- * image (x86_64 QEMU, independent Linux kernel, real SELinux enforcing).
+/* microvm/init.c — minimal static init for the Termux Runtime microVM image
+ * (x86_64 QEMU, independent Linux kernel, real SELinux enforcing).
+ *
+ * Two modes selected by kernel cmdline `termux.mode=exec`:
+ *
+ * 1. Smoke mode (default): existing minimal verification image.
+ * 2. Exec mode: mounts the host Termux rootfs via virtio-9p and a private
+ *    control directory, switches through kernel -> init -> zygote ->
+ *    untrusted_app_27, enables SELinux enforcing, then runs one arbitrary
+ *    command with argv/env/cwd/stdin/stdout/stderr and reports exit status
+ *    through the control directory (shell_data_file, shared with the init
+ *    domain for verifying enforcing state).
  *
  * Boot flow (bootstrap is permissive only while loading/labeling setup):
  *   1. kernel domain, permissive: mount proc/sys/tmpfs/selinuxfs, load the
  *      AOSP policy pack, label init_exec/zygote_exec/app_data_file on tmpfs.
- *   2. exec /tmp/init_exec with exec context u:r:init:s0 -> init domain.
- *   3. init forks; child execs /tmp/zygote_exec -> zygote domain via AOSP
- *      domain_trans(init, zygote_exec, zygote).
- *   4. zygote dyntransitions (setcon) to u:r:untrusted_app_27:s0:c512,c768.
- *   5. set enforcing=1 and verify real kernel SELinux decisions:
- *      - read app_data_file succeeds
- *      - link(app_data_file) fails with EACCES
- *      - create in app_data_file dir succeeds
- *      Result is sent through a pipe to the parent in init domain, which owns
- *      console_device write and prints the MICROVM_RESULT marker.
+ *   2. exec /init_exec --stage2 with context u:r:init:s0 -> init domain.
+ *   3. init mounts shares/devices/tmpfs/selinuxfs inside the chroot, forks;
+ *      child drops to app uid 10001 and execs zygote_exec -> zygote domain.
+ *   4. zygote dyntransitions (setcon) to u:r:untrusted_app_27:s0:c1,c256,c512,c768,
+ *      writes enforcing=1, and executes the command.
+ *   5. parent init waits, reads selinuxfs/enforce and logs MICROVM_ENFORCE.
  */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
@@ -31,10 +39,21 @@
 
 #define INIT_CONTEXT   "u:r:init:s0"
 #define ZYGOTE_CONTEXT "u:r:zygote:s0"
-#define APP_CONTEXT    "u:r:untrusted_app_27:s0:c512,c768"
-#define APP_DATA_CONTEXT "u:object_r:app_data_file:s0:c512,c768"
+#define APP_CONTEXT    "u:r:untrusted_app_27:s0:c1,c256,c512,c768"
+#define APP_DATA_CONTEXT "u:object_r:app_data_file:s0:c1,c256,c512,c768"
 #define INIT_EXEC_CONTEXT   "u:object_r:init_exec:s0"
 #define ZYGOTE_EXEC_CONTEXT "u:object_r:zygote_exec:s0"
+
+#define REQUEST_PATH "/home/trvm-request"
+#define STDIN_PATH   "/home/trvm-stdin"
+#define STDOUT_PATH  "/home/trvm-stdout"
+#define STDERR_PATH  "/home/trvm-stderr"
+#define RESULT_PATH  "/home/trvm-result"
+
+#define ROOTFS_DIR "/rootfs"
+#define CTL_MOUNT_OPTS "trans=virtio,version=9p2000.L,access=any,msize=262144,context=u:object_r:shell_data_file:s0"
+#define ROOTFS_MOUNT_OPTS "trans=virtio,version=9p2000.L,access=any,msize=262144,ro,context=u:object_r:app_data_file:s0"
+#define TMPFS_OPTS "mode=1777,context=u:object_r:app_data_file:s0"
 
 static int logfd = 1;
 
@@ -95,6 +114,30 @@ static int read_file_str(const char *path, char *buf, size_t size) {
     buf[n] = '\0';
     while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\0')) buf[--n] = '\0';
     return 0;
+}
+
+static unsigned char *read_file_alloc(const char *path, size_t *outlen) {
+    int fd = open(path, O_RDONLY);
+    struct stat st;
+    unsigned char *buf;
+    size_t got = 0;
+    if (fd < 0) return NULL;
+    if (fstat(fd, &st) < 0 || st.st_size < 0 || st.st_size > 4 * 1024 * 1024) {
+        close(fd);
+        errno = EINVAL;
+        return NULL;
+    }
+    *outlen = (size_t)st.st_size;
+    buf = (unsigned char *)malloc(*outlen + 1);
+    if (!buf) { close(fd); errno = ENOMEM; return NULL; }
+    while (got < *outlen) {
+        ssize_t n = read(fd, buf + got, *outlen - got);
+        if (n <= 0) { int e = n < 0 ? errno : EIO; free(buf); close(fd); errno = e; return NULL; }
+        got += (size_t)n;
+    }
+    buf[*outlen] = 0;
+    close(fd);
+    return buf;
 }
 
 static int copy_self(const char *src, const char *dst) {
@@ -166,9 +209,18 @@ static void die_msg(const char *what) {
     for (;;) pause();
 }
 
-/* Result bits encoded in the child exit status (parents in init domain are
- * allowed console write / sigchld, while untrusted_app_27 is not allowed to
- * write console_device:chr_file under AOSP policy). */
+static int cmdline_has(const char *needle) {
+    char buf[2048];
+    if (read_file_str("/proc/cmdline", buf, sizeof(buf)) < 0)
+        return 0;
+    return strstr(buf, needle) != NULL;
+}
+
+static int exec_mode_requested(void) {
+    return cmdline_has("termux.mode=exec");
+}
+
+/* Result bits encoded in the child exit status for smoke mode. */
 #define RES_OK_FLAG 0x40
 #define RES_READ_OK 0x01
 #define RES_CREATE_OK 0x02
@@ -178,11 +230,298 @@ static void die_msg(const char *what) {
 #define RES_SUCCESS (RES_OK_FLAG | RES_READ_OK | RES_CREATE_OK | \
                      RES_LINK_EACCES | RES_CHAIN_OK | RES_ENFORCE_OK)
 
+/* ------------------------------------------------------------------ */
+/* Exec mode helpers                                                   */
+/* ------------------------------------------------------------------ */
+
+static uint32_t rd32le(const unsigned char *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+struct request {
+    int argc;
+    char **argv;
+    int envc;
+    char **envp;
+    char *cwd;
+};
+
+static void request_free(struct request *r) {
+    int i;
+    if (r->argv) {
+        for (i = 0; i < r->argc; i++) free(r->argv[i]);
+        free(r->argv);
+    }
+    if (r->envp) {
+        for (i = 0; i < r->envc; i++) free(r->envp[i]);
+        free(r->envp);
+    }
+    free(r->cwd);
+    memset(r, 0, sizeof(*r));
+}
+
+static int parse_request(const unsigned char *buf, size_t len, struct request *r) {
+    size_t off = 8;
+    uint32_t argc, envc, i;
+    memset(r, 0, sizeof(*r));
+    if (len < 16 || memcmp(buf, "TRREQ1\0\0", 8) != 0) { errno = EINVAL; return -1; }
+    argc = rd32le(buf + 8);
+    envc = rd32le(buf + 12);
+    off = 16;
+    if (argc == 0 || argc > 4096 || envc > 4096) { errno = EINVAL; return -1; }
+    r->argv = (char **)calloc((size_t)argc + 1, sizeof(char *));
+    r->envp = (char **)calloc((size_t)envc + 1, sizeof(char *));
+    if (!r->argv || !r->envp) goto oom;
+    r->argc = (int)argc;
+    r->envc = (int)envc;
+    for (i = 0; i < argc; i++) {
+        uint32_t slen;
+        if (off + 4 > len) { errno = EINVAL; goto fail; }
+        slen = rd32le(buf + off); off += 4;
+        if (slen == 0 || off + slen > len) { errno = EINVAL; goto fail; }
+        r->argv[i] = (char *)malloc(slen + 1);
+        if (!r->argv[i]) goto oom;
+        memcpy(r->argv[i], buf + off, slen);
+        r->argv[i][slen] = '\0';
+        off += slen;
+    }
+    for (i = 0; i < envc; i++) {
+        uint32_t slen;
+        if (off + 4 > len) { errno = EINVAL; goto fail; }
+        slen = rd32le(buf + off); off += 4;
+        if (off + slen > len) { errno = EINVAL; goto fail; }
+        r->envp[i] = (char *)malloc(slen + 1);
+        if (!r->envp[i]) goto oom;
+        memcpy(r->envp[i], buf + off, slen);
+        r->envp[i][slen] = '\0';
+        off += slen;
+    }
+    {
+        uint32_t clen;
+        if (off + 4 > len) { errno = EINVAL; goto fail; }
+        clen = rd32le(buf + off); off += 4;
+        if (off + clen > len) { errno = EINVAL; goto fail; }
+        r->cwd = (char *)malloc(clen + 1);
+        if (!r->cwd) goto oom;
+        memcpy(r->cwd, buf + off, clen);
+        r->cwd[clen] = '\0';
+        off += clen;
+    }
+    if (off != len) { errno = EINVAL; goto fail; }
+    return 0;
+oom:
+    errno = ENOMEM;
+fail:
+    request_free(r);
+    return -1;
+}
+
+static void write_result(int exit_code, int sig, const char *ctx, int err) {
+    char buf[1024];
+    int n = snprintf(buf, sizeof(buf),
+                     "exit=%d\nsignal=%d\nerrno=%d\ncontext=%s\ndone=1\n",
+                     exit_code, sig, err, ctx ? ctx : "");
+    if (n < 0) return;
+    if ((size_t)n >= sizeof(buf)) n = (int)sizeof(buf) - 1;
+    int fd = open(RESULT_PATH, O_WRONLY);
+    if (fd >= 0) {
+        (void)write_all_fd(fd, buf, (size_t)n);
+        close(fd);
+    }
+}
+
+static void stage3_exec(void) {
+    char ctx[256];
+    struct request req;
+    unsigned char *reqbuf = NULL;
+    size_t reqlen = 0;
+    int status = 0;
+    pid_t pid;
+
+    get_context(ctx, sizeof(ctx));
+    if (strncmp(ctx, "u:r:zygote:", 11) != 0) {
+        logmsg("MICROVM_CHAIN_BAD initial_ctx=%s\n", ctx);
+        write_result(127, 0, ctx, EACCES);
+        _exit(2);
+    }
+    if (write_file_str_nul("/proc/self/attr/current", APP_CONTEXT, 1) < 0) {
+        write_result(127, 0, ctx, errno);
+        _exit(3);
+    }
+    get_context(ctx, sizeof(ctx));
+    if (strncmp(ctx, "u:r:untrusted_app_27:", strlen("u:r:untrusted_app_27:")) != 0) {
+        write_result(127, 0, ctx, EACCES);
+        _exit(4);
+    }
+    logmsg("MICROVM_APP_CONTEXT context=%s\n", ctx);
+    /* Switch the whole kernel to enforcing. This write is checked while still
+     * permissive by design (same as Android init's enforcing switch); every
+     * subsequent file/exec operation is mediated by SELinux in enforcing mode. */
+    if (write_file_str_nul("/sys/enforce", "1", 0) < 0) {
+        write_result(127, 0, ctx, errno);
+        _exit(5);
+    }
+
+    reqbuf = read_file_alloc(REQUEST_PATH, &reqlen);
+    if (!reqbuf || parse_request(reqbuf, reqlen, &req) != 0) {
+        int e = errno;
+        free(reqbuf);
+        write_result(127, 0, ctx, e);
+        _exit(6);
+    }
+    free(reqbuf);
+
+    {
+        int fd;
+        fd = open(STDIN_PATH, O_RDONLY);
+        if (fd < 0 || dup2(fd, 0) < 0) {
+            int e = errno;
+            request_free(&req);
+            write_result(127, 0, ctx, e);
+            _exit(7);
+        }
+        if (fd > 2) close(fd);
+        fd = open(STDOUT_PATH, O_WRONLY);
+        if (fd < 0 || dup2(fd, 1) < 0) {
+            int e = errno;
+            request_free(&req);
+            write_result(127, 0, ctx, e);
+            _exit(7);
+        }
+        if (fd > 2) close(fd);
+        fd = open(STDERR_PATH, O_WRONLY);
+        if (fd < 0 || dup2(fd, 2) < 0) {
+            int e = errno;
+            request_free(&req);
+            write_result(127, 0, ctx, e);
+            _exit(7);
+        }
+        if (fd > 2) close(fd);
+    }
+
+    pid = fork();
+    if (pid < 0) {
+        int e = errno;
+        dprintf(2, "microvm-init: fork failed: %s\n", strerror(e));
+        request_free(&req);
+        write_result(127, 0, ctx, e);
+        _exit(8);
+    }
+    if (pid == 0) {
+        if (req.cwd && req.cwd[0]) {
+            if (chdir(req.cwd) != 0) {
+                dprintf(2, "microvm-init: chdir '%s': %s\n", req.cwd, strerror(errno));
+                _exit(126);
+            }
+        }
+        execvpe(req.argv[0], req.argv, req.envp);
+        dprintf(2, "microvm-init: exec '%s': %s\n", req.argv[0], strerror(errno));
+        _exit(127);
+    }
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) { status = 0; break; }
+    }
+    {
+        int exit_code = -1;
+        int sig = 0;
+        if (WIFEXITED(status)) exit_code = WEXITSTATUS(status);
+        else if (WIFSIGNALED(status)) { sig = WTERMSIG(status); exit_code = -1; }
+        write_result(exit_code, sig, ctx, 0);
+    }
+    request_free(&req);
+    _exit(0);
+}
+
+static void mount_or_die(const char *src, const char *tgt, const char *fst,
+                         unsigned long flags, const void *data, const char *what) {
+    if (mount(src, tgt, fst, flags, data) < 0)
+        die_msg(what);
+}
+
+static int ensure_dev_node(const char *path, mode_t mode, unsigned maj, unsigned min) {
+    struct stat st;
+    if (lstat(path, &st) == 0)
+        return 0;
+    if (mknod(path, S_IFCHR | mode, makedev(maj, min)) != 0)
+        return -1;
+    chmod(path, mode);
+    return 0;
+}
+
+static void setup_exec_rootfs(void) {
+    if (mkdir(ROOTFS_DIR, 0755) < 0 && errno != EEXIST) die_msg("mkdir_rootfs");
+    mount_or_die("rootfs", ROOTFS_DIR, "9p", 0, ROOTFS_MOUNT_OPTS, "mount_rootfs_9p");
+    /* Device nodes with real AOSP type labels (devtmpfs has no genfscon). */
+    mount_or_die("devtmpfs", ROOTFS_DIR "/dev", "devtmpfs", 0, "mode=0755", "mount_devtmpfs");
+    ensure_dev_node(ROOTFS_DIR "/dev/null", 0666, 1, 3);
+    ensure_dev_node(ROOTFS_DIR "/dev/zero", 0666, 1, 5);
+    ensure_dev_node(ROOTFS_DIR "/dev/random", 0666, 1, 8);
+    ensure_dev_node(ROOTFS_DIR "/dev/urandom", 0666, 1, 9);
+    ensure_dev_node(ROOTFS_DIR "/dev/tty", 0666, 5, 0);
+    label_file(ROOTFS_DIR "/dev/null", "u:object_r:null_device:s0");
+    label_file(ROOTFS_DIR "/dev/zero", "u:object_r:zero_device:s0");
+    label_file(ROOTFS_DIR "/dev/random", "u:object_r:random_device:s0");
+    label_file(ROOTFS_DIR "/dev/urandom", "u:object_r:random_device:s0");
+    label_file(ROOTFS_DIR "/dev/tty", "u:object_r:null_device:s0");
+    /* Writable app-data tmpfs over existing rootfs directories; the rootfs
+     * itself stays read-only so no host path is mutated by the guest. */
+    mount_or_die("tmpfs", ROOTFS_DIR "/tmp", "tmpfs", 0, TMPFS_OPTS, "mount_tmp");
+    mount_or_die("tmpfs", ROOTFS_DIR "/data/data/com.termux/files/home", "tmpfs", 0,
+                 TMPFS_OPTS, "mount_home");
+    mount_or_die("tmpfs", ROOTFS_DIR "/data/data/com.termux/files/usr/tmp", "tmpfs", 0,
+                 TMPFS_OPTS, "mount_usr_tmp");
+    mount_or_die("proc", ROOTFS_DIR "/proc", "proc", 0, NULL, "mount_rootfs_proc");
+    mount_or_die("selinuxfs", ROOTFS_DIR "/sys", "selinuxfs", 0, NULL, "mount_rootfs_selinuxfs");
+    /* Control share: pre-created regular files exchanged with the host. */
+    mount_or_die("ctl", ROOTFS_DIR "/home", "9p", 0, CTL_MOUNT_OPTS, "mount_ctl_9p");
+    if (copy_self("/proc/self/exe", ROOTFS_DIR "/tmp/zygote_exec") < 0)
+        die_msg("copy_zygote_exec");
+    if (label_file(ROOTFS_DIR "/tmp/zygote_exec", ZYGOTE_EXEC_CONTEXT) < 0)
+        die_msg("label_zygote_exec");
+}
+
+static void stage2_exec_parent(void) {
+    char ctx[256];
+    char enf[16] = {0};
+    pid_t pid;
+    int status = 0;
+    pid_t waited;
+
+    get_context(ctx, sizeof(ctx));
+    logmsg("MICROVM_STAGE2 context=%s\n", ctx);
+    setup_exec_rootfs();
+    if (chroot(ROOTFS_DIR) != 0) die_msg("chroot_rootfs");
+    if (chdir("/") != 0) die_msg("chdir_rootfs");
+
+    pid = fork();
+    if (pid < 0) die_msg("fork");
+    if (pid == 0) {
+        /* Drop to the Android app UID before the zygote/domain transition. */
+        if (setresgid(10001, 10001, 10001) != 0) _exit(20);
+        if (setresuid(10001, 10001, 10001) != 0) _exit(21);
+        execl("/tmp/zygote_exec", "zygote_exec", "--stage3-exec", (char *)NULL);
+        _exit(7);
+    }
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (read_file_str("/sys/enforce", enf, sizeof(enf)) < 0)
+        snprintf(enf, sizeof(enf), "error");
+    logmsg("MICROVM_ENFORCE value=%s\n", enf);
+    logmsg("MICROVM_COMMAND_DONE child_exit=%d enforce=%s\n",
+           (waited == pid && WIFEXITED(status)) ? WEXITSTATUS(status) : -1, enf);
+    for (;;) pause();
+}
+
+/* ------------------------------------------------------------------ */
+/* Smoke mode (existing verification image)                            */
+/* ------------------------------------------------------------------ */
+
 static void stage3_child(void) {
     char ctx[256];
     get_context(ctx, sizeof(ctx));
     if (strncmp(ctx, "u:r:zygote:", 11) != 0) {
-        /* Still permissive: best-effort log before failing. */
         logmsg("MICROVM_CHAIN_BAD initial_ctx=%s\n", ctx);
         _exit(2);
     }
@@ -191,17 +530,11 @@ static void stage3_child(void) {
     get_context(ctx, sizeof(ctx));
     if (strncmp(ctx, "u:r:untrusted_app_27:", strlen("u:r:untrusted_app_27:")) != 0)
         _exit(4);
-    /* Still permissive: console writes are allowed for this diagnostic only;
-     * enforcement is enabled immediately afterwards for the real tests. */
     logmsg("MICROVM_APP_CONTEXT context=%s\n", ctx);
-    /* Writing switches the whole kernel to enforcing; reading selinuxfs is
-     * intentionally denied to untrusted_app_27 after this point (the parent
-     * init domain verifies the enforce value and logs it). */
     if (write_file_str_nul("/selinux/enforce", "1", 0) < 0)
         _exit(5);
 
     int code = RES_OK_FLAG | RES_CHAIN_OK | RES_ENFORCE_OK;
-    /* Tests run under real kernel SELinux enforcing in untrusted_app_27. */
     int fd = open("/tmp/app/file", O_RDONLY);
     char byte = 0;
     if (fd >= 0) {
@@ -249,12 +582,10 @@ static void stage1_bootstrap(void) {
     mkdir("/sys", 0755);
     mkdir("/tmp", 0777);
     mkdir("/selinux", 0755);
-    if (mount("proc", "/proc", "proc", 0, NULL) < 0) die_msg("mount_proc");
-    if (mount("sysfs", "/sys", "sysfs", 0, NULL) < 0) die_msg("mount_sys");
-    if (mount("tmpfs", "/tmp", "tmpfs", 0, "mode=1777,size=32m") < 0) die_msg("mount_tmp");
-    /* Mount selinuxfs on a plain rootfs directory: sysfs does not allow
-     * creating /sys/fs/selinux before the mount. */
-    if (mount("selinuxfs", "/selinux", "selinuxfs", 0, NULL) < 0) die_msg("mount_selinuxfs");
+    mount_or_die("proc", "/proc", "proc", 0, NULL, "mount_proc");
+    mount_or_die("sysfs", "/sys", "sysfs", 0, NULL, "mount_sys");
+    mount_or_die("tmpfs", "/tmp", "tmpfs", 0, "mode=1777,size=32m", "mount_tmp");
+    mount_or_die("selinuxfs", "/selinux", "selinuxfs", 0, NULL, "mount_selinuxfs");
     logmsg("MICROVM_STAGE1 loaded=0\n");
 
     if (load_policy_file("/policy") < 0) die_msg("policy_load");
@@ -285,11 +616,18 @@ int main(int argc, char **argv) {
     }
     logfd = 1;
     if (argc > 1 && strcmp(argv[1], "--stage2") == 0) {
-        stage2_parent();
+        if (exec_mode_requested())
+            stage2_exec_parent();
+        else
+            stage2_parent();
         return 0;
     }
     if (argc > 1 && strcmp(argv[1], "--stage3") == 0) {
         stage3_child();
+        return 0;
+    }
+    if (argc > 1 && strcmp(argv[1], "--stage3-exec") == 0) {
+        stage3_exec();
         return 0;
     }
     stage1_bootstrap();

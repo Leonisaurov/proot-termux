@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Functional tests for the microVM exec mode: arbitrary Termux/Bionic command
+# execution inside real SELinux enforcing, stdio/exit/env/cwd propagation,
+# timeout cleanup, and the --fidelity microvm CLI path.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+IMAGE="${MICROVM_IMAGE:-${1:-}}"
+STORE="${TERMUX_RUNTIME_STORE:-$HOME/.termux-runtime}"
+ROOTFS="${MICROVM_ROOTFS:-$STORE/rootfs}"
+TMP="${TMPDIR:-}"
+if [ -z "$TMP" ] || [ ! -d "$TMP" ]; then
+  if [ -d /tmp/opencode ]; then TMP=/tmp/opencode; else TMP="$(mktemp -d)"; fi
+fi
+WORK="$(mktemp -d "$TMP/trvm-exec-test.XXXXXX")"
+trap 'rm -rf -- "$WORK"' EXIT INT TERM
+
+if [ -z "$IMAGE" ] || [ ! -f "$IMAGE/bzImage" ] || [ ! -f "$IMAGE/initrd.gz" ]; then
+  echo "SKIP: microVM image unavailable (set MICROVM_IMAGE or pass DIR)"
+  exit 0
+fi
+if [ ! -x "$ROOTFS/system/bin/linker64" ]; then
+  echo "SKIP: Termux x86_64 rootfs unavailable at $ROOTFS"
+  exit 0
+fi
+prebuilt="$(command -v qemu-system-x86_64 || true)"
+if [ -z "$prebuilt" ]; then
+  echo "SKIP: qemu-system-x86_64 not installed (HOST_LIMITATION)"
+  exit 0
+fi
+
+RUNNER="$ROOT/microvm/run-microvm.py"
+PREFIX=/data/data/com.termux/files/usr
+PASS=0 FAIL=0
+ok() { echo "PASS: $*"; PASS=$((PASS + 1)); }
+bad() { echo "FAIL: $*" >&2; FAIL=$((FAIL + 1)); }
+
+run_mvm() {
+  local name="$1" timeout="$2"; shift 2
+  local out="$WORK/$name.out" err="$WORK/$name.err" meta="$WORK/$name.json"
+  local rc=0
+  timeout -k 5 $((timeout + 20)) python3 "$RUNNER" --image "$IMAGE" --rootfs "$ROOTFS" \
+    --mode auto --timeout "$timeout" --json-out "$meta" "$@" \
+    >"$out" 2>"$err" || rc=$?
+  printf '%s' "$rc"
+}
+
+check_meta() {
+  local name="$1"; shift
+  python3 - "$WORK/$name.json" "$@" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("ok") is True, d
+assert d.get("mode") == "exec", d
+assert d.get("selinux_enforcing_verified") is True, d
+assert d.get("context_check_ok") is True and d.get("enforce_check_ok") is True, d
+assert (d.get("context") or "").startswith("u:r:untrusted_app_27:s0:"), d
+assert str(d.get("enforce")) == "1", d
+for arg in sys.argv[2:]:
+    k, v = arg.split("=", 1)
+    assert str(d.get(k)) == v, (k, d.get(k), v, d)
+PY
+}
+
+echo "== stdio, exit code, environment, cwd, arguments =="
+rc="$(run_mvm basic 30 --env TR_TEST=hello --cwd /tmp -- bash -c 'echo "out:$TR_TEST:$PWD:$1"; echo err-line >&2; exit 7' _ arg1)"
+if [ "$rc" = 7 ] && printf '%s' "$(cat "$WORK/basic.out")" | grep -qx 'out:hello:/tmp:arg1' &&
+   printf '%s' "$(cat "$WORK/basic.err")" | grep -qx 'err-line' &&
+   check_meta basic exit_code=7 signal=0; then
+  ok "command args/env/cwd/stdout/stderr/exit(7) propagate"
+else
+  bad "basic exec (rc=$rc out=$(cat "$WORK/basic.out") err=$(cat "$WORK/basic.err") meta=$(cat "$WORK/basic.json" 2>/dev/null))"
+fi
+
+printf 'stdin-line-1\nstdin-line-2\n' > "$WORK/in.txt"
+rc="$(run_mvm stdin 30 --stdin-file "$WORK/in.txt" -- bash -c 'cat; echo done')"
+if [ "$rc" = 0 ] && python3 - "$WORK/stdin.out" <<'PY'
+import sys
+assert open(sys.argv[1], "rb").read() == b"stdin-line-1\nstdin-line-2\ndone\n"
+PY
+   check_meta stdin exit_code=0; then
+  ok "stdin file is delivered verbatim to guest stdin"
+else
+  bad "stdin propagation (rc=$rc meta=$(cat "$WORK/stdin.json" 2>/dev/null))"
+fi
+
+# Use printf builtin in bash for binary output (does not rely on guest python).
+rc="$(run_mvm binary 30 -- bash -c "printf '\\000\\001A\\377'; printf 'E\\002' >&2")"
+if [ "$rc" = 0 ] && python3 - "$WORK/binary.out" "$WORK/binary.err" <<'PY'
+import sys
+assert open(sys.argv[1], "rb").read() == b"\x00\x01A\xff"
+assert open(sys.argv[2], "rb").read() == b"E\x02"
+PY
+   check_meta binary exit_code=0; then
+  ok "binary-safe stdout/stderr bytes"
+else
+  bad "binary stdio (rc=$rc size_out=$(wc -c <"$WORK/binary.out") err=$(cat "$WORK/binary.err"))"
+fi
+
+echo "== Termux Bionic execution and real SELinux enforcing =="
+rc="$(run_mvm truebin 30 -- "$PREFIX/bin/true")"
+if [ "$rc" = 0 ] && check_meta truebin exit_code=0; then
+  ok "provisioned Termux Bionic binary executes under untrusted_app_27"
+else
+  bad "Bionic exec (rc=$rc meta=$(cat "$WORK/truebin.json" 2>/dev/null))"
+fi
+
+rc="$(run_mvm selinux 30 -- bash -c 'cd /tmp && echo x > trvm-a || exit 90; ln trvm-a trvm-b 2>/tmp/ln.err; echo ln_rc=$?; test -e trvm-b; echo exists_rc=$?')"
+if [ "$rc" = 0 ] && grep -qx 'ln_rc=1' "$WORK/selinux.out" &&
+   grep -qx 'exists_rc=1' "$WORK/selinux.out" && check_meta selinux exit_code=0; then
+  ok "real kernel SELinux denies hardlink in untrusted_app_27 (ln fails, file absent)"
+else
+  bad "real SELinux hardlink denial (rc=$rc out=$(cat "$WORK/selinux.out") meta=$(cat "$WORK/selinux.json" 2>/dev/null))"
+fi
+
+echo "== timeout and cleanup =="
+rc="$(run_mvm timeout 6 -- bash -c 'sleep 30; echo should-not-run')"
+if [ "$rc" = 124 ] && python3 - "$WORK/timeout.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("timed_out") is True and d.get("done") is False, d
+assert d.get("ok") is False, d
+PY
+then
+  ok "command timeout returns 124 and kills QEMU cleanly"
+else
+  bad "timeout handling (rc=$rc meta=$(cat "$WORK/timeout.json" 2>/dev/null))"
+fi
+
+echo "== termux CLI --fidelity microvm =="
+if [ -x "$ROOT/termux" ] && [ -x "$ROOTFS$PREFIX/bin/echo" ]; then
+  cli_out="$(TERMUX_MICROVM_IMAGE="$IMAGE" TERMUX_RUNTIME_STORE="$STORE" \
+    "$ROOT/termux" run --profile android --fidelity microvm -- "$PREFIX/bin/echo" microvm-cli-ok 2>"$WORK/cli.err")"
+  rc=$?
+  if [ "$rc" = 0 ] && printf '%s\n' "$cli_out" | grep -qx 'microvm-cli-ok' &&
+     grep -q 'fidelity=microvm' "$WORK/cli.err"; then
+    ok "termux run --profile android --fidelity microvm runs a guest command"
+  else
+    bad "CLI fidelity microvm (rc=$rc out=$cli_out err=$(tail -3 "$WORK/cli.err"))"
+  fi
+else
+  echo "SKIP: termux CLI or guest echo unavailable"
+fi
+
+echo
+echo "microVM exec tests: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

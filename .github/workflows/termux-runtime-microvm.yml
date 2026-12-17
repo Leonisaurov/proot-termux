@@ -4,11 +4,15 @@ on:
   push:
     paths:
       - 'termux-runtime/microvm/**'
+      - 'termux-runtime/tests/test_microvm_exec.sh'
+      - 'termux-runtime/termux'
       - 'termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/plat_vendor_sepolicy.policy'
       - '.github/workflows/termux-runtime-microvm.yml'
   pull_request:
     paths:
       - 'termux-runtime/microvm/**'
+      - 'termux-runtime/tests/test_microvm_exec.sh'
+      - 'termux-runtime/termux'
       - 'termux-runtime/policies/selinux/aosp-android13-plat-vendor-ts28/plat_vendor_sepolicy.policy'
       - '.github/workflows/termux-runtime-microvm.yml'
   workflow_dispatch:
@@ -30,15 +34,33 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes build-essential flex bison bc libssl-dev libelf-dev \
-            xz-utils curl ca-certificates qemu-system-x86 python3
+            xz-utils curl ca-certificates qemu-system-x86 python3 jq
       - name: Cache pinned kernel tarball and bzImage
         id: kernel-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/termux-runtime/microvm
           key: microvm-kernel-6.6-v2-${{ hashFiles('termux-runtime/microvm/build-microvm.sh') }}
+      - name: Cache provisioned Termux x86_64 rootfs
+        uses: actions/cache@v4
+        with:
+          path: ~/.termux-runtime/rootfs
+          key: termux-runtime-rootfs-x86_64-v1
       - name: Build minimal microVM image (Linux 6.6 + AOSP SELinux policy)
         run: bash termux-runtime/microvm/build-microvm.sh --out "$RUNNER_TEMP/microvm-image" --jobs 4
+      - name: Build runtime helpers and provision Termux rootfs
+        run: |
+          set -euo pipefail
+          bash termux-runtime/build.sh
+          if bash termux-runtime/scripts/build-bionic-compat.sh >"$RUNNER_TEMP/bionic-compat.log" 2>&1; then
+            echo "Bionic compatibility shim built with runner NDK"
+          else
+            echo "HOST_LIMITATION: Android NDK unavailable; rootfs binaries may fail if LIBC_R symbols are missing"
+            tail -5 "$RUNNER_TEMP/bionic-compat.log" || true
+          fi
+          if [ ! -x "$HOME/.termux-runtime/rootfs/system/bin/linker64" ]; then
+            bash termux-runtime/termux setup --arch x86_64
+          fi
       - name: Save kernel cache immediately after build
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -52,6 +74,12 @@ jobs:
             --image "$RUNNER_TEMP/microvm-image" --timeout 180 \
             --json-out "$RUNNER_TEMP/microvm-smoke.json"
           cat "$RUNNER_TEMP/microvm-smoke.json"
+      - name: Run microVM arbitrary-command tests (real SELinux enforcing)
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          MICROVM_IMAGE="$RUNNER_TEMP/microvm-image" bash termux-runtime/tests/test_microvm_exec.sh 2>&1 | tee "$RUNNER_TEMP/microvm-exec.log"
       - name: Upload microVM image and smoke result
         if: always()
         uses: actions/upload-artifact@v4
@@ -65,4 +93,5 @@ jobs:
             ${{ runner.temp }}/microvm-image/manifest.json
             ${{ runner.temp }}/microvm-image/serial.log
             ${{ runner.temp }}/microvm-smoke.json
+            ${{ runner.temp }}/microvm-exec.log
           retention-days: 30

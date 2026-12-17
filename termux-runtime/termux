@@ -1727,9 +1727,42 @@ cmd_run() {
           ANDROID_FAST_PROFILE="$seccomp_profile_dir/$seccomp_profile_id.bpf"
           ANDROID_FAST_ISOLATED=1
           ;;
-        kernel|microvm)
-          bad "--fidelity $android_fidelity is not available in this build (no silent fallback to a lower-fidelity backend)"
+        kernel)
+          bad "--fidelity kernel is not available in this build (no silent fallback to a lower-fidelity backend)"
           return 2
+          ;;
+        microvm)
+          android_fidelity_resolved="microvm"
+          [ "$requested_backend" = auto ] || {
+            bad "--fidelity microvm selects the microvm backend; omit --backend or use auto"
+            return 2
+          }
+          case "$TARGET_ARCH:$HOST_ARCH" in
+            x86_64:x86_64) ;;
+            *) bad "--fidelity microvm currently supports x86_64 images and an x86_64 host (target=$TARGET_ARCH host=$HOST_ARCH)"; return 2;;
+          esac
+          if [ "$android_selinux" = simulated ]; then
+            bad "--fidelity microvm applies real SELinux enforcing in the guest kernel; --selinux simulated is only for --fidelity fast"
+            return 2
+          fi
+          if [ "$android_kernel" != host ]; then
+            bad "--android-kernel 4.19 applies to --fidelity fast; the microVM runs its pinned Linux 6.6 kernel"
+            return 2
+          fi
+          local mvm_image mvm_runner
+          mvm_image="$(find_microvm_image)" || {
+            bad "microVM image unavailable (set TERMUX_MICROVM_IMAGE or install image in \$TERMUX_RUNTIME_STORE/microvm/x86_64); refusing to fall back"
+            return 126
+          }
+          mvm_runner=""
+          for mvm_runner in "$STORE/runtime/bin/run-microvm.py" "$RUNTIME_DIR/microvm/run-microvm.py"; do
+            [ -f "$mvm_runner" ] && break
+            mvm_runner=""
+          done
+          [ -n "$mvm_runner" ] || { bad "microvm/run-microvm.py is unavailable"; return 126; }
+          printf '%s\n' "android-compat: requested_backend=microvm effective_backend=microvm fidelity=microvm kernel=linux6.6 selinux=real-enforcing domain=untrusted_app_27 uid=10001 image=$mvm_image active=kernel_selinux_enforcing+bionic_rootfs_9p" >&2
+          python3 "$mvm_runner" --image "$mvm_image" --rootfs "$ROOTFS" --mode auto --timeout 60 -- "${args[@]}"
+          return $?
           ;;
       esac
       ;;
@@ -2203,7 +2236,7 @@ cmd_microvm() {
         return 1
       fi
       ;;
-    test)
+    test|exec|run)
       [ -n "$image" ] && [ -f "$image/bzImage" ] && [ -f "$image/initrd.gz" ] || {
         bad "microVM image unavailable; set --image DIR or TERMUX_MICROVM_IMAGE"
         return 126
@@ -2214,10 +2247,18 @@ cmd_microvm() {
         script=""
       done
       [ -n "$script" ] || { bad "microvm/run-microvm.py is unavailable"; return 126; }
-      python3 "$script" --image "$image" "${extra_args[@]}"
+      if [ "$action" = test ]; then
+        python3 "$script" --image "$image" "${extra_args[@]}"
+      else
+        [ -n "$ROOTFS" ] && [ -x "$ROOTFS$TERMUX_LINKER" ] || {
+          bad "Termux rootfs not provisioned — run: termux setup --arch x86_64"
+          return 1
+        }
+        python3 "$script" --image "$image" --rootfs "$ROOTFS" "${extra_args[@]}"
+      fi
       ;;
     *)
-      bad "usage: termux microvm status | test [--image DIR] [--mode auto|kvm|tcg] [--timeout S]"
+      bad "usage: termux microvm status | test [--image DIR] [--mode auto|kvm|tcg] [--timeout S] | run [--image DIR] [--cwd GUEST] [--env KEY=VALUE] [--] cmd [args...]"
       return 2
       ;;
   esac
