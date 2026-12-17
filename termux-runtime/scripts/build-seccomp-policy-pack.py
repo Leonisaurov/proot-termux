@@ -17,6 +17,8 @@ import os
 import re
 import struct
 import sys
+import time
+import urllib.error
 import urllib.request
 
 BIONIC_COMMIT = "0b981d1ec055efaef86d8a5d402cf1b3167ba10b"  # android13-release
@@ -79,6 +81,23 @@ SOURCES = {
     "asm-generic-unistd.h": f"https://raw.githubusercontent.com/torvalds/linux/{LINUX_COMMIT}/include/uapi/asm-generic/unistd.h",
 }
 
+# Fallback mirrors (plain text) used when a primary host rate-limits (429) or
+# is unavailable. Each entry is (url, is_base64).
+_AOSP_MIRROR = f"https://raw.githubusercontent.com/aosp-mirror/platform_bionic/{BIONIC_COMMIT}/libc"
+_KERNEL_MIRROR = f"https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain"
+_KERNEL_H = f"?h={LINUX_COMMIT}"
+ALTERNATE_SOURCES = {
+    "SYSCALLS.TXT": [(f"{_AOSP_MIRROR}/SYSCALLS.TXT", False)],
+    "SECCOMP_ALLOWLIST_APP.TXT": [(f"{_AOSP_MIRROR}/SECCOMP_ALLOWLIST_APP.TXT", False)],
+    "SECCOMP_BLOCKLIST_APP.TXT": [(f"{_AOSP_MIRROR}/SECCOMP_BLOCKLIST_APP.TXT", False)],
+    "SECCOMP_ALLOWLIST_COMMON.TXT": [(f"{_AOSP_MIRROR}/SECCOMP_ALLOWLIST_COMMON.TXT", False)],
+    "SECCOMP_BLOCKLIST_COMMON.TXT": [(f"{_AOSP_MIRROR}/SECCOMP_BLOCKLIST_COMMON.TXT", False)],
+    "syscall_64.tbl": [(f"{_KERNEL_MIRROR}/arch/x86/entry/syscalls/syscall_64.tbl{_KERNEL_H}", False)],
+    "syscall_32.tbl": [(f"{_KERNEL_MIRROR}/arch/x86/entry/syscalls/syscall_32.tbl{_KERNEL_H}", False)],
+    "arm_syscall.tbl": [(f"{_KERNEL_MIRROR}/arch/arm/tools/syscall.tbl{_KERNEL_H}", False)],
+    "asm-generic-unistd.h": [(f"{_KERNEL_MIRROR}/include/uapi/asm-generic/unistd.h{_KERNEL_H}", False)],
+}
+
 SUPPORTED_BIONIC_ARCHES = ["arm", "arm64", "riscv64", "x86", "x86_64"]
 
 
@@ -99,20 +118,49 @@ def source_url(name):
     return url
 
 
+def fetch_url_bytes(url, is_b64, retries=3):
+    last_err = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "termux-runtime-policy-pack"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                raw = resp.read()
+            return base64.b64decode(raw, validate=False) if is_b64 else raw
+        except urllib.error.HTTPError as exc:
+            last_err = exc
+            # Rate limiting / transient server errors: retry with backoff and
+            # then let caller try the next mirror.
+            if exc.code == 429 or 500 <= exc.code < 600:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            raise
+        except Exception as exc:  # noqa: BLE001 - network fallback
+            last_err = exc
+            time.sleep(1.5 * (attempt + 1))
+    raise last_err
+
+
 def fetch_sources(args):
     cdir = cache_dir(args)
     os.makedirs(cdir, exist_ok=True)
     contents = {}
     hashes = {}
     for name in SOURCES:
-        url = source_url(name)
         path = os.path.join(cdir, name)
-        is_googlesource = "googlesource.com" in url
         if not os.path.exists(path) and not args.offline:
-            req = urllib.request.Request(url, headers={"User-Agent": "termux-runtime-policy-pack"})
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                raw = resp.read()
-            data = base64.b64decode(raw, validate=False) if is_googlesource else raw
+            candidates = [(source_url(name), "googlesource.com" in source_url(name))]
+            candidates += ALTERNATE_SOURCES.get(name, [])
+            data = None
+            last_err = None
+            for url, is_b64 in candidates:
+                try:
+                    data = fetch_url_bytes(url, is_b64)
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_err = exc
+                    print(f"warning: fetch failed for {name} from {url}: {exc}", file=sys.stderr)
+            if data is None:
+                sys.exit(f"failed to fetch source {name}: {last_err}")
             with open(path, "wb") as fh:
                 fh.write(data)
         if not os.path.exists(path):
