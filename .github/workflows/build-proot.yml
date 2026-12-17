@@ -111,11 +111,28 @@ jobs:
     permissions:
       contents: write
     steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
     - name: Download package artifact
       uses: actions/download-artifact@v4
       with:
         name: proot-aarch64-${{ github.sha }}
         path: proot/artifacts
+
+    - name: Prepare Termux Runtime release bundle
+      run: |
+        set -euo pipefail
+        runtime_version=$(sed -n 's/^TERMUX_RUNTIME_VERSION="\([^"]*\)"$/\1/p' termux-runtime/termux)
+        test -n "$runtime_version"
+        bundle="termux-runtime-${runtime_version}.tar.gz"
+        git archive --format=tar.gz --prefix="termux-runtime-${runtime_version}/" \
+          HEAD termux-runtime README.md LICENSE.md > "proot/artifacts/${bundle}"
+        cd proot/artifacts
+        sha256sum -c SHA256SUMS
+        sha256sum *.tar.gz *.pkg.tar.xz > SHA256SUMS
+        echo "runtime_bundle=$bundle" >> "$GITHUB_ENV"
+        echo "runtime_version=$runtime_version" >> "$GITHUB_ENV"
 
     - name: Upload to GitHub Release
       env:
@@ -127,21 +144,23 @@ jobs:
         sha256sum -c SHA256SUMS
         FILE="${RELEASE_TAG}-aarch64.pkg.tar.xz"
         [ -f "$FILE" ] || { echo 'No package artifact found' >&2; exit 1; }
+        [ -f "$runtime_bundle" ] || { echo 'No Termux Runtime bundle found' >&2; exit 1; }
         TAG="$RELEASE_TAG"
+        NOTES="proot aarch64 ${TAG} + Termux Runtime ${runtime_version}; verify assets with sha256sum -c SHA256SUMS (from ${{ github.sha }})"
         if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-          gh release upload "$TAG" "$FILE" \
+          gh release upload "$TAG" "$FILE" "$runtime_bundle" SHA256SUMS \
             --repo "${{ github.repository }}" \
             --clobber
           gh release edit "$TAG" \
             --repo "${{ github.repository }}" \
             --title "$TAG" \
             --latest \
-            --notes "proot aarch64 from ${{ github.sha }}"
+            --notes "$NOTES"
         else
-          gh release create "$TAG" "$FILE" \
+          gh release create "$TAG" "$FILE" "$runtime_bundle" SHA256SUMS \
             --target "${{ github.sha }}" \
             --repo "${{ github.repository }}" \
             --title "$TAG" \
             --latest \
-            --notes "proot aarch64 from ${{ github.sha }}"
+            --notes "$NOTES"
         fi
