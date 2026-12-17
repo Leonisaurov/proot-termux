@@ -185,7 +185,7 @@ def run_exec(args):
     # The rootfs share is mounted read-only; ensure the empty mountpoints the
     # init uses already exist in the provisioned rootfs (idempotent; no user
     # files are modified).
-    for rel in ("tmp", "home", "proc", "dev", "sys",
+    for rel in ("tmp", "home", "proc", "dev", "sys", "run",
                 "data/data/com.termux/files/home",
                 "data/data/com.termux/files/usr/tmp"):
         try:

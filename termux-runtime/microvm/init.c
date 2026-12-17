@@ -473,11 +473,14 @@ static void setup_exec_rootfs(void) {
                  TMPFS_OPTS, "mount_usr_tmp");
     mount_or_die("proc", ROOTFS_DIR "/proc", "proc", 0, NULL, "mount_rootfs_proc");
     mount_or_die("selinuxfs", ROOTFS_DIR "/sys", "selinuxfs", 0, NULL, "mount_rootfs_selinuxfs");
+    /* Private tmpfs without a mount context so the zygote_exec file can carry
+     * its real AOSP type label (mount-context filesystems reject relabeling). */
+    mount_or_die("tmpfs", ROOTFS_DIR "/run", "tmpfs", 0, "mode=0755", "mount_run");
     /* Control share: pre-created regular files exchanged with the host. */
     mount_or_die("ctl", ROOTFS_DIR "/home", "9p", 0, CTL_MOUNT_OPTS, "mount_ctl_9p");
-    if (copy_self("/proc/self/exe", ROOTFS_DIR "/tmp/zygote_exec") < 0)
+    if (copy_self("/proc/self/exe", ROOTFS_DIR "/run/zygote_exec") < 0)
         die_msg("copy_zygote_exec");
-    if (label_file(ROOTFS_DIR "/tmp/zygote_exec", ZYGOTE_EXEC_CONTEXT) < 0)
+    if (label_file(ROOTFS_DIR "/run/zygote_exec", ZYGOTE_EXEC_CONTEXT) < 0)
         die_msg("label_zygote_exec");
 }
 
@@ -500,7 +503,7 @@ static void stage2_exec_parent(void) {
         /* Drop to the Android app UID before the zygote/domain transition. */
         if (setresgid(10001, 10001, 10001) != 0) _exit(20);
         if (setresuid(10001, 10001, 10001) != 0) _exit(21);
-        execl("/tmp/zygote_exec", "zygote_exec", "--stage3-exec", (char *)NULL);
+        execl("/run/zygote_exec", "zygote_exec", "--stage3-exec", (char *)NULL);
         _exit(7);
     }
     do {
